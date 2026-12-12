@@ -32,7 +32,7 @@ fn default_homepage() -> String {
 }
 
 fn default_search_engine() -> String {
-    "https://www.google.com/search?q={}".to_string()
+    "https://search.brave.com/search?q={}".to_string()
 }
 
 impl Default for GeneralConfig {
@@ -162,7 +162,42 @@ impl Default for KeybindingsConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShortcutConfig {
+    pub name: String,
+    pub url: String,
+}
+
+pub fn default_shortcuts() -> Vec<ShortcutConfig> {
+    vec![
+        ShortcutConfig {
+            name: "GitHub".to_string(),
+            url: "https://github.com".to_string(),
+        },
+        ShortcutConfig {
+            name: "YouTube".to_string(),
+            url: "https://www.youtube.com".to_string(),
+        },
+        ShortcutConfig {
+            name: "Reddit".to_string(),
+            url: "https://reddit.com".to_string(),
+        },
+        ShortcutConfig {
+            name: "Linear".to_string(),
+            url: "https://linear.app".to_string(),
+        },
+        ShortcutConfig {
+            name: "Figma".to_string(),
+            url: "https://www.figma.com".to_string(),
+        },
+        ShortcutConfig {
+            name: "Rust Docs".to_string(),
+            url: "https://doc.rust-lang.org/std/".to_string(),
+        },
+    ]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
     pub general: GeneralConfig,
@@ -172,6 +207,20 @@ pub struct Config {
     pub appearance: AppearanceConfig,
     #[serde(default)]
     pub keybindings: KeybindingsConfig,
+    #[serde(default = "default_shortcuts")]
+    pub shortcuts: Vec<ShortcutConfig>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            general: GeneralConfig::default(),
+            performance: PerformanceConfig::default(),
+            appearance: AppearanceConfig::default(),
+            keybindings: KeybindingsConfig::default(),
+            shortcuts: default_shortcuts(),
+        }
+    }
 }
 
 impl Config {
@@ -203,6 +252,12 @@ impl Config {
         let content = fs::read_to_string(path)?;
         let config: Config = toml::from_str(&content)?;
         Ok(config)
+    }
+
+    /// Serializes and writes the current configuration to the default config path.
+    pub fn save(&self) -> Result<(), Box<dyn std::error::Error>> {
+        let path = Self::default_config_path();
+        self.save_to_file(&path)
     }
 
     /// Serializes and writes the current configuration to a given file path.

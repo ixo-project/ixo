@@ -1,9 +1,12 @@
+pub mod devtools;
+pub mod favicon;
+pub mod icons;
 pub mod layout;
+pub mod library;
 pub mod palette;
+pub mod settings;
 pub mod sidebar;
 pub mod startpage;
+pub mod theme;
 
 pub use layout::UiLayout;
-pub use palette::PALETTE_HTML;
-pub use sidebar::SIDEBAR_HTML;
-pub use startpage::STARTPAGE_HTML;

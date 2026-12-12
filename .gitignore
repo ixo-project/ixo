@@ -7,6 +7,7 @@ result
 
 # Local session tracking & agent metadata
 .opencode/
+.stitch/
 session.md
 AGENTS.md
 agents.md

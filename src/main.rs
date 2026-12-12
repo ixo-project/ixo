@@ -1,5 +1,6 @@
 pub mod browser;
 pub mod config;
+pub mod storage;
 pub mod tab;
 pub mod ui;
 
@@ -14,9 +15,9 @@ use tao::{
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "linux")]
     {
-        // Force SHM transport for WebKit DMA-BUF on NVIDIA / Wayland to prevent WebProcess crashes and blank windows.
-        if std::env::var_os("WEBKIT_DMABUF_RENDERER_FORCE_SHM").is_none() {
-            std::env::set_var("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1");
+        // Disable explicit sync on NVIDIA Wayland/EGL to prevent compositor protocol crashes.
+        if std::env::var_os("__NV_DISABLE_EXPLICIT_SYNC").is_none() {
+            std::env::set_var("__NV_DISABLE_EXPLICIT_SYNC", "1");
         }
 
         // Demote hardware VA-API decoders on NVIDIA / hybrid GPUs where Intel media driver causes assertion aborts.
@@ -29,62 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         // Software renderer fallback when explicitly requested.
         if std::env::var_os("SHOCLAW_SOFTWARE_RENDER").is_some() {
-            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
             println!("[Renderer] Software rendering forced via SHOCLAW_SOFTWARE_RENDER");
-        }
-
-        // Locate glib-networking TLS module on NixOS.
-        if std::env::var_os("GIO_MODULE_DIR").is_none() {
-            if let Ok(entries) = std::fs::read_dir("/nix/store") {
-                for entry in entries.flatten() {
-                    let name = entry.file_name();
-                    let name_str = name.to_string_lossy();
-                    if name_str.contains("glib-networking")
-                        && !name_str.ends_with(".drv")
-                        && !name_str.ends_with(".tar.xz")
-                    {
-                        let candidate = entry.path().join("lib/gio/modules");
-                        if candidate.join("libgiognutls.so").exists() {
-                            std::env::set_var("GIO_MODULE_DIR", &candidate);
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        // Discover GStreamer plugins for media playback on NixOS.
-        if std::env::var_os("GST_PLUGIN_SYSTEM_PATH_1_0").is_none() {
-            let mut version_paths: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
-            if let Ok(entries) = std::fs::read_dir("/nix/store") {
-                for entry in entries.flatten() {
-                    let name = entry.file_name();
-                    let name_str = name.to_string_lossy();
-                    if !name_str.ends_with(".drv") && !name_str.ends_with(".tar.xz") {
-                        let is_target_pkg = name_str.contains("-gstreamer-")
-                            || name_str.contains("-gst-plugins-base-")
-                            || name_str.contains("-gst-plugins-good-")
-                            || name_str.contains("-gst-plugins-bad-")
-                            || name_str.contains("-gst-plugins-ugly-");
-                        if is_target_pkg {
-                            let plugin_dir = entry.path().join("lib/gstreamer-1.0");
-                            if plugin_dir.exists() {
-                                if let Some(ver) = name_str.rsplit('-').next() {
-                                    let list = version_paths.entry(ver.to_string()).or_default();
-                                    let path_str = plugin_dir.to_string_lossy().to_string();
-                                    if !list.contains(&path_str) {
-                                        list.push(path_str);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if let Some((_, best_paths)) = version_paths.into_iter().max_by_key(|(_, paths)| paths.len()) {
-                let joined = best_paths.join(":");
-                std::env::set_var("GST_PLUGIN_SYSTEM_PATH_1_0", joined);
-            }
         }
     }
 
@@ -94,28 +40,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
-    // Global WebKitGTK TLS Policy: ignore certificate validation errors to prevent ISP hijacking / captive portal aborts
+    // Global WebKitGTK TLS Policy & Persistent Cookies
     #[cfg(target_os = "linux")]
     {
-        use webkit2gtk::{WebContextExt, WebsiteDataManagerExt};
+        use webkit2gtk::{CookieManagerExt, WebContextExt, WebsiteDataManagerExt};
         if let Some(context) = webkit2gtk::WebContext::default() {
             #[allow(deprecated)]
             context.set_tls_errors_policy(webkit2gtk::TLSErrorsPolicy::Ignore);
             if let Some(dm) = context.website_data_manager() {
                 dm.set_tls_errors_policy(webkit2gtk::TLSErrorsPolicy::Ignore);
+
+                if let Some(cookie_mgr) = dm.cookie_manager() {
+                    let data_dir = std::env::var_os("XDG_DATA_HOME")
+                        .map(std::path::PathBuf::from)
+                        .or_else(|| {
+                            std::env::var_os("HOME")
+                                .map(|h| std::path::PathBuf::from(h).join(".local/share"))
+                        })
+                        .unwrap_or_else(|| std::path::PathBuf::from("."));
+                    let shoclaw_data = data_dir.join("shoclaw");
+                    let _ = std::fs::create_dir_all(&shoclaw_data);
+                    let cookie_path = shoclaw_data.join("cookies.sqlite");
+                    if let Some(path_str) = cookie_path.to_str() {
+                        cookie_mgr.set_persistent_storage(
+                            path_str,
+                            webkit2gtk::CookiePersistentStorage::Sqlite,
+                        );
+                    }
+                    cookie_mgr.set_accept_policy(webkit2gtk::CookieAcceptPolicy::NoThirdParty);
+                }
             }
         }
     }
 
-    let mut browser_window = BrowserWindow::new(
-        &event_loop,
-        proxy,
-        &config.general.homepage,
-        config.performance.max_active_tabs,
-        config.general.sidebar_mode,
-        &config.general.homepage,
-        &config.general.search_engine,
-    )?;
+    let homepage = config.general.homepage.clone();
+    let max_active_tabs = config.performance.max_active_tabs;
+    let sidebar_mode = config.general.sidebar_mode;
+
+    let mut browser_window = BrowserWindow::new(&event_loop, proxy, config)?;
 
     // Initial layout synchronization to match GTK container with starting window geometry
     let initial_size = browser_window.window.inner_size();
@@ -125,12 +87,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!(
         "Shoclaw running with max_active_tabs = {}, sidebar_mode = {:?}",
-        config.performance.max_active_tabs, config.general.sidebar_mode
+        max_active_tabs, sidebar_mode
     );
 
     let mut modifiers = ModifiersState::empty();
-    let homepage = config.general.homepage.clone();
-    let search_engine = config.general.search_engine.clone();
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -150,17 +110,127 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         *control_flow = ControlFlow::Exit;
                     }
                 }
+                AppEvent::ReloadTab(id) => {
+                    let _ = browser_window.reload_tab(id);
+                }
+                AppEvent::TogglePinTab(id) => {
+                    browser_window.toggle_pin_tab(id);
+                }
+                AppEvent::UnloadTab(id) => {
+                    browser_window.unload_tab(id);
+                }
+                AppEvent::DuplicateTab(id) => {
+                    let _ = browser_window.duplicate_tab(id);
+                }
+                AppEvent::CloseOtherTabs(id) => {
+                    let _ = browser_window.close_other_tabs(id);
+                }
+                AppEvent::ReopenClosedTab => {
+                    let _ = browser_window.reopen_closed_tab();
+                }
                 AppEvent::ToggleSidebar => {
                     let _ = browser_window.toggle_sidebar();
                 }
                 AppEvent::ToggleSidebarHidden => {
                     let _ = browser_window.toggle_sidebar_hidden();
                 }
+                AppEvent::ResizeSidebar(width) => {
+                    browser_window.resize_sidebar(width);
+                }
+                AppEvent::SyncContentBounds(_sb_width) => {
+                    let size = browser_window.window.inner_size();
+                    let scale = browser_window.window.scale_factor();
+                    let logical = size.to_logical::<f64>(scale);
+                    let _ = browser_window.handle_resize(logical);
+                }
+                AppEvent::ToggleDevTools => {
+                    browser_window.toggle_devtools();
+                }
+                AppEvent::ToggleElementPicker => {
+                    browser_window.toggle_element_picker();
+                }
+                AppEvent::SelectDevToolsNode(idx) => {
+                    browser_window.select_devtools_node(idx);
+                }
+                AppEvent::ApplyDevToolsStyle(css) => {
+                    browser_window.apply_devtools_style(&css);
+                }
+                AppEvent::RefreshDevToolsTab(tab_name) => {
+                    browser_window.refresh_devtools_tab(&tab_name);
+                }
+                AppEvent::EvalDevToolsJs(code) => {
+                    browser_window.eval_devtools_js(&code);
+                }
+                AppEvent::DevToolsConsole { level, message } => {
+                    #[cfg(target_os = "linux")]
+                    browser_window.devtools.append_console(&level, &message);
+                }
+                AppEvent::DevToolsDomTree(items) => {
+                    #[cfg(target_os = "linux")]
+                    browser_window.devtools.set_dom_tree(&items);
+                }
+                AppEvent::DevToolsSelected(info) => {
+                    #[cfg(target_os = "linux")]
+                    browser_window.devtools.set_selected_element(&info);
+                }
+                AppEvent::DevToolsNetwork(text) => {
+                    #[cfg(target_os = "linux")]
+                    browser_window.devtools.set_network_text(&text);
+                }
+                AppEvent::DevToolsStorage(text) => {
+                    #[cfg(target_os = "linux")]
+                    browser_window.devtools.set_storage_text(&text);
+                }
+                AppEvent::ToggleResponsiveMode => {
+                    browser_window.toggle_responsive_mode();
+                }
+                AppEvent::SetResponsiveSize { width, height } => {
+                    browser_window.set_responsive_size(width, height);
+                }
                 AppEvent::TogglePalette => {
                     let _ = browser_window.toggle_palette();
                 }
                 AppEvent::ClosePalette => {
                     browser_window.hide_palette();
+                }
+                AppEvent::FocusUrlBar => {
+                    browser_window.focus_url_bar();
+                }
+                AppEvent::OpenSettings => {
+                    let _ = browser_window.open_settings();
+                }
+                AppEvent::OpenHistory => {
+                    let _ = browser_window.open_history();
+                }
+                AppEvent::ClearHistory => {
+                    browser_window.clear_history();
+                }
+                AppEvent::OpenDownloads => {
+                    let _ = browser_window.open_downloads();
+                }
+                AppEvent::ClearDownloads => {
+                    browser_window.clear_downloads();
+                }
+                AppEvent::DownloadUpdated(entry) => {
+                    browser_window.handle_download_updated(entry);
+                }
+                AppEvent::UpdateMaxActiveTabs(max_tabs) => {
+                    browser_window.update_max_active_tabs(max_tabs);
+                }
+                AppEvent::UpdateSearchEngine(template) => {
+                    browser_window.update_search_engine(template);
+                }
+                AppEvent::AddShortcut { name, url } => {
+                    browser_window.add_shortcut(name, url);
+                }
+                AppEvent::EditShortcut { index, name, url } => {
+                    browser_window.edit_shortcut(index, name, url);
+                }
+                AppEvent::RemoveShortcut(idx) => {
+                    browser_window.remove_shortcut(idx);
+                }
+                AppEvent::OpenUrlInNewTab(url) => {
+                    let _ = browser_window.open_tab(&url);
                 }
                 AppEvent::ExecuteCommand(cmd) => {
                     let _ = browser_window.execute_command(&cmd);
@@ -170,7 +240,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     *control_flow = ControlFlow::Exit;
                 }
                 AppEvent::Navigate(url) => {
-                    let _ = browser_window.navigate_active(&url, &search_engine);
+                    let _ = browser_window.navigate_active(&url);
                 }
                 AppEvent::GoBack => {
                     let _ = browser_window.back_active();
@@ -186,6 +256,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 AppEvent::TitleChanged { tab_id, title } => {
                     browser_window.update_tab_title(tab_id, title);
+                }
+                AppEvent::UrlChanged { tab_id, url } => {
+                    browser_window.update_tab_url(tab_id, url);
                 }
             },
             Event::WindowEvent { event, .. } => match event {
@@ -210,12 +283,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ..
                 } => {
                     if key_event.state == ElementState::Pressed {
-                        if modifiers.control_key() && key_event.physical_key == KeyCode::KeyK {
+                        if key_event.physical_key == KeyCode::F12
+                            || (modifiers.control_key()
+                                && modifiers.shift_key()
+                                && key_event.physical_key == KeyCode::KeyI)
+                        {
+                            browser_window.toggle_devtools();
+                        } else if modifiers.control_key()
+                            && modifiers.shift_key()
+                            && key_event.physical_key == KeyCode::KeyM
+                        {
+                            browser_window.toggle_responsive_mode();
+                        } else if modifiers.control_key() && key_event.physical_key == KeyCode::KeyK {
                             let _ = browser_window.toggle_palette();
+                        } else if modifiers.control_key() && key_event.physical_key == KeyCode::KeyL {
+                            browser_window.focus_url_bar();
+                        } else if modifiers.control_key() && key_event.physical_key == KeyCode::Comma {
+                            let _ = browser_window.open_settings();
                         } else if key_event.physical_key == KeyCode::Escape && browser_window.is_palette_open {
                             browser_window.hide_palette();
+                        } else if modifiers.control_key() && modifiers.shift_key() && key_event.physical_key == KeyCode::KeyT {
+                            let _ = browser_window.reopen_closed_tab();
                         } else if modifiers.control_key() && key_event.physical_key == KeyCode::KeyT {
                             let _ = browser_window.open_tab(&homepage);
+                        } else if modifiers.control_key() && key_event.physical_key == KeyCode::KeyJ {
+                            let _ = browser_window.open_downloads();
                         } else if modifiers.control_key() && key_event.physical_key == KeyCode::KeyW {
                             if browser_window.close_active_tab().ok().flatten().is_none() {
                                 println!("No tabs left, exiting application.");
@@ -236,7 +328,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         } else if modifiers.alt_key() && key_event.physical_key == KeyCode::ArrowRight {
                             let _ = browser_window.forward_active();
                         } else if modifiers.control_key() && key_event.physical_key == KeyCode::KeyH {
-                            browser_window.dump_memory_summary();
+                            let _ = browser_window.open_history();
                         }
                     }
                 }

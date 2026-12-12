@@ -78,10 +78,10 @@ Shoclaw uses a dual-layer architecture separating native process management from
                |                               |
                v                               v
 +------------------------------+ +-----------------------------+
-| UI Overlay (WebKitGTK)       | | Content Viewports           |
+| Native UI Shell (GTK3)       | | Content Viewports           |
 |   - Floating Command Palette | |   - Active WebKit instance  |
 |   - Vertical Tab Strip       | |   - Hardware accelerated    |
-|   - Dynamic Viewport Bounds  | |   - Direct GPU rendering    |
+|   - Native Zero-RAM Start    | |   - Direct GPU rendering    |
 +------------------------------+ +-----------------------------+
 ```
 
@@ -89,6 +89,7 @@ Shoclaw uses a dual-layer architecture separating native process management from
 | :--- | :--- | :--- |
 | **Language** | Rust 2021 Edition | Zero-cost abstractions, memory safety, native performance. |
 | **Windowing** | `tao` | Cross-platform window and event loop management. |
+| **UI Chrome** | `gtk` (GTK3 Native) | Native Rust sidebar, startpage, and overlay command palette (zero HTML UI WebViews). |
 | **Rendering** | `wry` (WebKitGTK 4.1) | OS-native webview bindings with hardware video acceleration. |
 | **Config** | `serde` + `toml` | Human-readable configuration with automatic fallback defaults. |
 
@@ -96,8 +97,11 @@ Shoclaw uses a dual-layer architecture separating native process management from
 
 ## Quickstart
 
-### Prerequisites (NixOS / Nix Flakes)
-Shoclaw includes a self-contained `flake.nix` that provisions all required system libraries (`webkitgtk_4_1`, `gtk3`, `glib`, `libsoup_3`, `pkg-config`, `openssl`).
+### Prerequisites (Linux)
+Install system development libraries for GTK3, WebKitGTK 4.1, and libsoup 3:
+- **Fedora:** `sudo dnf install webkit2gtk4.1-devel gtk3-devel libsoup3-devel`
+- **Arch Linux:** `sudo pacman -S webkit2gtk-4.1 gtk3 libsoup3`
+- **Ubuntu / Debian:** `sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev`
 
 1. **Clone the repository:**
    ```bash
@@ -105,17 +109,12 @@ Shoclaw includes a self-contained `flake.nix` that provisions all required syste
    cd shoclaw
    ```
 
-2. **Enter the development environment:**
-   ```bash
-   nix develop
-   ```
-
-3. **Run unit tests:**
+2. **Run unit tests:**
    ```bash
    cargo test
    ```
 
-4. **Build and launch:**
+3. **Build and launch:**
    ```bash
    cargo run --release
    ```

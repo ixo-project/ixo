@@ -15,9 +15,7 @@
 - [x] Author Technical Architecture Document (`docs/ARCHITECTURE.md`)
 - [x] Author Master Tasklist & Roadmap (`docs/TASKLIST.md`)
 - [x] Initialize living changelog and session tracker (`session.md`)
-- [x] Configure `flake.nix` with required C/System dependencies (`pkg-config`, `glib`, `gtk3`, `webkitgtk_4_1`, `openssl`, `libsoup_3`)
-- [x] Initialize Rust Cargo workspace and `Cargo.toml` with pinned dependencies (`tao`, `wry`, `serde`, `toml`)
-- [x] Verify clean build inside Nix development shell (`nix develop --command cargo check`)
+- [x] Standardize Linux build environment (`cargo check` / `cargo test` with system `gtk3`, `webkit2gtk-4.1`, `libsoup-3.0`, removing NixOS flake dependency)
 
 ---
 
@@ -49,8 +47,7 @@
 ---
 
 ### Phase 5: Hybrid UI & Shoclaw Startpage
-- [x] Design and embed local "Shoclaw Startpage" (`assets/shoclaw_startpage.html`) with embedded claw emblem, digital clock, search engine switcher, and quick shortcuts (pure HTML/CSS, zero external CDN frameworks)
-- [x] Design sleek, dark-themed 250px vertical sidebar (`assets/shoclaw_sidebar_250px.html`) with dynamic tab list, active/idle/sleeping (0 MB) status badges, audio indicators, and navigation controls
+- [x] Migrate Hybrid UI & Startpage to pure Native GTK3 Rust widgets (`src/ui/theme.rs`, `src/ui/sidebar.rs`, `src/ui/startpage.rs`) with zero `.html` files and 0 MB WebKit Startpage
 - [x] Implement Mode `expanded` (250px fixed vertical sidebar with tab titles and status)
 - [x] Implement Mode `compact` (48px fixed icon-only vertical sidebar)
 - [x] Implement Mode `hidden` (100% full-bleed web canvas)
@@ -60,7 +57,7 @@
 ---
 
 ### Phase 6: Floating Command Palette (Raycast / Spotlight Omnibar)
-- [x] Design glassmorphic, centered modal UI for the Command Palette (`assets/shoclaw_palette.html`)
+- [x] Migrate Floating Command Palette to Native GTK3 `gtk::Overlay` modal (`src/ui/palette.rs`, removing `assets/shoclaw_palette.html`)
 - [x] Implement global shortcut listener (`Ctrl+K` / `Ctrl+T`) to toggle the palette across Tao window, sidebar, startpage, and content webviews
 - [x] Implement fuzzy search filtering over open tabs (with real-time memory state badges: Active, Idle, 0 MB Sleeping)
 - [x] Implement URL detection vs. default search engine query dispatcher
