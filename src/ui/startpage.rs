@@ -1,10 +1,57 @@
-use crate::config::ShortcutConfig;
+use crate::config::{ShortcutConfig, StartpageConfig};
+use crate::storage::{BookmarkEntry, DownloadEntry, HistoryEntry};
+
+#[cfg(target_os = "linux")]
+pub const WALLPAPER_BG1_BYTES: &[u8] = include_bytes!("../../assets/shoclaw_bg1.png");
+#[cfg(target_os = "linux")]
+pub const WALLPAPER_BG2_BYTES: &[u8] = include_bytes!("../../assets/shoclaw_bg2.png");
+
+#[cfg(target_os = "linux")]
+enum WallpaperKind {
+    Image(gtk::gdk_pixbuf::Pixbuf),
+    ObsidianDark,
+    SolidBlack,
+}
+
+#[cfg(target_os = "linux")]
+fn decode_pixbuf_bytes(bytes: &[u8]) -> Option<gtk::gdk_pixbuf::Pixbuf> {
+    use gtk::gdk_pixbuf::prelude::PixbufLoaderExt;
+    let loader = gtk::gdk_pixbuf::PixbufLoader::new();
+    loader.write(bytes).ok()?;
+    loader.close().ok()?;
+    loader.pixbuf()
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_wallpaper(key: &str) -> WallpaperKind {
+    match key.trim() {
+        "bg1" => decode_pixbuf_bytes(WALLPAPER_BG1_BYTES)
+            .map(WallpaperKind::Image)
+            .unwrap_or(WallpaperKind::ObsidianDark),
+        "default" | "bg2" | "" => decode_pixbuf_bytes(WALLPAPER_BG2_BYTES)
+            .map(WallpaperKind::Image)
+            .unwrap_or(WallpaperKind::ObsidianDark),
+        "dark" => WallpaperKind::ObsidianDark,
+        "pure_black" => WallpaperKind::SolidBlack,
+        path => gtk::gdk_pixbuf::Pixbuf::from_file(path)
+            .ok()
+            .or_else(|| decode_pixbuf_bytes(WALLPAPER_BG2_BYTES))
+            .map(WallpaperKind::Image)
+            .unwrap_or(WallpaperKind::ObsidianDark),
+    }
+}
 
 #[cfg(target_os = "linux")]
 pub struct NativeStartpage {
     pub root: gtk::Box,
+    brand_row: gtk::Box,
+    omnibar_box: gtk::Box,
+    engine_icon_slot: gtk::Box,
     search_entry: gtk::Entry,
     dock: gtk::FlowBox,
+    recent_box: gtk::Box,
+    bg_area: gtk::DrawingArea,
+    wallpaper_state: std::rc::Rc<std::cell::RefCell<WallpaperKind>>,
     proxy: tao::event_loop::EventLoopProxy<crate::browser::AppEvent>,
 }
 
@@ -15,7 +62,7 @@ impl NativeStartpage {
         initial_shortcuts: &[ShortcutConfig],
     ) -> Self {
         use crate::browser::AppEvent;
-        use crate::ui::{icons, theme};
+        use crate::ui::theme;
         use gtk::prelude::*;
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -31,7 +78,7 @@ impl NativeStartpage {
 
         let brand_row = gtk::Box::new(gtk::Orientation::Horizontal, 14);
         brand_row.set_halign(gtk::Align::Center);
-        let logo_img = theme::create_logo_image(52);
+        let logo_img = theme::create_logo_image(68);
         let wordmark = gtk::Label::new(Some("Shoclaw"));
         wordmark.style_context().add_class("shoclaw-brand-hero");
         brand_row.pack_start(&logo_img, false, false, 0);
@@ -41,13 +88,17 @@ impl NativeStartpage {
         omnibar_box.style_context().add_class("shoclaw-omnibar-box");
         omnibar_box.set_size_request(560, -1);
 
-        let search_icon = icons::svg_image(icons::ICON_SEARCH, 16);
+        let engine_icon_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        engine_icon_slot.set_valign(gtk::Align::Center);
+        let init_ic = crate::ui::icons::svg_image(crate::ui::icons::ICON_SEARCH, 20);
+        engine_icon_slot.pack_start(&init_ic, false, false, 0);
+
         let search_entry = gtk::Entry::new();
         search_entry.style_context().add_class("shoclaw-omnibar");
         search_entry.set_hexpand(true);
-        search_entry.set_placeholder_text(Some("Search the web or enter address"));
+        search_entry.set_placeholder_text(Some("Search with Brave Search or enter address"));
 
-        omnibar_box.pack_start(&search_icon, false, false, 2);
+        omnibar_box.pack_start(&engine_icon_slot, false, false, 2);
         omnibar_box.pack_start(&search_entry, true, true, 0);
 
         let p_search = proxy.clone();
@@ -67,24 +118,205 @@ impl NativeStartpage {
         dock.set_column_spacing(14);
         dock.set_halign(gtk::Align::Center);
 
+        let recent_box = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        recent_box.set_halign(gtk::Align::Center);
+        recent_box.set_no_show_all(true);
+        recent_box.set_visible(false);
+
         center.pack_start(&brand_row, false, false, 0);
         center.pack_start(&omnibar_box, false, false, 4);
         center.pack_start(&dock, false, false, 8);
+        center.pack_start(&recent_box, false, false, 4);
 
-        root.pack_start(&center, true, true, 0);
+        let wallpaper_state = std::rc::Rc::new(std::cell::RefCell::new(resolve_wallpaper("bg2")));
+        let bg_area = gtk::DrawingArea::new();
+        bg_area.set_hexpand(true);
+        bg_area.set_vexpand(true);
+        {
+            let ws = wallpaper_state.clone();
+            bg_area.connect_draw(move |w, cr| {
+                let aw = w.allocated_width().max(1) as f64;
+                let ah = w.allocated_height().max(1) as f64;
+                match &*ws.borrow() {
+                    WallpaperKind::Image(pb) => {
+                        let pw = pb.width().max(1) as f64;
+                        let ph = pb.height().max(1) as f64;
+                        let scale = (aw / pw).max(ah / ph);
+                        let dx = (aw / scale - pw) * 0.5;
+                        let dy = (ah / scale - ph) * 0.5;
+                        let _ = cr.save();
+                        cr.scale(scale, scale);
+                        cr.set_source_pixbuf(pb, dx, dy);
+                        let _ = cr.paint();
+                        let _ = cr.restore();
+                        cr.set_source_rgba(0.04, 0.047, 0.07, 0.22);
+                        let _ = cr.paint();
+                    }
+                    WallpaperKind::SolidBlack => {
+                        cr.set_source_rgb(0.0, 0.0, 0.0);
+                        let _ = cr.paint();
+                    }
+                    WallpaperKind::ObsidianDark => {
+                        // Let GTK theme (.shoclaw-startpage) paint dark/light surface natively
+                        return gtk::glib::Propagation::Proceed;
+                    }
+                }
+                gtk::glib::Propagation::Stop
+            });
+        }
+
+        let sp_overlay = gtk::Overlay::new();
+        sp_overlay.set_hexpand(true);
+        sp_overlay.set_vexpand(true);
+        sp_overlay.add(&bg_area);
+        sp_overlay.add_overlay(&center);
+
+        root.pack_start(&sp_overlay, true, true, 0);
         root.show_all();
 
         let sp = Self {
             root,
+            brand_row,
+            omnibar_box,
+            engine_icon_slot,
             search_entry,
             dock,
+            recent_box,
+            bg_area,
+            wallpaper_state,
             proxy,
         };
         sp.render_shortcuts(initial_shortcuts);
         sp
     }
 
+    pub fn update_search_engine(
+        &self,
+        active_template: &str,
+        engines: &[crate::config::SearchEngineEntry],
+    ) {
+        use crate::ui::{favicon, icons};
+        use gtk::prelude::*;
+
+        let active = engines
+            .iter()
+            .find(|e| e.url_template == active_template)
+            .or_else(|| engines.iter().find(|e| e.enabled))
+            .or_else(|| engines.first());
+
+        let (name, active_url) = if let Some(eng) = active {
+            (eng.name.clone(), eng.url_template.clone())
+        } else {
+            ("Search".to_string(), active_template.to_string())
+        };
+
+        self.engine_icon_slot
+            .foreach(|c| self.engine_icon_slot.remove(c));
+        let icon = icons::search_engine_icon(&active_url, 22)
+            .unwrap_or_else(|| favicon::favicon_image(&active_url, 22));
+        icon.set_valign(gtk::Align::Center);
+        self.engine_icon_slot.pack_start(&icon, false, false, 0);
+        self.engine_icon_slot.show_all();
+
+        self.search_entry
+            .set_placeholder_text(Some(&format!("Search with {} or enter address", name)));
+    }
+
     pub fn render_shortcuts(&self, shortcuts: &[ShortcutConfig]) {
+        self.render_shortcuts_limit(shortcuts, 0);
+    }
+
+    pub fn apply_settings(
+        &self,
+        cfg: &StartpageConfig,
+        shortcuts: &[ShortcutConfig],
+        history: &[HistoryEntry],
+        bookmarks: &[BookmarkEntry],
+        downloads: &[DownloadEntry],
+    ) {
+        use crate::browser::AppEvent;
+        use gtk::prelude::*;
+
+        *self.wallpaper_state.borrow_mut() = resolve_wallpaper(&cfg.wallpaper);
+        self.bg_area.queue_draw();
+
+        self.brand_row.set_visible(cfg.show_logo);
+        self.omnibar_box.set_visible(cfg.show_search);
+        self.dock.set_visible(cfg.show_shortcuts);
+        self.render_shortcuts_limit(shortcuts, cfg.shortcut_rows);
+
+        self.recent_box.foreach(|c| self.recent_box.remove(c));
+        let mut added_recent = false;
+        if cfg.show_recent_activity {
+            let make_card = |tag: &str, title: &str, target: String, is_nav: bool| {
+                let btn = gtk::Button::new();
+                btn.style_context().add_class("shoclaw-recent-card");
+                btn.set_relief(gtk::ReliefStyle::None);
+                let bx = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                bx.set_size_request(160, -1);
+                let t1 = gtk::Label::new(Some(tag));
+                t1.style_context().add_class("shoclaw-pw-field-lbl");
+                t1.set_xalign(0.0);
+                let t2 = gtk::Label::new(Some(title));
+                t2.set_xalign(0.0);
+                t2.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                t2.set_max_width_chars(22);
+                bx.pack_start(&t1, false, false, 0);
+                bx.pack_start(&t2, false, false, 0);
+                btn.add(&bx);
+                let p = self.proxy.clone();
+                btn.connect_clicked(move |_| {
+                    if is_nav {
+                        let _ = p.send_event(AppEvent::Navigate(target.clone()));
+                    } else {
+                        let _ = p.send_event(AppEvent::OpenDownloads);
+                    }
+                });
+                btn
+            };
+            if cfg.recent_visited {
+                if let Some(h) = history.first() {
+                    self.recent_box.pack_start(
+                        &make_card("RECENT VISIT", &h.title, h.url.clone(), true),
+                        false,
+                        false,
+                        0,
+                    );
+                    added_recent = true;
+                }
+            }
+            if cfg.recent_bookmarks {
+                if let Some(bm) = bookmarks.iter().find(|b| !b.is_separator()) {
+                    self.recent_box.pack_start(
+                        &make_card("RECENT BOOKMARK", &bm.title, bm.url.clone(), true),
+                        false,
+                        false,
+                        0,
+                    );
+                    added_recent = true;
+                }
+            }
+            if cfg.recent_download {
+                if let Some(dl) = downloads.first() {
+                    self.recent_box.pack_start(
+                        &make_card("RECENT DOWNLOAD", &dl.filename, String::new(), false),
+                        false,
+                        false,
+                        0,
+                    );
+                    added_recent = true;
+                }
+            }
+        }
+        if added_recent {
+            self.recent_box.show_all();
+            self.recent_box.set_visible(true);
+        } else {
+            self.recent_box.set_visible(false);
+        }
+    }
+
+    pub fn render_shortcuts_limit(&self, shortcuts: &[ShortcutConfig], max_rows: usize) {
         use crate::browser::AppEvent;
         use crate::ui::{favicon, icons};
         use gtk::prelude::*;
@@ -93,7 +325,12 @@ impl NativeStartpage {
             self.dock.remove(child);
         });
 
-        for (idx, shortcut) in shortcuts.iter().enumerate() {
+        let limit = match max_rows {
+            1 => 7,
+            2 => 15,
+            _ => usize::MAX,
+        };
+        for (idx, shortcut) in shortcuts.iter().take(limit).enumerate() {
             let col = gtk::Box::new(gtk::Orientation::Vertical, 6);
             col.set_halign(gtk::Align::Center);
 

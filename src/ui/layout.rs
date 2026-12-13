@@ -1,8 +1,11 @@
 use crate::config::SidebarMode;
-use wry::{
-    dpi::{LogicalPosition, LogicalSize},
-    Rect,
-};
+use tao::dpi::{LogicalPosition, LogicalSize, Position, Size};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayoutRect {
+    pub position: Position,
+    pub size: Size,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct UiLayout {
@@ -59,16 +62,16 @@ impl UiLayout {
         &self,
         window_width: f64,
         window_height: f64,
-    ) -> (Rect, Rect) {
+    ) -> (LayoutRect, LayoutRect) {
         let sb_width = self.sidebar_width();
         let content_width = (window_width - sb_width).max(0.0);
 
-        let sidebar_rect = Rect {
+        let sidebar_rect = LayoutRect {
             position: LogicalPosition::new(0.0, 0.0).into(),
             size: LogicalSize::new(sb_width, window_height).into(),
         };
 
-        let content_rect = Rect {
+        let content_rect = LayoutRect {
             position: LogicalPosition::new(sb_width, 0.0).into(),
             size: LogicalSize::new(content_width, window_height).into(),
         };

@@ -1,5 +1,7 @@
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
-use wry::WebView;
+
+use crate::config::SearchEngineEntry;
+use crate::engine::CefTabHandle;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NavigationAction {
@@ -53,23 +55,76 @@ pub fn normalize_url(input: &str, search_template: &str) -> String {
     }
 }
 
-/// Executes a navigation action on an active WebKit WebView instance.
-pub fn execute_navigation(webview: &WebView, action: &NavigationAction) -> Result<(), Box<dyn std::error::Error>> {
+/// Resolves `@keyword query` shortcuts against enabled search engines and optionally upgrades
+/// external `http://` URLs to `https://` when HTTPS-Only Mode is active.
+pub fn resolve_url_with_engines(
+    input: &str,
+    default_template: &str,
+    engines: &[SearchEngineEntry],
+    https_only: bool,
+) -> String {
+    let trimmed = input.trim();
+    if let Some((kw, rest)) = trimmed.split_once(char::is_whitespace) {
+        let kw_l = kw.to_lowercase();
+        let query = rest.trim();
+        if !query.is_empty() {
+            if let Some(engine) = engines
+                .iter()
+                .find(|e| e.enabled && e.keyword.eq_ignore_ascii_case(&kw_l))
+            {
+                let encoded = utf8_percent_encode(query, NON_ALPHANUMERIC).to_string();
+                let target = if engine.url_template.contains("{}") {
+                    engine.url_template.replace("{}", &encoded)
+                } else {
+                    format!("{}/?q={}", engine.url_template.trim_end_matches('/'), encoded)
+                };
+                return apply_https_only(target, https_only);
+            }
+        }
+    }
+
+    let resolved = normalize_url(trimmed, default_template);
+    apply_https_only(resolved, https_only)
+}
+
+fn apply_https_only(url: String, https_only: bool) -> String {
+    if !https_only {
+        return url;
+    }
+    if let Some(rest) = url.strip_prefix("http://") {
+        let host = rest.split(['/', ':', '?']).next().unwrap_or("").to_lowercase();
+        let is_local = host == "localhost"
+            || host.starts_with("127.")
+            || host.starts_with("192.168.")
+            || host.starts_with("10.")
+            || host == "[::1]";
+        if !is_local {
+            return format!("https://{}", rest);
+        }
+    }
+    url
+}
+
+/// Executes a navigation action on an active CEF browser tab handle.
+pub fn execute_navigation(
+    webview: &CefTabHandle,
+    action: &NavigationAction,
+) -> Result<(), Box<dyn std::error::Error>> {
     match action {
         NavigationAction::LoadUrl(url) => {
-            webview.load_url(url)?;
+            webview.load_url(url);
         }
         NavigationAction::Reload => {
-            let _ = webview.evaluate_script("window.location.reload();");
+            webview.reload();
         }
         NavigationAction::Back => {
-            let _ = webview.evaluate_script("window.history.back();");
+            webview.go_back();
         }
         NavigationAction::Forward => {
-            let _ = webview.evaluate_script("window.history.forward();");
+            webview.go_forward();
         }
         NavigationAction::Stop => {
-            let _ = webview.evaluate_script("window.stop();");
+            webview.stop();
         }
     }
     Ok(())
@@ -106,6 +161,23 @@ mod tests {
         assert_eq!(
             normalize_url("crates.io/crates/wry", DUCKDUCKGO),
             "https://crates.io/crates/wry"
+        );
+    }
+
+    #[test]
+    fn test_resolve_url_with_engines_and_https_only() {
+        let engines = crate::config::default_search_engines();
+        assert_eq!(
+            resolve_url_with_engines("@google rust lang", DUCKDUCKGO, &engines, true),
+            "https://www.google.com/search?q=rust%20lang"
+        );
+        assert_eq!(
+            resolve_url_with_engines("http://example.com/docs", DUCKDUCKGO, &engines, true),
+            "https://example.com/docs"
+        );
+        assert_eq!(
+            resolve_url_with_engines("http://localhost:8000/login", DUCKDUCKGO, &engines, true),
+            "http://localhost:8000/login"
         );
     }
 

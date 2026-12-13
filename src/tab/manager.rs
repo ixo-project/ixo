@@ -21,18 +21,49 @@ impl TabManager {
     /// Creates a new tab, marks it active, and hibernates any excess inactive tabs.
     /// Returns a tuple of (new_tab_id, Vec<hibernated_tab_ids>).
     pub fn create_tab(&mut self, url: impl Into<String>) -> (u64, Vec<u64>) {
+        self.create_tab_with_options(url, false, true)
+    }
+
+    /// Creates a new tab with placement and activation preferences.
+    pub fn create_tab_with_options(
+        &mut self,
+        url: impl Into<String>,
+        open_next_to_active: bool,
+        switch_immediately: bool,
+    ) -> (u64, Vec<u64>) {
         let id = self.next_id;
         self.next_id += 1;
 
-        if let Some(active_id) = self.active_tab_id {
-            if let Some(active_tab) = self.get_tab_mut(active_id) {
-                active_tab.mark_idle();
+        let mut new_tab = Tab::new(id, url);
+        if switch_immediately {
+            if let Some(active_id) = self.active_tab_id {
+                if let Some(active_tab) = self.get_tab_mut(active_id) {
+                    active_tab.mark_idle();
+                }
             }
+        } else {
+            new_tab.mark_idle();
         }
 
-        let new_tab = Tab::new(id, url);
-        self.tabs.push(new_tab);
-        self.active_tab_id = Some(id);
+        if open_next_to_active {
+            if let Some(pos) = self
+                .active_tab_id
+                .and_then(|aid| self.tabs.iter().position(|t| t.id == aid))
+            {
+                self.tabs.insert((pos + 1).min(self.tabs.len()), new_tab);
+            } else {
+                self.tabs.push(new_tab);
+            }
+        } else {
+            self.tabs.push(new_tab);
+        }
+
+        if switch_immediately || self.active_tab_id.is_none() {
+            if let Some(tab) = self.get_tab_mut(id) {
+                tab.mark_active();
+            }
+            self.active_tab_id = Some(id);
+        }
 
         let hibernated = self.enforce_hibernation_limit();
         (id, hibernated)
@@ -146,6 +177,56 @@ impl TabManager {
         Some(self.tabs[prev_index].id)
     }
 
+    /// Returns the next or previous tab ID ordered by most recent access.
+    pub fn cycle_tab_mru(&mut self, forward: bool) -> Option<(u64, Vec<u64>)> {
+        if self.tabs.len() < 2 {
+            return None;
+        }
+        let mut by_recent: Vec<(u64, std::time::Instant)> =
+            self.tabs.iter().map(|t| (t.id, t.last_accessed)).collect();
+        by_recent.sort_by(|a, b| b.1.cmp(&a.1));
+        let target_id = if forward {
+            by_recent.get(1).map(|x| x.0)?
+        } else {
+            by_recent.last().map(|x| x.0)?
+        };
+        let (ok, hibernated) = self.switch_to_tab(target_id);
+        if ok {
+            Some((target_id, hibernated))
+        } else {
+            None
+        }
+    }
+
+    /// Auto-hibernates idle background tabs older than `minutes` minutes.
+    pub fn hibernate_idle_older_than(
+        &mut self,
+        minutes: u64,
+        split_tab_id: Option<u64>,
+        keep_audio: bool,
+        keep_pinned: bool,
+    ) -> Vec<u64> {
+        if minutes == 0 {
+            return Vec::new();
+        }
+        let cutoff = std::time::Duration::from_secs(minutes * 60);
+        let active_id = self.active_tab_id;
+        let mut hibernated = Vec::new();
+        for tab in self.tabs.iter_mut() {
+            if !tab.is_sleeping()
+                && Some(tab.id) != active_id
+                && Some(tab.id) != split_tab_id
+                && !(tab.is_audio_playing && keep_audio)
+                && !(tab.is_pinned && keep_pinned)
+                && tab.last_accessed.elapsed() >= cutoff
+            {
+                tab.detach_webview();
+                hibernated.push(tab.id);
+            }
+        }
+        hibernated
+    }
+
     pub fn get_tab(&self, id: u64) -> Option<&Tab> {
         self.tabs.iter().find(|t| t.id == id)
     }
@@ -174,6 +255,84 @@ impl TabManager {
     pub fn active_memory_count(&self) -> usize {
         self.tabs.iter().filter(|t| !t.is_sleeping()).count()
     }
+
+    /// Reorders `from_id` before or after `to_id`, syncing pin state across sections.
+    pub fn reorder_tab(&mut self, from_id: u64, to_id: u64, insert_after: bool) -> bool {
+        if from_id == to_id {
+            return false;
+        }
+        let Some(from_idx) = self.tabs.iter().position(|t| t.id == from_id) else {
+            return false;
+        };
+        let Some(to_idx) = self.tabs.iter().position(|t| t.id == to_id) else {
+            return false;
+        };
+        let target_pinned = self.tabs[to_idx].is_pinned;
+        let mut tab = self.tabs.remove(from_idx);
+        tab.is_pinned = target_pinned;
+        let insert_idx = self
+            .tabs
+            .iter()
+            .position(|t| t.id == to_id)
+            .map(|idx| if insert_after { idx + 1 } else { idx })
+            .unwrap_or(self.tabs.len());
+        self.tabs.insert(insert_idx.min(self.tabs.len()), tab);
+        true
+    }
+
+    /// Moves `tab_id` to `target_index` within either pinned or regular tabs, preserving the other group.
+    pub fn move_tab_to_group_index(
+        &mut self,
+        tab_id: u64,
+        is_pinned: bool,
+        target_index: usize,
+    ) -> bool {
+        let slots: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.is_pinned == is_pinned)
+            .map(|(i, _)| i)
+            .collect();
+        if slots.len() < 2 {
+            return false;
+        }
+        let Some(from_slot) = slots.iter().position(|&idx| self.tabs[idx].id == tab_id) else {
+            return false;
+        };
+        let clamped_target = target_index.min(slots.len() - 1);
+        if from_slot == clamped_target {
+            return false;
+        }
+
+        let mut placeholder: Vec<Option<Tab>> = self.tabs.drain(..).map(Some).collect();
+        let mut group: Vec<Tab> = slots
+            .iter()
+            .filter_map(|&idx| placeholder[idx].take())
+            .collect();
+        let moved = group.remove(from_slot);
+        group.insert(clamped_target, moved);
+
+        for (slot_idx, tab) in slots.into_iter().zip(group.into_iter()) {
+            placeholder[slot_idx] = Some(tab);
+        }
+        self.tabs = placeholder.into_iter().flatten().collect();
+        true
+    }
+
+    /// Adds a restored tab directly in Sleeping state (0 MB RAM until clicked).
+    pub fn add_sleeping_tab(&mut self, url: &str, title: &str, is_pinned: bool) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut tab = Tab::new(id, url);
+        if !title.is_empty() {
+            tab.title = title.to_string();
+        }
+        tab.is_pinned = is_pinned;
+        tab.mark_sleeping();
+        self.tabs.push(tab);
+        id
+    }
 }
 
 #[cfg(test)]
@@ -191,6 +350,36 @@ mod tests {
         assert_eq!(manager.active_tab_id, Some(tab2));
         assert_eq!(manager.get_tab(tab1).unwrap().state, TabState::Idle);
         assert_eq!(manager.get_tab(tab2).unwrap().state, TabState::Active);
+    }
+
+    #[test]
+    fn test_reorder_tab() {
+        let mut manager = TabManager::new(5);
+        let (t1, _) = manager.create_tab("https://a.com");
+        let (t2, _) = manager.create_tab("https://b.com");
+        let (t3, _) = manager.create_tab("https://c.com");
+        assert!(manager.reorder_tab(t3, t1, false));
+        let ids: Vec<u64> = manager.tabs.iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![t3, t1, t2]);
+        assert!(manager.reorder_tab(t3, t2, true));
+        let ids2: Vec<u64> = manager.tabs.iter().map(|t| t.id).collect();
+        assert_eq!(ids2, vec![t1, t2, t3]);
+    }
+
+    #[test]
+    fn test_move_tab_to_group_index_and_create_options() {
+        let mut manager = TabManager::new(6);
+        let (t1, _) = manager.create_tab("https://a.com");
+        let (t2, _) = manager.create_tab("https://b.com");
+        manager.switch_to_tab(t1);
+        let (t3, _) = manager.create_tab_with_options("https://next.com", true, false);
+        assert_eq!(manager.active_tab_id, Some(t1));
+        let ids: Vec<u64> = manager.tabs.iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![t1, t3, t2]);
+
+        assert!(manager.move_tab_to_group_index(t1, false, 2));
+        let ids_after: Vec<u64> = manager.tabs.iter().map(|t| t.id).collect();
+        assert_eq!(ids_after, vec![t3, t2, t1]);
     }
 
     #[test]
