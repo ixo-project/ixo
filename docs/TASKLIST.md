@@ -1,7 +1,7 @@
 # Master Tasklist & Implementation Roadmap
 
 ## Project: Shoclaw Browser
-**Current Phase:** Phase 7 (Content Shield & Adblocker)  
+**Current Phase:** Phase 9 (Cross-Platform GPU UI Migration — `iced` + `wgpu` → `v1.0.0-beta`)  
 **Status Key:**
 - `[ ]` Pending
 - `[-]` In Progress
@@ -77,3 +77,36 @@
 - [x] Add session restore (reopen tabs from previous session in sleeping state)
 - [ ] Package standalone release binary (`cargo build --release`)
 - [ ] Comprehensive performance profiling and leak checks
+
+---
+
+### Phase 9: Cross-Platform GPU UI Migration (`iced` + `wgpu`) & `v1.0.0-beta` Release
+> **Goal:** Zero-copy GPU-accelerated 144fps+ UI & CEF rendering, minimal RAM/CPU on low-end laptops, 100% pure Rust (no HTML UI, no Electron), cross-platform Linux + Windows + macOS, and automated GitHub Actions builds.
+
+- [x] **9.1 — Foundation & GPU CEF Viewport (`feat/v1-crossplatform`)**
+  - [x] Decouple CEF core (`src/engine/mod.rs`) from Linux-only GTK3 (`gtk::DrawingArea` / `gtk::Popover` / `gtk::FileChooserNative`) into platform-agnostic frame + event channels
+  - [x] Add `iced` (`wgpu` backend) + `rfd` (native file dialogs) in `Cargo.toml` and build the main GPU-accelerated window shell
+  - [x] Render CEF OSR frames via `wgpu` texture upload / `iced::widget::shader` (144fps+ GPU scaling & compositing, zero CPU Cairo blit)
+  - [x] Implement core Topbar (Back, Forward, Reload/Stop, URL Bar, Window Controls) and basic Tab switching/opening/closing
+
+- [x] **9.2 — Tabs, Sidebar, Split View & Animations**
+  - [x] Implement Vertical Sidebar (`Expanded`, `Compact`, `Hidden`, `Hover Expand`, Left/Right dock) + Horizontal Tab Bar
+  - [x] Implement Pinned Tabs, Sleeping (0-MB) indicator, Audio/Mute clickable speaker badge, and smooth Loading Spinner + Comet Progress Bar
+  - [x] Implement smooth Tab Drag & Drop reordering, Floating Tab Hover Preview, and Side-by-Side Split View
+
+- [x] **9.3 — Startpage, Search Suggestions & Bookmarks**
+  - [x] Implement `iced` Startpage with bundled/custom Wallpapers, Logo, Search Engine Picker, and customizable Quick Shortcuts
+  - [x] Implement Live Web Search Suggestions + `Shoclaw Suggest` dropdown with full Keyboard Arrow (`↑`/`↓`/`Enter`) navigation
+  - [x] Implement Bookmarks Toolbar (auto-hide when empty, custom folders, separators, right-click menu) + Bookmarks Drawer & Star Popover
+
+- [x] **9.4 — Downloads, History, Passwords & OS Integration**
+  - [x] Implement Firefox-style Downloads Popover & Library view (file-type badges, animated progress ring, Cancel `×`, Retry `↻`, Missing file detection, right-click menu)
+  - [x] Integrate `rfd` native Save As dialog (Linux XDG Portal, Windows Win32, macOS Cocoa)
+  - [x] Implement History Drawer & View, Password Manager (Save/Update prompt, Autofill, Vault Lock, CSV Import/Export)
+  - [x] Implement Webpage Right-Click Context Menu, External Protocol Permission Dialog (`vscode://`, `antigravity://`, etc.), and Cross-Platform Single-Instance IPC (Unix socket on Linux/macOS + Named Pipe / Local TCP on Windows)
+
+- [x] **9.5 — Full Settings, DevTools, CI/CD & `v1.0.0-beta` Release**
+  - [x] Migrate all 8 Settings categories (`Home & Startup`, `Search`, `Privacy & Security`, `Passwords & Autofill`, `Appearance`, `Downloads`, `Tabs & Browsing`, `Shortcuts`) with live theme/accent switching
+  - [x] Migrate Docked DevTools Pane & Responsive Design Mode (`Ctrl+Shift+M`)
+  - [x] Add `.github/workflows/release.yml` for automated `cargo check` / `cargo test` + release builds for **Linux (`x86_64`)** and **Windows (`x86_64-pc-windows-msvc`)**
+  - [x] Bump `Cargo.toml` to `1.0.0-beta`, run full verification, and tag `v1.0.0-beta`

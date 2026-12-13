@@ -1,21 +1,22 @@
 [package]
 name = "shoclaw"
-version = "0.9.0-beta"
+version = "1.0.0-beta"
 edition = "2021"
 authors = ["sho"]
-description = "Ultra-lightweight, customizable, modern minimalist browser built in Rust"
+description = "Ultra-lightweight, cross-platform, GPU-accelerated native Rust browser"
 
 [dependencies]
-tao = "0.37"
+iced = { version = "0.13", features = ["wgpu", "image", "svg", "canvas", "advanced", "tokio"] }
+resvg = "0.42"
+image = { version = "0.24", default-features = false, features = ["png"] }
+rfd = "0.15"
+chrono = "0.4"
 cef = "158.1"
 libc = "0.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "0.8"
 percent-encoding = "2.3"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.18"
 
 [profile.dev]
 opt-level = 1
