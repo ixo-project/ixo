@@ -1,0 +1,55 @@
+use std::env;
+use std::path::{Path, PathBuf};
+
+fn find_libcef_dir(root: &Path, depth: u8) -> Option<PathBuf> {
+    if root.join("libcef.so").exists() {
+        return Some(root.to_path_buf());
+    }
+    if depth == 0 {
+        return None;
+    }
+    let entries = std::fs::read_dir(root).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            if let Some(found) = find_libcef_dir(&p, depth - 1) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn main() {
+    println!("cargo:rerun-if-env-changed=CEF_PATH");
+
+    #[cfg(target_os = "linux")]
+    {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN");
+
+        if let Ok(out_dir) = env::var("OUT_DIR") {
+            let out = PathBuf::from(out_dir);
+            // OUT_DIR = target/<profile>/build/<pkg>/out -> parent x3 = target/<profile>
+            if let Some(target_profile_dir) = out
+                .parent()
+                .and_then(|p| p.parent())
+                .and_then(|p| p.parent())
+            {
+                println!(
+                    "cargo:rustc-link-arg=-Wl,-rpath,{}",
+                    target_profile_dir.display()
+                );
+            }
+        }
+
+        let search_root = env::var_os("CEF_PATH")
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share/cef")));
+
+        if let Some(root) = search_root {
+            if let Some(cef_dir) = find_libcef_dir(&root, 2) {
+                println!("cargo:rustc-link-arg=-Wl,-rpath,{}", cef_dir.display());
+            }
+        }
+    }
+}

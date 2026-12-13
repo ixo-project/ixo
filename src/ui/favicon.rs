@@ -81,28 +81,70 @@ pub fn favicon_image(url: &str, size: i32) -> gtk::Image {
     let host_owned = host.clone();
     std::thread::spawn(move || {
         let _ = std::fs::create_dir_all(favicon_cache_dir());
-        let favicon_url = resolve_favicon_url(&host_owned);
+        let candidates = [
+            resolve_favicon_url(&host_owned),
+            format!("https://{}/favicon.ico", host_owned),
+        ];
 
-        let status = std::process::Command::new("curl")
-            .args(["-fsSL", "--max-time", "5", "-o"])
-            .arg(&cache_path)
-            .arg(&favicon_url)
-            .status();
+        for favicon_url in &candidates {
+            let status = std::process::Command::new("curl")
+                .args(["-fsL", "--max-time", "5", "-o"])
+                .arg(&cache_path)
+                .arg(favicon_url)
+                .stderr(std::process::Stdio::null())
+                .status();
 
-        let ok = status.map(|s| s.success()).unwrap_or(false)
-            && std::fs::metadata(&cache_path)
-                .map(|m| m.len() > 64)
-                .unwrap_or(false);
+            let ok = status.map(|s| s.success()).unwrap_or(false)
+                && std::fs::metadata(&cache_path)
+                    .map(|m| m.len() > 64)
+                    .unwrap_or(false);
 
-        if !ok {
+            if ok {
+                let _ = tx.send(cache_path);
+                return;
+            }
             let _ = std::fs::remove_file(&cache_path);
-            return;
         }
-
-        let _ = tx.send(cache_path);
     });
 
     img
+}
+
+/// Downloads a page's actual `<link rel="icon">` URL reported by Chromium into the host cache
+/// and notifies the main loop to refresh the sidebar icon.
+#[cfg(target_os = "linux")]
+pub fn cache_favicon_from_url(
+    host: &str,
+    icon_url: &str,
+    proxy: tao::event_loop::EventLoopProxy<crate::browser::AppEvent>,
+) {
+    if host == "github.com" || host == "www.github.com" {
+        return;
+    }
+    let cache_path = favicon_cache_path(host);
+    let url_owned = icon_url.to_string();
+    std::thread::spawn(move || {
+        let _ = std::fs::create_dir_all(favicon_cache_dir());
+        let tmp_path = cache_path.with_extension("tmp");
+        let status = std::process::Command::new("curl")
+            .args(["-fsL", "--max-time", "5", "-o"])
+            .arg(&tmp_path)
+            .arg(&url_owned)
+            .stderr(std::process::Stdio::null())
+            .status();
+
+        let ok = status.map(|s| s.success()).unwrap_or(false)
+            && std::fs::metadata(&tmp_path)
+                .map(|m| m.len() > 64)
+                .unwrap_or(false);
+
+        if ok {
+            let _ = std::fs::rename(&tmp_path, &cache_path);
+            let _ = proxy.send_event(crate::browser::AppEvent::FaviconCached);
+        } else {
+            let _ = std::fs::remove_file(&tmp_path);
+        }
+    });
 }
 
 #[cfg(test)]

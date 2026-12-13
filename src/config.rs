@@ -17,14 +17,32 @@ impl Default for SidebarMode {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeneralConfig {
     #[serde(default)]
     pub sidebar_mode: SidebarMode,
     #[serde(default = "default_homepage")]
     pub homepage: String,
+    #[serde(default = "default_homepage")]
+    pub new_tab_url: String,
     #[serde(default = "default_search_engine")]
     pub search_engine: String,
+    #[serde(default = "default_true")]
+    pub restore_session: bool,
+    #[serde(default = "default_true")]
+    pub show_bookmarks_bar: bool,
+    #[serde(default = "default_bookmarks_bar_mode")]
+    pub bookmarks_bar_mode: String,
+    #[serde(default = "default_true")]
+    pub show_other_bookmarks: bool,
+}
+
+fn default_bookmarks_bar_mode() -> String {
+    "newtab".to_string()
 }
 
 fn default_homepage() -> String {
@@ -40,7 +58,166 @@ impl Default for GeneralConfig {
         Self {
             sidebar_mode: SidebarMode::default(),
             homepage: default_homepage(),
+            new_tab_url: default_homepage(),
             search_engine: default_search_engine(),
+            restore_session: true,
+            show_bookmarks_bar: true,
+            bookmarks_bar_mode: default_bookmarks_bar_mode(),
+            show_other_bookmarks: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SidebarConfig {
+    #[serde(default)]
+    pub expand_on_hover: bool,
+    #[serde(default)]
+    pub position_right: bool,
+    #[serde(default)]
+    pub horizontal_rail_open: bool,
+    #[serde(default = "default_true")]
+    pub show_bookmarks: bool,
+    #[serde(default = "default_true")]
+    pub show_history: bool,
+    #[serde(default = "default_true")]
+    pub show_passwords: bool,
+    #[serde(default = "default_true")]
+    pub show_downloads: bool,
+}
+
+impl Default for SidebarConfig {
+    fn default() -> Self {
+        Self {
+            expand_on_hover: false,
+            position_right: false,
+            horizontal_rail_open: false,
+            show_bookmarks: true,
+            show_history: true,
+            show_passwords: true,
+            show_downloads: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchEngineEntry {
+    pub name: String,
+    pub keyword: String,
+    pub url_template: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+pub fn default_search_engines() -> Vec<SearchEngineEntry> {
+    vec![
+        SearchEngineEntry {
+            name: "Brave Search".to_string(),
+            keyword: "@brave".to_string(),
+            url_template: "https://search.brave.com/search?q={}".to_string(),
+            enabled: true,
+        },
+        SearchEngineEntry {
+            name: "Google".to_string(),
+            keyword: "@google".to_string(),
+            url_template: "https://www.google.com/search?q={}".to_string(),
+            enabled: true,
+        },
+        SearchEngineEntry {
+            name: "DuckDuckGo".to_string(),
+            keyword: "@ddg".to_string(),
+            url_template: "https://duckduckgo.com/?q={}".to_string(),
+            enabled: true,
+        },
+        SearchEngineEntry {
+            name: "Bing".to_string(),
+            keyword: "@bing".to_string(),
+            url_template: "https://www.bing.com/search?q={}".to_string(),
+            enabled: true,
+        },
+        SearchEngineEntry {
+            name: "Perplexity".to_string(),
+            keyword: "@perplexity".to_string(),
+            url_template: "https://www.perplexity.ai/search?q={}".to_string(),
+            enabled: true,
+        },
+        SearchEngineEntry {
+            name: "Wikipedia".to_string(),
+            keyword: "@wiki".to_string(),
+            url_template: "https://en.wikipedia.org/wiki/Special:Search?search={}".to_string(),
+            enabled: true,
+        },
+    ]
+}
+
+fn default_two() -> usize {
+    2
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StartpageConfig {
+    #[serde(default = "default_wallpaper")]
+    pub wallpaper: String,
+    #[serde(default = "default_true")]
+    pub show_logo: bool,
+    #[serde(default = "default_true")]
+    pub show_search: bool,
+    #[serde(default = "default_true")]
+    pub show_shortcuts: bool,
+    #[serde(default = "default_two")]
+    pub shortcut_rows: usize,
+    #[serde(default)]
+    pub show_recent_activity: bool,
+    #[serde(default = "default_true")]
+    pub recent_visited: bool,
+    #[serde(default = "default_true")]
+    pub recent_bookmarks: bool,
+    #[serde(default = "default_true")]
+    pub recent_download: bool,
+}
+
+fn default_wallpaper() -> String {
+    "bg2".to_string()
+}
+
+impl Default for StartpageConfig {
+    fn default() -> Self {
+        Self {
+            wallpaper: default_wallpaper(),
+            show_logo: true,
+            show_search: true,
+            show_shortcuts: true,
+            shortcut_rows: 2,
+            show_recent_activity: false,
+            recent_visited: true,
+            recent_bookmarks: true,
+            recent_download: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchConfig {
+    #[serde(default = "default_search_engines")]
+    pub engines: Vec<SearchEngineEntry>,
+    #[serde(default = "default_true")]
+    pub suggest_history: bool,
+    #[serde(default = "default_true")]
+    pub suggest_bookmarks: bool,
+    #[serde(default = "default_true")]
+    pub suggest_open_tabs: bool,
+    #[serde(default = "default_true")]
+    pub suggest_shortcuts: bool,
+}
+
+impl Default for SearchConfig {
+    fn default() -> Self {
+        Self {
+            engines: default_search_engines(),
+            suggest_history: true,
+            suggest_bookmarks: true,
+            suggest_open_tabs: true,
+            suggest_shortcuts: true,
         }
     }
 }
@@ -51,6 +228,14 @@ pub struct PerformanceConfig {
     pub max_active_tabs: usize,
     #[serde(default = "default_hibernate_after_minutes")]
     pub hibernate_after_minutes: u64,
+    #[serde(default = "default_true")]
+    pub keep_audio_awake: bool,
+    #[serde(default = "default_true")]
+    pub keep_pinned_awake: bool,
+    #[serde(default = "default_true")]
+    pub hardware_acceleration: bool,
+    #[serde(default = "default_true")]
+    pub smooth_scrolling: bool,
 }
 
 fn default_max_active_tabs() -> usize {
@@ -66,8 +251,87 @@ impl Default for PerformanceConfig {
         Self {
             max_active_tabs: default_max_active_tabs(),
             hibernate_after_minutes: default_hibernate_after_minutes(),
+            keep_audio_awake: true,
+            keep_pinned_awake: true,
+            hardware_acceleration: true,
+            smooth_scrolling: true,
         }
     }
+}
+
+fn default_tracking_protection() -> String {
+    "standard".to_string()
+}
+
+fn default_history_mode() -> String {
+    "remember".to_string()
+}
+
+fn default_doh_mode() -> String {
+    "cloudflare".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrivacyConfig {
+    #[serde(default = "default_true")]
+    pub adblock_enabled: bool,
+    #[serde(default = "default_tracking_protection")]
+    pub tracking_protection: String,
+    #[serde(default = "default_true")]
+    pub send_dnt_gpc: bool,
+    #[serde(default)]
+    pub https_only: bool,
+    #[serde(default)]
+    pub clear_cookies_on_close: bool,
+    #[serde(default = "default_history_mode")]
+    pub history_mode: String,
+    #[serde(default = "default_doh_mode")]
+    pub doh_mode: String,
+    #[serde(default)]
+    pub doh_custom_url: String,
+    #[serde(default = "default_true")]
+    pub ask_save_passwords: bool,
+    #[serde(default = "default_true")]
+    pub autofill_passwords: bool,
+    #[serde(default)]
+    pub never_save_origins: Vec<String>,
+    #[serde(default)]
+    pub primary_password_hash: String,
+}
+
+impl Default for PrivacyConfig {
+    fn default() -> Self {
+        Self {
+            adblock_enabled: true,
+            tracking_protection: default_tracking_protection(),
+            send_dnt_gpc: true,
+            https_only: false,
+            clear_cookies_on_close: false,
+            history_mode: default_history_mode(),
+            doh_mode: default_doh_mode(),
+            doh_custom_url: String::new(),
+            ask_save_passwords: true,
+            autofill_passwords: true,
+            never_save_origins: Vec::new(),
+            primary_password_hash: String::new(),
+        }
+    }
+}
+
+fn default_website_color_scheme() -> String {
+    "dark".to_string()
+}
+
+fn default_accent_color() -> String {
+    "#f97316".to_string()
+}
+
+fn default_density() -> String {
+    "standard".to_string()
+}
+
+fn default_min_font_size() -> i32 {
+    12
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +344,16 @@ pub struct AppearanceConfig {
     pub border_radius: String,
     #[serde(default = "default_blur_effect")]
     pub blur_effect: bool,
+    #[serde(default)]
+    pub default_zoom: f64,
+    #[serde(default = "default_website_color_scheme")]
+    pub website_color_scheme: String,
+    #[serde(default = "default_accent_color")]
+    pub accent_color: String,
+    #[serde(default = "default_density")]
+    pub density: String,
+    #[serde(default = "default_min_font_size")]
+    pub min_font_size: i32,
 }
 
 fn default_theme() -> String {
@@ -105,6 +379,80 @@ impl Default for AppearanceConfig {
             font: default_font(),
             border_radius: default_border_radius(),
             blur_effect: default_blur_effect(),
+            default_zoom: 0.0,
+            website_color_scheme: default_website_color_scheme(),
+            accent_color: default_accent_color(),
+            density: default_density(),
+            min_font_size: default_min_font_size(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownloadsConfig {
+    #[serde(default)]
+    pub directory: String,
+    #[serde(default)]
+    pub ask_where_to_save: bool,
+    #[serde(default)]
+    pub clear_on_exit: bool,
+    #[serde(default = "default_true")]
+    pub open_pdf_internally: bool,
+}
+
+impl Default for DownloadsConfig {
+    fn default() -> Self {
+        Self {
+            directory: String::new(),
+            ask_where_to_save: false,
+            clear_on_exit: false,
+            open_pdf_internally: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TabLayout {
+    #[default]
+    Vertical,
+    Horizontal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TabsConfig {
+    #[serde(default)]
+    pub tab_layout: TabLayout,
+    #[serde(default = "default_true")]
+    pub show_tab_hover_preview: bool,
+    #[serde(default = "default_true")]
+    pub switch_to_new_tab: bool,
+    #[serde(default)]
+    pub open_next_to_active: bool,
+    #[serde(default)]
+    pub ctrl_tab_mru: bool,
+    #[serde(default = "default_true")]
+    pub middle_click_close: bool,
+    #[serde(default)]
+    pub confirm_close_multiple: bool,
+    #[serde(default)]
+    pub confirm_quit: bool,
+    #[serde(default)]
+    pub mute_inactive_tabs: bool,
+}
+
+impl Default for TabsConfig {
+    fn default() -> Self {
+        Self {
+            tab_layout: TabLayout::Vertical,
+            show_tab_hover_preview: true,
+            switch_to_new_tab: true,
+            open_next_to_active: false,
+            ctrl_tab_mru: false,
+            middle_click_close: true,
+            confirm_close_multiple: false,
+            confirm_quit: false,
+            mute_inactive_tabs: false,
         }
     }
 }
@@ -202,9 +550,21 @@ pub struct Config {
     #[serde(default)]
     pub general: GeneralConfig,
     #[serde(default)]
+    pub sidebar: SidebarConfig,
+    #[serde(default)]
+    pub startpage: StartpageConfig,
+    #[serde(default)]
+    pub search: SearchConfig,
+    #[serde(default)]
     pub performance: PerformanceConfig,
     #[serde(default)]
+    pub privacy: PrivacyConfig,
+    #[serde(default)]
     pub appearance: AppearanceConfig,
+    #[serde(default)]
+    pub downloads: DownloadsConfig,
+    #[serde(default)]
+    pub tabs: TabsConfig,
     #[serde(default)]
     pub keybindings: KeybindingsConfig,
     #[serde(default = "default_shortcuts")]
@@ -215,8 +575,14 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             general: GeneralConfig::default(),
+            sidebar: SidebarConfig::default(),
+            startpage: StartpageConfig::default(),
+            search: SearchConfig::default(),
             performance: PerformanceConfig::default(),
+            privacy: PrivacyConfig::default(),
             appearance: AppearanceConfig::default(),
+            downloads: DownloadsConfig::default(),
+            tabs: TabsConfig::default(),
             keybindings: KeybindingsConfig::default(),
             shortcuts: default_shortcuts(),
         }

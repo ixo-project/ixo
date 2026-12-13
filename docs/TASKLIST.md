@@ -28,12 +28,12 @@
 
 ---
 
-### Phase 3: Core Window & WebKit Runtime
+### Phase 3: Core Window & Chromium (CEF) Runtime
 - [x] Implement `tao` native window initialization with custom window decorations
-- [x] Integrate `wry` WebKit runtime attached to the native window
-- [x] Configure WebKit preferences (hardware acceleration, media codecs, cookies persistence)
-- [x] Handle window resize events and dynamic viewport bounds
-- [x] Build basic navigation controls (load URL, back, forward, reload)
+- [x] Migrate web rendering runtime from `wry` (WebKitGTK) to Chromium Embedded Framework (`cef` 158.1) with X11 child-window embedding inside GTK3 (`src/engine/mod.rs`)
+- [x] Configure persistent Chromium profile (`~/.local/share/shoclaw/cef_profile`), session cookies, hardware acceleration, and Chrome DevTools docking (`F12` / `Ctrl+Shift+I`)
+- [x] Handle window resize events, vertical DevTools splitter, and dynamic viewport bounds
+- [x] Build navigation controls (`load_url`, `go_back`, `go_forward`, `reload`, `stop`, popup -> new tab, download hooks, and global keyboard shortcuts)
 
 ---
 
@@ -66,15 +66,14 @@
 ---
 
 ### Phase 7: Content Shield & Adblocker
-- [ ] Integrate `adblock` crate into the request interception pipeline
-- [ ] Implement local EasyList / filter rule caching
-- [ ] Block tracking beacons, advertising scripts, and telemetry requests
-- [ ] Measure page load speed improvements and memory reductions
+- [x] Integrate adblock filter into the CEF request interception pipeline
+- [x] Block tracking beacons, advertising scripts, and telemetry requests
+- [x] Add per-site Shield, Permissions, Cookies, Translate & Bookmarks UI
 
 ---
 
 ### Phase 8: Polish, Storage & Release
 - [ ] Implement local SQLite database for search history and bookmarks
-- [ ] Add session restore (reopen tabs from previous session in sleeping state)
+- [x] Add session restore (reopen tabs from previous session in sleeping state)
 - [ ] Package standalone release binary (`cargo build --release`)
 - [ ] Comprehensive performance profiling and leak checks

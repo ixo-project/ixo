@@ -1,6 +1,7 @@
 use std::fmt;
 use std::time::Instant;
-use wry::WebView;
+
+use crate::engine::CefTabHandle;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TabState {
@@ -17,8 +18,12 @@ pub struct Tab {
     pub scroll_pos: (i32, i32),
     pub is_pinned: bool,
     pub is_audio_playing: bool,
+    pub is_muted: bool,
+    pub is_loading: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
     pub last_accessed: Instant,
-    pub webview: Option<WebView>,
+    pub webview: Option<CefTabHandle>,
 }
 
 impl fmt::Debug for Tab {
@@ -47,6 +52,10 @@ impl Tab {
             scroll_pos: (0, 0),
             is_pinned: false,
             is_audio_playing: false,
+            is_muted: false,
+            is_loading: false,
+            can_go_back: false,
+            can_go_forward: false,
             last_accessed: Instant::now(),
             webview: None,
         }
@@ -65,6 +74,10 @@ impl Tab {
 
     pub fn mark_sleeping(&mut self) {
         self.state = TabState::Sleeping;
+        self.is_loading = false;
+        self.is_audio_playing = false;
+        self.can_go_back = false;
+        self.can_go_forward = false;
         self.webview = None;
     }
 
@@ -77,7 +90,7 @@ impl Tab {
         !self.is_pinned && !self.is_audio_playing && self.state != TabState::Active
     }
 
-    pub fn attach_webview(&mut self, webview: WebView) {
+    pub fn attach_webview(&mut self, webview: CefTabHandle) {
         self.webview = Some(webview);
         self.state = TabState::Active;
         self.last_accessed = Instant::now();
