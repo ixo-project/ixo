@@ -6,6 +6,7 @@ pub struct TabManager {
     pub active_tab_id: Option<u64>,
     next_id: u64,
     pub max_active_tabs: usize,
+    pub never_hibernate_hosts: Vec<String>,
 }
 
 impl TabManager {
@@ -15,7 +16,25 @@ impl TabManager {
             active_tab_id: None,
             next_id: 1,
             max_active_tabs: max_active_tabs.max(1),
+            never_hibernate_hosts: Vec::new(),
         }
+    }
+
+    pub fn is_url_protected_from_hibernation(&self, url: &str) -> bool {
+        if self.never_hibernate_hosts.is_empty() {
+            return false;
+        }
+        let Some(host) = crate::filter::extract_host_lower(url) else {
+            return false;
+        };
+        self.never_hibernate_hosts.iter().any(|rule| {
+            let r = rule.trim().to_ascii_lowercase();
+            !r.is_empty()
+                && (host == r
+                    || (host.len() > r.len()
+                        && host.ends_with(&r)
+                        && host.as_bytes()[host.len() - r.len() - 1] == b'.'))
+        })
     }
 
     /// Creates a new tab, marks it active, and hibernates any excess inactive tabs.
@@ -134,7 +153,11 @@ impl TabManager {
         let mut candidates: Vec<(u64, std::time::Instant)> = self
             .tabs
             .iter()
-            .filter(|t| !t.is_sleeping() && t.can_hibernate())
+            .filter(|t| {
+                !t.is_sleeping()
+                    && t.can_hibernate()
+                    && !self.is_url_protected_from_hibernation(&t.url)
+            })
             .map(|t| (t.id, t.last_accessed))
             .collect();
 
@@ -211,13 +234,19 @@ impl TabManager {
         }
         let cutoff = std::time::Duration::from_secs(minutes * 60);
         let active_id = self.active_tab_id;
+        let protected: Vec<bool> = self
+            .tabs
+            .iter()
+            .map(|t| self.is_url_protected_from_hibernation(&t.url))
+            .collect();
         let mut hibernated = Vec::new();
-        for tab in self.tabs.iter_mut() {
+        for (tab, is_protected) in self.tabs.iter_mut().zip(protected) {
             if !tab.is_sleeping()
                 && Some(tab.id) != active_id
                 && Some(tab.id) != split_tab_id
                 && !(tab.is_audio_playing && keep_audio)
                 && !(tab.is_pinned && keep_pinned)
+                && !is_protected
                 && tab.last_accessed.elapsed() >= cutoff
             {
                 tab.detach_webview();
@@ -473,5 +502,23 @@ mod tests {
         assert_eq!(manager.sleeping_tab_count(), 47);
         assert!(!hibernated.is_empty());
         assert_eq!(manager.get_tab(target_tab).unwrap().state, TabState::Active);
+    }
+
+    #[test]
+    fn test_never_hibernate_whitelist_protects_matching_host() {
+        let mut manager = TabManager::new(2);
+        manager.never_hibernate_hosts = vec!["web.whatsapp.com".to_string(), "discord.com".to_string()];
+
+        let (wa_id, _) = manager.create_tab("https://web.whatsapp.com/");
+        let (other_id, _) = manager.create_tab("https://example.com/");
+        let (_third_id, _) = manager.create_tab("https://github.com/");
+        let (_fourth_id, _) = manager.create_tab("https://rust-lang.org/");
+
+        // WhatsApp Web must stay awake even though it is the oldest tab
+        assert!(!manager.get_tab(wa_id).unwrap().is_sleeping());
+        // Non-whitelisted older tab should hibernate
+        assert!(manager.get_tab(other_id).unwrap().is_sleeping());
+        assert!(manager.is_url_protected_from_hibernation("https://canary.discord.com/channels/@me"));
+        assert!(!manager.is_url_protected_from_hibernation("https://notdiscord.com/"));
     }
 }

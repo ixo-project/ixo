@@ -45,6 +45,8 @@ pub struct GeneralConfig {
     pub devtools_width: f32,
     #[serde(default = "default_devtools_height")]
     pub devtools_height: f32,
+    #[serde(default)]
+    pub onboarding_completed: bool,
 }
 
 fn default_devtools_width() -> f32 {
@@ -81,6 +83,7 @@ impl Default for GeneralConfig {
             devtools_bottom: false,
             devtools_width: default_devtools_width(),
             devtools_height: default_devtools_height(),
+            onboarding_completed: false,
         }
     }
 }
@@ -263,6 +266,12 @@ pub struct PerformanceConfig {
     pub hardware_acceleration: bool,
     #[serde(default = "default_true")]
     pub smooth_scrolling: bool,
+    #[serde(default)]
+    pub eco_mode: bool,
+    #[serde(default = "default_true")]
+    pub auto_eco_on_battery: bool,
+    #[serde(default)]
+    pub never_hibernate_hosts: Vec<String>,
 }
 
 fn default_max_active_tabs() -> usize {
@@ -270,7 +279,7 @@ fn default_max_active_tabs() -> usize {
 }
 
 fn default_hibernate_after_minutes() -> u64 {
-    10
+    3
 }
 
 impl Default for PerformanceConfig {
@@ -282,6 +291,9 @@ impl Default for PerformanceConfig {
             keep_pinned_awake: true,
             hardware_acceleration: true,
             smooth_scrolling: true,
+            eco_mode: false,
+            auto_eco_on_battery: true,
+            never_hibernate_hosts: Vec::new(),
         }
     }
 }
@@ -665,6 +677,19 @@ impl Default for Config {
 impl Config {
     /// Resolves the default configuration file location (`~/.config/shoclaw/config.toml`).
     pub fn default_config_path() -> PathBuf {
+        #[cfg(target_os = "windows")]
+        let base_dir = std::env::var_os("APPDATA")
+            .or_else(|| std::env::var_os("LOCALAPPDATA"))
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+
+        #[cfg(target_os = "macos")]
+        let base_dir = std::env::var_os("HOME")
+            .map(|h| PathBuf::from(h).join("Library/Application Support"))
+            .unwrap_or_else(|| PathBuf::from("."));
+
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         let base_dir = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
@@ -720,7 +745,7 @@ mod tests {
         assert_eq!(config.general.sidebar_mode, SidebarMode::Expanded);
         assert_eq!(config.general.homepage, "shoclaw://start");
         assert_eq!(config.performance.max_active_tabs, 3);
-        assert_eq!(config.performance.hibernate_after_minutes, 10);
+        assert_eq!(config.performance.hibernate_after_minutes, 3);
         assert_eq!(config.appearance.theme, "dark");
         assert_eq!(config.appearance.blur_effect, true);
         assert_eq!(config.keybindings.command_palette, "Ctrl+K");
@@ -751,7 +776,7 @@ mod tests {
         assert_eq!(parsed.general.sidebar_mode, SidebarMode::Compact);
         assert_eq!(parsed.general.homepage, "shoclaw://start");
         assert_eq!(parsed.performance.max_active_tabs, 5);
-        assert_eq!(parsed.performance.hibernate_after_minutes, 10);
+        assert_eq!(parsed.performance.hibernate_after_minutes, 3);
         assert_eq!(parsed.appearance.theme, "dark");
     }
 }
