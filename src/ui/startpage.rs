@@ -1,0 +1,676 @@
+use iced::widget::{
+    button, column, container, image, mouse_area, row, stack, text, text_input, Space,
+};
+use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length};
+
+use crate::ui::app::{is_internal_page, Message, ShoclawApp, ACCENT, ACCENT_SOFT};
+use crate::ui::loading::CometProgressBar;
+use crate::ui::viewport::CefViewport;
+
+impl ShoclawApp {
+    pub(super) fn view_startpage(&self) -> Element<'_, Message> {
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let has_bg_img = self.wallpaper_handle.is_some();
+        let is_pure_black = !has_bg_img && self.config.startpage.wallpaper == "pure_black";
+        let on_dark_backdrop = has_bg_img || is_pure_black;
+        let brand_text = if on_dark_backdrop { Color::WHITE } else { p.text };
+
+        let brand = row![
+            image(self.logo_start_handle.clone()).width(64).height(64),
+            text("Shoclaw")
+                .size(32)
+                .font(iced::Font {
+                    weight: iced::font::Weight::Bold,
+                    ..iced::Font::DEFAULT
+                })
+                .color(brand_text),
+        ]
+        .spacing(14)
+        .align_y(Alignment::Center);
+
+        let search_input = text_input(
+            &format!(
+                "Search with {} or enter address",
+                self.active_search_engine_name()
+            ),
+            &self.startpage_query,
+        )
+        .on_input(Message::StartpageQueryChanged)
+        .on_submit(Message::StartpageSubmitted)
+        .padding([13, 10])
+        .size(14.5)
+        .width(Length::Fill)
+        .style(move |_, _| text_input::Style {
+            background: Background::Color(Color::TRANSPARENT),
+            border: Border::default(),
+            icon: p.text_muted,
+            placeholder: p.text_muted,
+            value: p.text,
+            selection: Color::from_rgba(accent.r, accent.g, accent.b, 0.25),
+        });
+
+        let omnibar = container(
+            row![
+                self.engine_visual(&self.config.general.search_engine, 20.0),
+                search_input,
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .padding([0, 20]),
+        )
+        .width(Length::Fixed(740.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.card)),
+            border: Border {
+                color: p.border,
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+        let limit = match self.config.startpage.shortcut_rows {
+            1 => 7,
+            2 => 14,
+            _ => self.config.shortcuts.len(),
+        };
+        let mut sc_grid = column![].spacing(10).align_x(Alignment::Center);
+        let mut current_row = row![].spacing(12).align_y(Alignment::Center);
+        let mut row_len = 0usize;
+        for (idx, sc) in self.config.shortcuts.iter().take(limit).enumerate() {
+            let u = sc.url.clone();
+            let initial = sc
+                .name
+                .chars()
+                .next()
+                .unwrap_or('S')
+                .to_uppercase()
+                .to_string();
+            let accent = self.ui_accent();
+            let accent_soft = self.ui_accent_soft();
+            let sc_icon: Element<'_, Message> = if let Some(h) = self.favicons.get_cached_handle(&sc.url) {
+                image(h).width(26).height(26).into()
+            } else {
+                container(text(initial).size(14).color(accent))
+                    .width(Length::Fixed(28.0))
+                    .height(Length::Fixed(28.0))
+                    .center_x(Length::Fixed(28.0))
+                    .center_y(Length::Fixed(28.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(accent_soft)),
+                        border: Border {
+                            color: Color::from_rgba(accent.r, accent.g, accent.b, 0.4),
+                            width: 1.0,
+                            radius: 99.0.into(),
+                        },
+                        ..container::Style::default()
+                    })
+                    .into()
+            };
+            let card = mouse_area(
+                button(
+                    column![
+                        sc_icon,
+                        text(sc.name.clone()).size(12).color(p.text),
+                    ]
+                    .spacing(8)
+                    .align_x(Alignment::Center)
+                    .width(Length::Fill),
+                )
+                .on_press(Message::OpenShortcut(u))
+                .padding([14, 10])
+                .width(Length::Fixed(92.0))
+                .height(Length::Fixed(86.0))
+                .style(move |_theme, status| button::Style {
+                    background: Some(Background::Color(if matches!(
+                        status,
+                        button::Status::Hovered
+                    ) {
+                        if p.is_light {
+                            Color::from_rgba(1.0, 1.0, 1.0, 0.96)
+                        } else {
+                            Color::from_rgba(0.14, 0.16, 0.22, 0.92)
+                        }
+                    } else if p.is_light {
+                        Color::from_rgba(0.98, 0.99, 1.0, 0.88)
+                    } else {
+                        Color::from_rgba(0.08, 0.09, 0.13, 0.82)
+                    })),
+                    text_color: p.text,
+                    border: Border {
+                        color: if matches!(status, button::Status::Hovered) {
+                            accent
+                        } else {
+                            p.border
+                        },
+                        width: 1.0,
+                        radius: 14.0.into(),
+                    },
+                    ..button::Style::default()
+                }),
+            )
+            .on_right_press(Message::OpenShortcutMenu(idx));
+            current_row = current_row.push(card);
+            row_len += 1;
+            if row_len == 7 {
+                sc_grid = sc_grid.push(current_row);
+                current_row = row![].spacing(12).align_y(Alignment::Center);
+                row_len = 0;
+            }
+        }
+
+        let accent = self.ui_accent();
+        let add_card = button(
+            container(
+                image(self.icons.plus_muted.clone())
+                    .width(Length::Fixed(20.0))
+                    .height(Length::Fixed(20.0)),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+        )
+        .on_press(Message::ToggleAddShortcut)
+        .width(Length::Fixed(68.0))
+        .height(Length::Fixed(68.0))
+        .style(move |_, status| button::Style {
+            background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                if p.is_light {
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.96)
+                } else {
+                    Color::from_rgba(0.14, 0.16, 0.22, 0.96)
+                }
+            } else if p.is_light {
+                Color::from_rgba(0.98, 0.99, 1.0, 0.88)
+            } else {
+                Color::from_rgba(0.095, 0.11, 0.15, 0.92)
+            })),
+            border: Border {
+                color: if matches!(status, button::Status::Hovered) {
+                    accent
+                } else if p.is_light {
+                    p.border
+                } else {
+                    Color::TRANSPARENT
+                },
+                width: if matches!(status, button::Status::Hovered) || p.is_light {
+                    1.0
+                } else {
+                    0.0
+                },
+                radius: 16.0.into(),
+            },
+            ..button::Style::default()
+        });
+        current_row = current_row.push(add_card);
+        sc_grid = sc_grid.push(current_row);
+
+        let slide = self.popover_slide_offset();
+        let popover_slot: Element<'_, Message> = if self.adding_shortcut {
+            container(self.view_shortcut_popover_card())
+                .padding(iced::Padding {
+                    top: slide,
+                    left: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                })
+                .height(Length::Fixed(225.0))
+                .align_y(iced::alignment::Vertical::Top)
+                .into()
+        } else {
+            Space::with_height(Length::Fixed(225.0)).into()
+        };
+
+        let mut center_col = column![Space::with_height(Length::FillPortion(3))]
+            .spacing(4)
+            .align_x(Alignment::Center)
+            .width(Length::Fill);
+
+        if self.config.startpage.show_logo {
+            center_col = center_col.push(brand).push(Space::with_height(22));
+        }
+        if self.config.startpage.show_search {
+            center_col = center_col.push(omnibar).push(Space::with_height(24));
+        }
+        if self.config.startpage.show_shortcuts {
+            center_col = center_col.push(sc_grid);
+        }
+        if self.config.startpage.show_recent_activity {
+            let mut recent_row = row![].spacing(12).align_y(Alignment::Center);
+            let mut any_card = false;
+            if self.config.startpage.recent_visited {
+                if let Some(h) = self.history.entries.first() {
+                    any_card = true;
+                    let u = h.url.clone();
+                    let t = if h.title.chars().count() > 24 {
+                        format!("{}…", h.title.chars().take(23).collect::<String>())
+                    } else {
+                        h.title.clone()
+                    };
+                    recent_row = recent_row.push(
+                        button(
+                            column![
+                                text("Recent Visit").size(10.5).color(accent),
+                                text(t).size(12.5).color(p.text),
+                            ]
+                            .spacing(4),
+                        )
+                        .on_press(Message::OpenShortcut(u))
+                        .padding([10, 14])
+                        .width(Length::Fixed(210.0))
+                        .style(move |_, status| button::Style {
+                            background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                                p.card_hover
+                            } else {
+                                p.card
+                            })),
+                            border: Border {
+                                color: p.border,
+                                width: 1.0,
+                                radius: 12.0.into(),
+                            },
+                            ..button::Style::default()
+                        }),
+                    );
+                }
+            }
+            if self.config.startpage.recent_bookmarks {
+                if let Some(bm) = self.bookmarks.entries.iter().rev().find(|b| !b.is_separator()) {
+                    any_card = true;
+                    let u = bm.url.clone();
+                    let t = if bm.title.chars().count() > 24 {
+                        format!("{}…", bm.title.chars().take(23).collect::<String>())
+                    } else {
+                        bm.title.clone()
+                    };
+                    recent_row = recent_row.push(
+                        button(
+                            column![
+                                text("Recent Bookmark").size(10.5).color(accent),
+                                text(t).size(12.5).color(p.text),
+                            ]
+                            .spacing(4),
+                        )
+                        .on_press(Message::OpenShortcut(u))
+                        .padding([10, 14])
+                        .width(Length::Fixed(210.0))
+                        .style(move |_, status| button::Style {
+                            background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                                p.card_hover
+                            } else {
+                                p.card
+                            })),
+                            border: Border {
+                                color: p.border,
+                                width: 1.0,
+                                radius: 12.0.into(),
+                            },
+                            ..button::Style::default()
+                        }),
+                    );
+                }
+            }
+            if self.config.startpage.recent_download {
+                if let Some(dl) = self.downloads.entries.first() {
+                    any_card = true;
+                    let f = if dl.filename.chars().count() > 24 {
+                        format!("{}…", dl.filename.chars().take(23).collect::<String>())
+                    } else {
+                        dl.filename.clone()
+                    };
+                    recent_row = recent_row.push(
+                        button(
+                            column![
+                                text("Recent Download").size(10.5).color(accent),
+                                text(f).size(12.5).color(p.text),
+                            ]
+                            .spacing(4),
+                        )
+                        .on_press(Message::OpenInternalPage("shoclaw://downloads".to_string()))
+                        .padding([10, 14])
+                        .width(Length::Fixed(210.0))
+                        .style(move |_, status| button::Style {
+                            background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                                p.card_hover
+                            } else {
+                                p.card
+                            })),
+                            border: Border {
+                                color: p.border,
+                                width: 1.0,
+                                radius: 12.0.into(),
+                            },
+                            ..button::Style::default()
+                        }),
+                    );
+                }
+            }
+            if any_card {
+                center_col = center_col.push(Space::with_height(18)).push(recent_row);
+            }
+        }
+        center_col = center_col
+            .push(Space::with_height(10))
+            .push(popover_slot)
+            .push(Space::with_height(Length::FillPortion(1)));
+
+        let fg = mouse_area(
+            container(center_col)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: if has_bg_img {
+                        Some(Background::Color(Color::from_rgba(0.04, 0.047, 0.07, 0.22)))
+                    } else {
+                        None
+                    },
+                    ..container::Style::default()
+                }),
+        )
+        .on_press(Message::CloseOverlays);
+
+        if let Some(ref wp) = self.wallpaper_handle {
+            let bg_img = image(wp.clone())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(ContentFit::Cover);
+            stack![bg_img, fg].width(Length::Fill).height(Length::Fill).into()
+        } else {
+            let solid_bg = if self.config.startpage.wallpaper == "pure_black" {
+                Color::BLACK
+            } else {
+                p.page_bg
+            };
+            container(fg)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(solid_bg)),
+                    ..container::Style::default()
+                })
+                .into()
+        }
+    }
+
+    pub(super) fn view_devtools_pane(&self) -> Option<Element<'_, Message>> {
+        if !self.devtools_open {
+            return None;
+        }
+        let accent = self.ui_accent();
+        let accent_soft = self.ui_accent_soft();
+        let p = self.palette();
+        let header = container(
+            row![
+                text("DevTools").size(12.5).color(p.text),
+                Space::with_width(Length::Fill),
+                button(
+                    text(if self.devtools_bottom {
+                        "Dock Right"
+                    } else {
+                        "Dock Bottom"
+                    })
+                    .size(11)
+                    .color(accent)
+                )
+                .on_press(Message::ToggleDevToolsDock)
+                .padding([3, 8])
+                .style(move |_, status| button::Style {
+                    background: if matches!(status, button::Status::Hovered) {
+                        Some(Background::Color(accent_soft))
+                    } else {
+                        None
+                    },
+                    border: Border {
+                        radius: 6.0.into(),
+                        ..Border::default()
+                    },
+                    ..button::Style::default()
+                }),
+                Self::svg_btn(
+                    self.icons.close.clone(),
+                    11.0,
+                    Message::ToggleDevTools,
+                    true,
+                ),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .padding([4, 10]),
+        )
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.chrome)),
+            ..container::Style::default()
+        });
+
+        let vp: Element<'_, Message> = if let Some(ref wv) = self.devtools_webview {
+            CefViewport::view(
+                u64::MAX - 1,
+                Some(wv.frame_buffer()),
+                self.devtools_focused,
+                Message::DevToolsViewport,
+            )
+        } else {
+            container(
+                text("Open a website first, then press F12 to inspect.")
+                    .size(12.5)
+                    .color(p.text_muted),
+            )
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.surface)),
+                ..container::Style::default()
+            })
+            .into()
+        };
+
+        let mut panel = container(column![header, vp]).style(move |_| container::Style {
+            background: Some(Background::Color(p.surface)),
+            ..container::Style::default()
+        });
+        let (pane_w, pane_h) = self.devtools_pane_dims();
+        panel = if self.devtools_bottom {
+            panel.width(Length::Fill).height(Length::Fixed(pane_h))
+        } else {
+            panel.width(Length::Fixed(pane_w)).height(Length::Fill)
+        };
+        Some(panel.into())
+    }
+
+    pub(super) fn view_primary_pane(&self) -> Element<'_, Message> {
+        let p = self.palette();
+        let active = self.tabs.active_tab();
+        let active_url = active.map(|t| t.url.as_str()).unwrap_or("shoclaw://start");
+        let is_loading = active
+            .map(|t| t.is_loading && !is_internal_page(&t.url))
+            .unwrap_or(false);
+
+        let pane: Element<'_, Message> = if active_url == "shoclaw://downloads" {
+            self.view_downloads_page()
+        } else if active_url == "shoclaw://history" {
+            self.view_history_page()
+        } else if active_url == "shoclaw://settings" {
+            self.view_settings_page()
+        } else if is_internal_page(active_url) {
+            self.view_startpage()
+        } else {
+            let tab_id = active.map(|t| t.id).unwrap_or(0);
+            let frame = active.and_then(|t| t.webview.as_ref().map(|w| w.frame_buffer()));
+            let vp = CefViewport::view(tab_id, frame, self.viewport_focused, Message::Viewport);
+            if self.responsive_mode {
+                let (rw, rh) = self.responsive_size;
+                let preset_btn = |lbl: &'static str, pw: i32, ph: i32| {
+                    let act = rw == pw && rh == ph;
+                    button(text(lbl).size(11.5).color(if act { p.text } else { p.text_muted }))
+                        .on_press(Message::SetResponsiveSize(pw, ph))
+                        .padding([4, 10])
+                        .style(move |_, _| button::Style {
+                            background: Some(Background::Color(if act {
+                                ACCENT_SOFT
+                            } else {
+                                p.surface
+                            })),
+                            border: Border {
+                                color: if act { ACCENT } else { p.border },
+                                width: 1.0,
+                                radius: 7.0.into(),
+                            },
+                            ..button::Style::default()
+                        })
+                };
+                let bar = container(
+                    row![
+                        preset_btn("iPhone 15", 393, 852),
+                        preset_btn("Pixel 8", 412, 915),
+                        preset_btn("iPad", 768, 1024),
+                        preset_btn("Laptop", 1280, 720),
+                        Space::with_width(8),
+                        text(format!("{} × {}", rw, rh)).size(12).color(ACCENT),
+                        button(text("Rotate").size(11.5).color(p.text))
+                            .on_press(Message::RotateResponsive)
+                            .padding([4, 10])
+                            .style(move |_, _| button::Style {
+                                background: Some(Background::Color(p.surface)),
+                                border: Border {
+                                    radius: 7.0.into(),
+                                    ..Border::default()
+                                },
+                                ..button::Style::default()
+                            }),
+                        Space::with_width(Length::Fill),
+                        Self::svg_btn(
+                            self.icons.close.clone(),
+                            12.0,
+                            Message::ToggleResponsiveMode,
+                            true,
+                        ),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+                    .padding([6, 12]),
+                )
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(p.chrome)),
+                    ..container::Style::default()
+                });
+
+                let framed = container(
+                    container(vp)
+                        .width(Length::Fixed(rw as f32))
+                        .height(Length::Fixed(rh as f32))
+                        .style(|_| container::Style {
+                            border: Border {
+                                color: ACCENT,
+                                width: 1.2,
+                                radius: 10.0.into(),
+                            },
+                            ..container::Style::default()
+                        }),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(p.page_bg)),
+                    ..container::Style::default()
+                });
+
+                column![bar, framed]
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+            } else {
+                vp
+            }
+        };
+
+        if is_loading {
+            column![CometProgressBar::view(), pane]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            pane
+        }
+    }
+
+    pub(super) fn view_split_pane(&self, sid: u64) -> Option<Element<'_, Message>> {
+        let p = self.palette();
+        let tab = self.tabs.get_tab(sid)?;
+        let title_str = if tab.title.chars().count() > 36 {
+            format!("{}…", tab.title.chars().take(35).collect::<String>())
+        } else {
+            tab.title.clone()
+        };
+        let header = container(
+            row![
+                text(title_str).size(12).color(p.text_muted),
+                Space::with_width(Length::Fill),
+                button(text("Swap").size(11).color(ACCENT))
+                    .on_press(Message::SwapSplitPanes)
+                    .padding([3, 8])
+                    .style(|_, status| button::Style {
+                        background: if matches!(status, button::Status::Hovered) {
+                            Some(Background::Color(ACCENT_SOFT))
+                        } else {
+                            None
+                        },
+                        border: Border {
+                            radius: 6.0.into(),
+                            ..Border::default()
+                        },
+                        ..button::Style::default()
+                    }),
+                Self::svg_btn(
+                    self.icons.close.clone(),
+                    11.0,
+                    Message::CloseSplitView,
+                    true
+                ),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .padding([3, 8]),
+        )
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.surface)),
+            border: Border {
+                color: p.border,
+                width: 1.0,
+                ..Border::default()
+            },
+            ..container::Style::default()
+        });
+
+        let vp = if is_internal_page(&tab.url) {
+            self.view_startpage()
+        } else {
+            let frame = tab.webview.as_ref().map(|w| w.frame_buffer());
+            CefViewport::view(sid, frame, self.split_focused, Message::SplitViewport)
+        };
+
+        Some(
+            container(column![header, vp])
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    border: Border {
+                        color: p.border,
+                        width: 1.0,
+                        ..Border::default()
+                    },
+                    ..container::Style::default()
+                })
+                .into(),
+        )
+    }
+
+}

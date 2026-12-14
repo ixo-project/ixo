@@ -1,10 +1,19 @@
 pub mod app;
+pub mod chrome;
 pub mod favicon_cache;
 pub mod icons;
 pub mod layout;
 pub mod loading;
+pub mod onboarding;
+pub mod overlays;
 pub mod panels;
 pub mod settings_view;
+pub mod startpage;
+pub mod theme;
+pub mod update_events;
+pub mod update_overlays;
+pub mod update_settings;
+pub mod update_tabs;
 pub mod viewport;
 
 pub use app::ShoclawApp;

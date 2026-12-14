@@ -8,19 +8,9 @@ use iced::{Alignment, Background, Border, Color, Element, Length};
 
 use crate::storage::{format_bytes, DownloadEntry, DownloadStatus};
 use crate::ui::app::{
-    ActiveDrawer, ChromeContextMenu, Message, ShoclawApp, ACCENT, ACCENT_SOFT, BG_CARD, BG_MENU,
-    BG_SURFACE, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
+    ActiveDrawer, ChromeContextMenu, Message, ShoclawApp, ACCENT_SOFT,
 };
 use crate::ui::loading::PopoverArrow;
-
-fn slim_scrollbar() -> scrollable::Direction {
-    scrollable::Direction::Vertical(
-        scrollable::Scrollbar::new()
-            .width(5)
-            .margin(2)
-            .scroller_width(5),
-    )
-}
 
 fn file_icon_for(icons: &crate::ui::app::CachedIcons, filename: &str) -> image::Handle {
     let ext = filename
@@ -87,15 +77,16 @@ impl ShoclawApp {
             ActiveDrawer::None => Space::new(Length::Fill, Length::Fill).into(),
         };
 
+        let p = self.palette();
         Some(
             container(inner)
                 .width(Length::Fixed(self.drawer_width))
                 .height(Length::Fill)
                 .clip(true)
-                .style(|_| container::Style {
-                    background: Some(Background::Color(Color::from_rgb8(0x0f, 0x11, 0x18))),
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(p.chrome)),
                     border: Border {
-                        color: Color::from_rgb8(0x1e, 0x22, 0x2e),
+                        color: p.border,
                         width: 1.0,
                         ..Border::default()
                     },
@@ -109,15 +100,16 @@ impl ShoclawApp {
         let is_vert = self.config.tabs.tab_layout == crate::config::TabLayout::Vertical;
         let is_hidden = self.layout.mode == crate::config::SidebarMode::Hidden;
 
+        let p = self.palette();
         let accent = self.ui_accent();
         let tool_row = |ico: image::Handle, label: &'static str, val: bool, msg: fn(bool) -> Message| {
             row![
                 checkbox("", val)
                     .on_toggle(msg)
                     .size(16)
-                    .style(Self::themed_checkbox_style(accent)),
+                    .style(Self::themed_checkbox_style(accent, p.is_light)),
                 image(ico).width(Length::Fixed(16.0)).height(Length::Fixed(16.0)),
-                text(label).size(13).color(TEXT_PRIMARY),
+                text(label).size(13).color(p.text),
             ]
             .spacing(8)
             .align_y(Alignment::Center)
@@ -125,13 +117,13 @@ impl ShoclawApp {
 
         column![
             row![
-                text("Customize sidebar").size(14).color(TEXT_PRIMARY),
+                text("Customize sidebar").size(14).color(p.text),
                 Space::with_width(Length::Fill),
                 Self::svg_btn(self.icons.close.clone(), 12.0, Message::CloseDrawer, true),
             ]
             .align_y(Alignment::Center),
             Space::with_height(4),
-            text("Settings").size(12.5).color(TEXT_MUTED),
+            text("Settings").size(12.5).color(p.text_muted),
             checkbox("Vertical tabs", is_vert)
                 .on_toggle(|v| {
                     Message::SettingSidebarLayout(
@@ -145,19 +137,19 @@ impl ShoclawApp {
                 })
                 .size(16)
                 .text_size(13)
-                .style(Self::themed_checkbox_style(accent)),
+                .style(Self::themed_checkbox_style(accent, p.is_light)),
             container(
                 column![
                     checkbox("Expand sidebar on hover", self.config.sidebar.expand_on_hover)
                         .on_toggle(Message::SettingSidebarHoverExpand)
                         .size(16)
                         .text_size(13)
-                        .style(Self::themed_checkbox_style(accent)),
+                        .style(Self::themed_checkbox_style(accent, p.is_light)),
                     checkbox("Hide tabs and sidebar", is_hidden)
                         .on_toggle(Message::SettingSidebarHide)
                         .size(16)
                         .text_size(13)
-                        .style(Self::themed_checkbox_style(accent)),
+                        .style(Self::themed_checkbox_style(accent, p.is_light)),
                 ]
                 .spacing(10),
             )
@@ -171,9 +163,9 @@ impl ShoclawApp {
                 .on_toggle(Message::SettingSidebarRight)
                 .size(16)
                 .text_size(13)
-                .style(Self::themed_checkbox_style(accent)),
+                .style(Self::themed_checkbox_style(accent, p.is_light)),
             Space::with_height(10),
-            text("Tools").size(12.5).color(TEXT_MUTED),
+            text("Tools").size(12.5).color(p.text_muted),
             tool_row(
                 self.icons.star.clone(),
                 "Bookmarks",
@@ -199,8 +191,8 @@ impl ShoclawApp {
                 Message::SettingSidebarToolDownloads,
             ),
             Space::with_height(Length::Fill),
-            container(Space::new(Length::Fill, Length::Fixed(1.0))).style(|_| container::Style {
-                background: Some(Background::Color(Color::from_rgb8(0x1f, 0x23, 0x30))),
+            container(Space::new(Length::Fill, Length::Fixed(1.0))).style(move |_| container::Style {
+                background: Some(Background::Color(p.divider)),
                 ..container::Style::default()
             }),
             button(
@@ -208,7 +200,7 @@ impl ShoclawApp {
                     image(self.icons.settings.clone())
                         .width(Length::Fixed(16.0))
                         .height(Length::Fixed(16.0)),
-                    text("Manage Shoclaw settings").size(12.5).color(ACCENT),
+                    text("Manage Shoclaw settings").size(12.5).color(accent),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -216,9 +208,9 @@ impl ShoclawApp {
             .on_press(Message::OpenInternalPage("shoclaw://settings".to_string()))
             .padding([8, 6])
             .width(Length::Fill)
-            .style(|_, status| button::Style {
+            .style(move |_, status| button::Style {
                 background: if matches!(status, button::Status::Hovered) {
-                    Some(Background::Color(Color::from_rgb8(0x21, 0x18, 0x13)))
+                    Some(Background::Color(Color::from_rgba(accent.r, accent.g, accent.b, 0.14)))
                 } else {
                     None
                 },
@@ -235,26 +227,28 @@ impl ShoclawApp {
     }
 
     fn view_history_drawer_inner(&self) -> Element<'_, Message> {
+        let p = self.palette();
+        let accent = self.ui_accent();
         let q = self.history_search.trim().to_lowercase();
         let search = text_input("Search history...", &self.history_search)
             .on_input(Message::HistorySearchChanged)
             .padding([8, 12])
             .size(12.5)
-            .style(|_, status| text_input::Style {
-                background: Background::Color(Color::from_rgb8(0x13, 0x16, 0x1f)),
+            .style(move |_, status| text_input::Style {
+                background: Background::Color(p.input_bg),
                 border: Border {
                     color: if matches!(status, text_input::Status::Focused) {
-                        Color::from_rgb8(0xd9, 0x66, 0x1a)
+                        accent
                     } else {
-                        Color::from_rgb8(0x26, 0x2a, 0x36)
+                        p.border
                     },
                     width: 1.2,
                     radius: 999.0.into(),
                 },
-                icon: TEXT_MUTED,
-                placeholder: TEXT_MUTED,
-                value: TEXT_PRIMARY,
-                selection: ACCENT_SOFT,
+                icon: p.text_muted,
+                placeholder: p.text_muted,
+                value: p.text,
+                selection: Color::from_rgba(accent.r, accent.g, accent.b, 0.25),
             });
 
         let cdp_host = format!("127.0.0.1:{}", crate::engine::cdp_port());
@@ -276,7 +270,7 @@ impl ShoclawApp {
 
         if filtered.is_empty() {
             list = list.push(
-                container(text("No browsing history yet.").size(12).color(TEXT_MUTED))
+                container(text("No browsing history yet.").size(12).color(p.text_muted))
                     .padding([12, 4]),
             );
         } else {
@@ -285,7 +279,7 @@ impl ShoclawApp {
                 if h.visited_date != last_date {
                     last_date = h.visited_date.clone();
                     list = list.push(
-                        container(text(last_date.clone()).size(12).color(TEXT_MUTED))
+                        container(text(last_date.clone()).size(12).color(p.text_muted))
                             .padding([6, 4]),
                     );
                 }
@@ -300,10 +294,10 @@ impl ShoclawApp {
                         self.tab_visual(&h.url, false, 15.0),
                         text(title)
                             .size(12.5)
-                            .color(TEXT_PRIMARY)
+                            .color(p.text)
                             .wrapping(text::Wrapping::None),
                         Space::with_width(Length::Fill),
-                        text(h.visited_at.clone()).size(11).color(TEXT_MUTED),
+                        text(h.visited_at.clone()).size(11).color(p.text_muted),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -311,9 +305,9 @@ impl ShoclawApp {
                 .on_press(Message::OpenShortcut(u))
                 .padding([7, 8])
                 .width(Length::Fill)
-                .style(|_, status| button::Style {
+                .style(move |_, status| button::Style {
                     background: if matches!(status, button::Status::Hovered) {
-                        Some(Background::Color(Color::from_rgb8(0x1c, 0x20, 0x2b)))
+                        Some(Background::Color(p.surface_hover))
                     } else {
                         None
                     },
@@ -329,7 +323,7 @@ impl ShoclawApp {
 
         column![
             row![
-                text("History").size(14.5).color(TEXT_PRIMARY),
+                text("History").size(14.5).color(p.text),
                 Space::with_width(Length::Fill),
                 Self::svg_btn(self.icons.close.clone(), 12.0, Message::CloseDrawer, true),
             ]
@@ -344,7 +338,8 @@ impl ShoclawApp {
                     left: 0.0,
                 }),
             )
-            .direction(slim_scrollbar())
+            .direction(Self::slim_scrollbar_dir())
+            .style(Self::slim_scrollbar_style(p.is_light))
             .height(Length::Fill),
             button(
                 container(text("Clear History").size(12).color(Color::from_rgb8(0xf8, 0x71, 0x71)))
@@ -353,14 +348,14 @@ impl ShoclawApp {
             .on_press(Message::ClearHistory)
             .padding([7, 10])
             .width(Length::Fill)
-            .style(|_, status| button::Style {
+            .style(move |_, status| button::Style {
                 background: Some(Background::Color(if matches!(
                     status,
                     button::Status::Hovered
                 ) {
-                    Color::from_rgb8(0x2a, 0x16, 0x18)
+                    Color::from_rgba(0.937, 0.267, 0.267, 0.16)
                 } else {
-                    Color::from_rgb8(0x16, 0x19, 0x22)
+                    p.card
                 })),
                 border: Border {
                     radius: 8.0.into(),
@@ -375,32 +370,34 @@ impl ShoclawApp {
     }
 
     fn view_passwords_drawer_inner(&self) -> Element<'_, Message> {
+        let p = self.palette();
+        let accent = self.ui_accent();
         let locked = !self.config.privacy.primary_password_hash.is_empty() && !self.vault_unlocked;
 
         if locked {
             return column![
                 row![
-                    text("Passwords").size(15).color(TEXT_PRIMARY),
+                    text("Passwords").size(15).color(p.text),
                     Space::with_width(Length::Fill),
                     Self::svg_btn(self.icons.close.clone(), 12.0, Message::CloseDrawer, true),
                 ]
                 .align_y(Alignment::Center),
                 Space::with_height(24),
-                text("Vault Locked").size(14).color(TEXT_PRIMARY),
+                text("Vault Locked").size(14).color(p.text),
                 text("Enter your Primary Password to view saved logins.")
                     .size(12)
-                    .color(TEXT_MUTED),
+                    .color(p.text_muted),
                 text_input("Primary password...", &self.vault_unlock_input)
                     .secure(true)
                     .on_input(Message::VaultUnlockInputChanged)
                     .on_submit(Message::UnlockVault)
                     .padding([8, 10])
                     .size(13),
-                button(container(text("Unlock Vault").size(12.5).color(TEXT_PRIMARY)).center_x(Length::Fill))
+                button(container(text("Unlock Vault").size(12.5).color(Color::BLACK)).center_x(Length::Fill))
                     .on_press(Message::UnlockVault)
                     .padding([8, 12])
                     .width(Length::Fill)
-                    .style(|_, status| Self::accent_btn_style(status, 8.0)),
+                    .style(move |_, status| Self::themed_accent_btn_style(accent, status, 8.0)),
             ]
             .spacing(10)
             .padding(14)
@@ -412,21 +409,21 @@ impl ShoclawApp {
             .on_input(Message::PwSearchChanged)
             .padding([8, 12])
             .size(12.5)
-            .style(|_, status| text_input::Style {
-                background: Background::Color(Color::from_rgb8(0x13, 0x16, 0x1f)),
+            .style(move |_, status| text_input::Style {
+                background: Background::Color(p.input_bg),
                 border: Border {
                     color: if matches!(status, text_input::Status::Focused) {
-                        Color::from_rgb8(0xd9, 0x66, 0x1a)
+                        accent
                     } else {
-                        Color::from_rgb8(0x26, 0x2a, 0x36)
+                        p.border
                     },
                     width: 1.2,
                     radius: 999.0.into(),
                 },
-                icon: TEXT_MUTED,
-                placeholder: TEXT_MUTED,
-                value: TEXT_PRIMARY,
-                selection: ACCENT_SOFT,
+                icon: p.text_muted,
+                placeholder: p.text_muted,
+                value: p.text,
+                selection: Color::from_rgba(accent.r, accent.g, accent.b, 0.25),
             });
 
         let mut list = column![].spacing(6);
@@ -434,16 +431,16 @@ impl ShoclawApp {
             .passwords
             .entries
             .iter()
-            .filter(|p| {
+            .filter(|pw| {
                 q.is_empty()
-                    || p.origin.to_lowercase().contains(&q)
-                    || p.username.to_lowercase().contains(&q)
+                    || pw.origin.to_lowercase().contains(&q)
+                    || pw.username.to_lowercase().contains(&q)
             })
             .collect();
 
         if filtered.is_empty() {
             list = list.push(
-                container(text("No saved passwords yet.").size(12).color(TEXT_MUTED))
+                container(text("No saved passwords yet.").size(12).color(p.text_muted))
                     .padding([12, 4]),
             );
         } else {
@@ -463,7 +460,7 @@ impl ShoclawApp {
                 let card = container(
                     column![
                         row![
-                            text(host).size(12.5).color(TEXT_PRIMARY),
+                            text(host).size(12.5).color(p.text),
                             Space::with_width(Length::Fill),
                             Self::svg_btn(
                                 self.icons.close_tab.clone(),
@@ -474,9 +471,9 @@ impl ShoclawApp {
                         ]
                         .align_y(Alignment::Center),
                         row![
-                            text(entry.username.clone()).size(11.5).color(TEXT_MUTED),
+                            text(entry.username.clone()).size(11.5).color(p.text_muted),
                             Space::with_width(Length::Fill),
-                            button(text("Copy").size(10.5).color(ACCENT))
+                            button(text("Copy").size(10.5).color(accent))
                                 .on_press(Message::CopyText(entry.username.clone()))
                                 .padding([2, 6])
                                 .style(|_, _| button::Style {
@@ -486,16 +483,16 @@ impl ShoclawApp {
                         ]
                         .align_y(Alignment::Center),
                         row![
-                            text(pw_text).size(11.5).color(TEXT_PRIMARY),
+                            text(pw_text).size(11.5).color(p.text),
                             Space::with_width(Length::Fill),
-                            button(text(if revealed { "Hide" } else { "Show" }).size(10.5).color(TEXT_MUTED))
+                            button(text(if revealed { "Hide" } else { "Show" }).size(10.5).color(p.text_muted))
                                 .on_press(Message::ToggleRevealPassword(id))
                                 .padding([2, 5])
                                 .style(|_, _| button::Style {
                                     background: None,
                                     ..button::Style::default()
                                 }),
-                            button(text("Copy").size(10.5).color(ACCENT))
+                            button(text("Copy").size(10.5).color(accent))
                                 .on_press(Message::CopyText(entry.password.clone()))
                                 .padding([2, 6])
                                 .style(|_, _| button::Style {
@@ -509,11 +506,12 @@ impl ShoclawApp {
                 )
                 .padding(8)
                 .width(Length::Fill)
-                .style(|_| container::Style {
-                    background: Some(Background::Color(BG_SURFACE)),
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(p.surface)),
                     border: Border {
+                        color: p.border,
+                        width: 1.0,
                         radius: 8.0.into(),
-                        ..Border::default()
                     },
                     ..container::Style::default()
                 });
@@ -523,9 +521,9 @@ impl ShoclawApp {
 
         let mut col = column![
             row![
-                text("Passwords").size(15).color(TEXT_PRIMARY),
+                text("Passwords").size(15).color(p.text),
                 Space::with_width(Length::Fill),
-                button(text("+ Add").size(11.5).color(ACCENT))
+                button(text("+ Add").size(11.5).color(accent))
                     .on_press(Message::ToggleAddPassword)
                     .padding([3, 8])
                     .style(|_, status| button::Style {
@@ -566,7 +564,7 @@ impl ShoclawApp {
                             .padding([6, 8])
                             .size(12)
                             .width(Length::Fill),
-                        button(text("Gen").size(11).color(ACCENT))
+                        button(text("Gen").size(11).color(accent))
                             .on_press(Message::GeneratePassword)
                             .padding([6, 8])
                             .style(|_, _| button::Style {
@@ -579,20 +577,21 @@ impl ShoclawApp {
                             }),
                     ]
                     .spacing(4),
-                    button(container(text("Save Login").size(12).color(TEXT_PRIMARY)).center_x(Length::Fill))
+                    button(container(text("Save Login").size(12).color(Color::BLACK)).center_x(Length::Fill))
                         .on_press(Message::ConfirmAddPassword)
                         .padding([6, 10])
                         .width(Length::Fill)
-                        .style(|_, status| Self::accent_btn_style(status, 7.0)),
+                        .style(move |_, status| Self::themed_accent_btn_style(accent, status, 7.0)),
                 ]
                 .spacing(6),
             )
             .padding(8)
-            .style(|_| container::Style {
-                background: Some(Background::Color(BG_CARD)),
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.card)),
                 border: Border {
+                    color: p.border,
+                    width: 1.0,
                     radius: 8.0.into(),
-                    ..Border::default()
                 },
                 ..container::Style::default()
             });
@@ -609,40 +608,43 @@ impl ShoclawApp {
                         left: 0.0,
                     }),
                 )
-                .direction(slim_scrollbar())
+                .direction(Self::slim_scrollbar_dir())
+                .style(Self::slim_scrollbar_style(p.is_light))
                 .height(Length::Fill),
             )
             .push(
             row![
-                button(container(text("Import CSV").size(11.5).color(TEXT_PRIMARY)).center_x(Length::Fill))
+                button(container(text("Import CSV").size(11.5).color(p.text)).center_x(Length::Fill))
                     .on_press(Message::ImportPasswordsCsv)
                     .padding([6, 8])
                     .width(Length::Fill)
-                    .style(|_, status| button::Style {
+                    .style(move |_, status| button::Style {
                         background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
-                            ACCENT_SOFT
+                            p.card_hover
                         } else {
-                            BG_SURFACE
+                            p.pill_bg
                         })),
                         border: Border {
+                            color: p.border,
+                            width: 1.0,
                             radius: 7.0.into(),
-                            ..Border::default()
                         },
                         ..button::Style::default()
                     }),
-                button(container(text("Export CSV").size(11.5).color(TEXT_PRIMARY)).center_x(Length::Fill))
+                button(container(text("Export CSV").size(11.5).color(p.text)).center_x(Length::Fill))
                     .on_press(Message::ExportPasswordsCsv)
                     .padding([6, 8])
                     .width(Length::Fill)
-                    .style(|_, status| button::Style {
+                    .style(move |_, status| button::Style {
                         background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
-                            ACCENT_SOFT
+                            p.card_hover
                         } else {
-                            BG_SURFACE
+                            p.pill_bg
                         })),
                         border: Border {
+                            color: p.border,
+                            width: 1.0,
                             radius: 7.0.into(),
-                            ..Border::default()
                         },
                         ..button::Style::default()
                     }),
@@ -655,20 +657,21 @@ impl ShoclawApp {
 
     /// Firefox-style Downloads Popover anchored top-right.
     pub(super) fn view_downloads_popover_overlay(&self) -> Option<Element<'_, Message>> {
-        let p = if self.dl_pop_anim.is_some() {
+        let prog = if self.dl_pop_anim.is_some() {
             self.dl_pop_progress.clamp(0.0, 1.0)
         } else if self.downloads_popover_open {
             1.0
         } else {
             return None;
         };
-        if p <= 0.01 && !self.downloads_popover_open {
+        if prog <= 0.01 && !self.downloads_popover_open {
             return None;
         }
+        let p = self.palette();
         let mut list = column![].spacing(6);
         if self.downloads.entries.is_empty() {
             list = list.push(
-                container(text("No downloads yet.").size(12.5).color(TEXT_MUTED)).padding([16, 8]),
+                container(text("No downloads yet.").size(12.5).color(p.text_muted)).padding([16, 8]),
             );
         } else {
             for dl in self.downloads.entries.iter().take(6) {
@@ -676,32 +679,32 @@ impl ShoclawApp {
             }
         }
 
-        let pop_bg = Color::from_rgba(0x18 as f32 / 255.0, 0x1a as f32 / 255.0, 0x22 as f32 / 255.0, p);
-        let pop_border = Color::from_rgba(0x2c as f32 / 255.0, 0x30 as f32 / 255.0, 0x3e as f32 / 255.0, p);
+        let pop_bg = Color::from_rgba(p.menu.r, p.menu.g, p.menu.b, prog);
+        let pop_border = Color::from_rgba(p.border.r, p.border.g, p.border.b, prog);
 
         let card = container(
             column![
-                container(text("Downloads").size(13.5).color(Color::from_rgb8(0xd4, 0xd4, 0xd8)))
+                container(text("Downloads").size(13.5).color(p.text))
                     .padding([2, 4]),
                 list,
-                container(Space::new(Length::Fill, Length::Fixed(1.0))).style(|_| container::Style {
-                    background: Some(Background::Color(Color::from_rgb8(0x26, 0x2a, 0x36))),
+                container(Space::new(Length::Fill, Length::Fixed(1.0))).style(move |_| container::Style {
+                    background: Some(Background::Color(p.divider)),
                     ..container::Style::default()
                 }),
                 button(
                     container(
                         text("Show all downloads")
                             .size(12.5)
-                            .color(Color::from_rgb8(0xd4, 0xd4, 0xd8)),
+                            .color(p.text),
                     )
                     .center_x(Length::Fill)
                 )
                 .on_press(Message::OpenInternalPage("shoclaw://downloads".to_string()))
                 .padding([8, 10])
                 .width(Length::Fill)
-                .style(|_, status| button::Style {
+                .style(move |_, status| button::Style {
                     background: if matches!(status, button::Status::Hovered) {
-                        Some(Background::Color(Color::from_rgb8(0x24, 0x28, 0x34)))
+                        Some(Background::Color(p.surface_hover))
                     } else {
                         None
                     },
@@ -728,7 +731,7 @@ impl ShoclawApp {
 
         let (card_left, arrow_left) =
             self.popover_horizontal_placement(340.0, (self.window_width - 170.0).max(200.0));
-        let top_y = (self.popover_top_y() - 10.0) + 10.0 * p;
+        let top_y = (self.popover_top_y() - 10.0) + 10.0 * prog;
         let popover_with_arrow = column![
             container(PopoverArrow::up(pop_bg, pop_border))
                 .width(Length::Fixed(340.0))
@@ -760,6 +763,8 @@ impl ShoclawApp {
     }
 
     pub(super) fn view_download_row<'a>(&'a self, dl: &'a DownloadEntry) -> Element<'a, Message> {
+        let p = self.palette();
+        let accent = self.ui_accent();
         let icon_img = image(file_icon_for(&self.icons, &dl.filename))
             .width(Length::Fixed(24.0))
             .height(Length::Fixed(24.0));
@@ -770,7 +775,7 @@ impl ShoclawApp {
             dl.filename.clone()
         };
         let status_txt = dl_status_line(dl);
-        let mut info_col = column![text(fname).size(13).color(Color::from_rgb8(0xe4, 0xe4, 0xe7))]
+        let mut info_col = column![text(fname).size(13).color(p.text)]
             .spacing(4)
             .width(Length::Fill);
 
@@ -781,8 +786,8 @@ impl ShoclawApp {
             let rem = 100u16.saturating_sub(pct);
             let mut track_row = row![container(Space::new(Length::Fill, Length::Fixed(4.0)))
                 .width(Length::FillPortion(pct))
-                .style(|_| container::Style {
-                    background: Some(Background::Color(Color::from_rgb8(0x93, 0xb8, 0xf8))),
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(accent)),
                     border: Border {
                         radius: 2.0.into(),
                         ..Border::default()
@@ -795,8 +800,8 @@ impl ShoclawApp {
             let bar = container(track_row)
                 .width(Length::Fill)
                 .height(Length::Fixed(4.0))
-                .style(|_| container::Style {
-                    background: Some(Background::Color(Color::from_rgb8(0x2e, 0x33, 0x42))),
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(p.border)),
                     border: Border {
                         radius: 2.0.into(),
                         ..Border::default()
@@ -809,7 +814,7 @@ impl ShoclawApp {
         info_col = info_col.push(
             text(status_txt)
                 .size(11.5)
-                .color(Color::from_rgb8(0x94, 0x98, 0xa6)),
+                .color(p.text_muted),
         );
 
         let dl_id = dl.id;
@@ -844,9 +849,9 @@ impl ShoclawApp {
             .padding(0)
             .width(Length::Fixed(30.0))
             .height(Length::Fixed(30.0))
-            .style(|_, status| button::Style {
+            .style(move |_, status| button::Style {
                 background: if matches!(status, button::Status::Hovered) {
-                    Some(Background::Color(Color::from_rgb8(0x2e, 0x33, 0x42)))
+                    Some(Background::Color(p.card_hover))
                 } else {
                     None
                 },
@@ -869,9 +874,9 @@ impl ShoclawApp {
             .on_press(Message::OpenDownloadFile(dl_path))
             .padding([8, 10])
             .width(Length::Fill)
-            .style(|_, status| button::Style {
+            .style(move |_, status| button::Style {
                 background: if matches!(status, button::Status::Hovered) {
-                    Some(Background::Color(Color::from_rgb8(0x24, 0x28, 0x34)))
+                    Some(Background::Color(p.surface_hover))
                 } else {
                     None
                 },
@@ -890,11 +895,12 @@ impl ShoclawApp {
             container(row_content)
                 .width(Length::Fill)
                 .padding([2, 4])
-                .style(|_| container::Style {
-                    background: Some(Background::Color(Color::from_rgb8(0x20, 0x23, 0x2d))),
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(p.card)),
                     border: Border {
+                        color: p.border,
+                        width: 1.0,
                         radius: 8.0.into(),
-                        ..Border::default()
                     },
                     ..container::Style::default()
                 }),
@@ -905,10 +911,11 @@ impl ShoclawApp {
 
     /// Full-page internal Downloads Library (`shoclaw://downloads`).
     pub(super) fn view_downloads_page(&self) -> Element<'_, Message> {
+        let p = self.palette();
         let mut list = column![].spacing(8);
         if self.downloads.entries.is_empty() {
             list = list.push(
-                container(text("No downloads yet.").size(14).color(TEXT_MUTED)).padding(24),
+                container(text("No downloads yet.").size(14).color(p.text_muted)).padding(24),
             );
         } else {
             for dl in &self.downloads.entries {
@@ -918,42 +925,47 @@ impl ShoclawApp {
 
         let body = column![
             row![
-                text("Downloads").size(24).color(TEXT_PRIMARY),
+                text("Downloads").size(24).color(p.text),
                 Space::with_width(Length::Fill),
-                button(text("Open Downloads Folder").size(12.5).color(TEXT_PRIMARY))
+                button(text("Open Downloads Folder").size(12.5).color(p.text))
                     .on_press(Message::OpenDownloadsFolder)
                     .padding([8, 14])
-                    .style(|_, status| button::Style {
+                    .style(move |_, status| button::Style {
                         background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
-                            ACCENT_SOFT
+                            p.card_hover
                         } else {
-                            BG_SURFACE
+                            p.pill_bg
                         })),
                         border: Border {
+                            color: p.border,
+                            width: 1.0,
                             radius: 8.0.into(),
-                            ..Border::default()
                         },
                         ..button::Style::default()
                     }),
-                button(text("Clear Completed").size(12.5).color(TEXT_MUTED))
+                button(text("Clear Completed").size(12.5).color(p.text_muted))
                     .on_press(Message::ClearCompletedDownloads)
                     .padding([8, 14])
-                    .style(|_, status| button::Style {
+                    .style(move |_, status| button::Style {
                         background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
-                            ACCENT_SOFT
+                            p.card_hover
                         } else {
-                            BG_SURFACE
+                            p.pill_bg
                         })),
                         border: Border {
+                            color: p.border,
+                            width: 1.0,
                             radius: 8.0.into(),
-                            ..Border::default()
                         },
                         ..button::Style::default()
                     }),
             ]
             .spacing(10)
             .align_y(Alignment::Center),
-            scrollable(list).height(Length::Fill),
+            scrollable(list)
+                .direction(Self::slim_scrollbar_dir())
+                .style(Self::slim_scrollbar_style(p.is_light))
+                .height(Length::Fill),
         ]
         .spacing(16)
         .padding(32)
@@ -963,8 +975,8 @@ impl ShoclawApp {
             .width(Length::Fill)
             .height(Length::Fill)
             .center_x(Length::Fill)
-            .style(|_| container::Style {
-                background: Some(Background::Color(Color::from_rgb8(0x0e, 0x11, 0x17))),
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.page_bg)),
                 ..container::Style::default()
             })
             .into()
@@ -972,6 +984,7 @@ impl ShoclawApp {
 
     /// Full-page internal History View (`shoclaw://history`).
     pub(super) fn view_history_page(&self) -> Element<'_, Message> {
+        let p = self.palette();
         let q = self.history_search.trim().to_lowercase();
         let mut list = column![].spacing(6);
         for h in self
@@ -989,9 +1002,9 @@ impl ShoclawApp {
             let row_btn = button(
                 row![
                     self.tab_visual(&h.url, false, 16.0),
-                    text(h.title.clone()).size(13).color(TEXT_PRIMARY),
+                    text(h.title.clone()).size(13).color(p.text),
                     Space::with_width(Length::Fill),
-                    text(h.visited_at.clone()).size(11.5).color(TEXT_MUTED),
+                    text(h.visited_at.clone()).size(11.5).color(p.text_muted),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
@@ -999,15 +1012,16 @@ impl ShoclawApp {
             .on_press(Message::OpenShortcut(u))
             .padding([10, 12])
             .width(Length::Fill)
-            .style(|_, status| button::Style {
+            .style(move |_, status| button::Style {
                 background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
-                    ACCENT_SOFT
+                    p.card_hover
                 } else {
-                    BG_SURFACE
+                    p.surface
                 })),
                 border: Border {
+                    color: p.border,
+                    width: 1.0,
                     radius: 8.0.into(),
-                    ..Border::default()
                 },
                 ..button::Style::default()
             });
@@ -1016,7 +1030,7 @@ impl ShoclawApp {
 
         let body = column![
             row![
-                text("History").size(24).color(TEXT_PRIMARY),
+                text("History").size(24).color(p.text),
                 Space::with_width(Length::Fill),
                 text_input("Search history...", &self.history_search)
                     .on_input(Message::HistorySearchChanged)
@@ -1025,18 +1039,26 @@ impl ShoclawApp {
                 button(text("Clear History").size(12.5).color(Color::from_rgb8(0xf8, 0x71, 0x71)))
                     .on_press(Message::ClearHistory)
                     .padding([8, 14])
-                    .style(|_, _| button::Style {
-                        background: Some(Background::Color(BG_SURFACE)),
+                    .style(move |_, status| button::Style {
+                        background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                            p.card_hover
+                        } else {
+                            p.pill_bg
+                        })),
                         border: Border {
+                            color: p.border,
+                            width: 1.0,
                             radius: 8.0.into(),
-                            ..Border::default()
                         },
                         ..button::Style::default()
                     }),
             ]
             .spacing(10)
             .align_y(Alignment::Center),
-            scrollable(list).height(Length::Fill),
+            scrollable(list)
+                .direction(Self::slim_scrollbar_dir())
+                .style(Self::slim_scrollbar_style(p.is_light))
+                .height(Length::Fill),
         ]
         .spacing(16)
         .padding(32)
@@ -1046,8 +1068,8 @@ impl ShoclawApp {
             .width(Length::Fill)
             .height(Length::Fill)
             .center_x(Length::Fill)
-            .style(|_| container::Style {
-                background: Some(Background::Color(Color::from_rgb8(0x0e, 0x11, 0x17))),
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.page_bg)),
                 ..container::Style::default()
             })
             .into()
@@ -1057,17 +1079,18 @@ impl ShoclawApp {
     pub(super) fn view_download_menu_overlay(&self) -> Option<Element<'_, Message>> {
         let dl_id = self.download_menu_id?;
         let dl = self.downloads.entries.iter().find(|d| d.id == dl_id)?;
+        let p = self.palette();
         let path = dl.destination.clone();
         let url = dl.url.clone();
 
         let item = |label: &'static str, msg: Message| {
-            button(text(label).size(12.5).color(TEXT_PRIMARY))
+            button(text(label).size(12.5).color(p.text))
                 .on_press(msg)
                 .padding([7, 12])
                 .width(Length::Fill)
-                .style(|_, status| button::Style {
+                .style(move |_, status| button::Style {
                     background: if matches!(status, button::Status::Hovered) {
-                        Some(Background::Color(ACCENT_SOFT))
+                        Some(Background::Color(p.surface_hover))
                     } else {
                         None
                     },
@@ -1093,10 +1116,10 @@ impl ShoclawApp {
             .padding(6)
             .width(Length::Fixed(210.0)),
         )
-        .style(|_| container::Style {
-            background: Some(Background::Color(BG_MENU)),
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.menu)),
             border: Border {
-                color: BORDER_SUBTLE,
+                color: p.border,
                 width: 1.0,
                 radius: 10.0.into(),
             },
@@ -1119,23 +1142,24 @@ impl ShoclawApp {
     /// Webpage Right-Click Context Menu overlay (v0.9.0 1:1 parity with 4-icon header bar).
     pub(super) fn view_web_context_menu_overlay(&self) -> Option<Element<'_, Message>> {
         let ctx = self.web_ctx_menu.as_ref()?;
+        let p = self.palette();
         let divider = || {
             container(
-                container(Space::new(Length::Fill, Length::Fixed(1.0))).style(|_| container::Style {
-                    background: Some(Background::Color(Color::from_rgb8(0x26, 0x2a, 0x36))),
+                container(Space::new(Length::Fill, Length::Fixed(1.0))).style(move |_| container::Style {
+                    background: Some(Background::Color(p.divider)),
                     ..container::Style::default()
                 }),
             )
             .padding([4, 6])
         };
         let item = |label: &'static str, msg: Message| {
-            button(text(label).size(12.5).color(Color::from_rgb8(0xe4, 0xe4, 0xe7)))
+            button(text(label).size(12.5).color(p.text))
                 .on_press(msg)
                 .padding([7, 12])
                 .width(Length::Fill)
-                .style(|_, status| button::Style {
+                .style(move |_, status| button::Style {
                     background: if matches!(status, button::Status::Hovered) {
-                        Some(Background::Color(Color::from_rgb8(0x24, 0x28, 0x34)))
+                        Some(Background::Color(p.surface_hover))
                     } else {
                         None
                     },
@@ -1165,7 +1189,7 @@ impl ShoclawApp {
             .height(Length::Fixed(32.0))
             .style(move |_, status| button::Style {
                 background: if enabled && matches!(status, button::Status::Hovered) {
-                    Some(Background::Color(Color::from_rgb8(0x24, 0x28, 0x34)))
+                    Some(Background::Color(p.surface_hover))
                 } else {
                     None
                 },
@@ -1272,10 +1296,10 @@ impl ShoclawApp {
         }
         col = col.push(item("Inspect", Message::InspectElementAt(ctx.x, ctx.y)));
 
-        let card = container(col).style(|_| container::Style {
-            background: Some(Background::Color(Color::from_rgb8(0x18, 0x1a, 0x22))),
+        let card = container(col).style(move |_| container::Style {
+            background: Some(Background::Color(p.menu)),
             border: Border {
-                color: Color::from_rgb8(0x2c, 0x30, 0x3e),
+                color: p.border,
                 width: 1.0,
                 radius: 12.0.into(),
             },
@@ -1305,27 +1329,24 @@ impl ShoclawApp {
     /// Right-click context menus for URL bar, Topbar, Download button, Sidebar empty area, and '+' New Tab button.
     pub(super) fn view_chrome_context_menu_overlay(&self) -> Option<Element<'_, Message>> {
         let (kind, mx, my) = self.chrome_ctx_menu?;
+        let p = self.palette();
         let divider = || {
             container(
-                container(Space::new(Length::Fill, Length::Fixed(1.0))).style(|_| container::Style {
-                    background: Some(Background::Color(Color::from_rgb8(0x26, 0x2a, 0x36))),
+                container(Space::new(Length::Fill, Length::Fixed(1.0))).style(move |_| container::Style {
+                    background: Some(Background::Color(p.divider)),
                     ..container::Style::default()
                 }),
             )
             .padding([4, 6])
         };
         let item = |label: &'static str, msg: Message, enabled: bool| -> Element<'_, Message> {
-            let txt_col = if enabled {
-                Color::from_rgb8(0xe4, 0xe4, 0xe7)
-            } else {
-                Color::from_rgb8(0x6b, 0x70, 0x80)
-            };
+            let txt_col = if enabled { p.text } else { p.text_muted };
             let mut b = button(text(label).size(12.5).color(txt_col))
                 .padding([7, 12])
                 .width(Length::Fill)
                 .style(move |_, status| button::Style {
                     background: if enabled && matches!(status, button::Status::Hovered) {
-                        Some(Background::Color(Color::from_rgb8(0x24, 0x28, 0x34)))
+                        Some(Background::Color(p.surface_hover))
                     } else {
                         None
                     },
@@ -1353,7 +1374,7 @@ impl ShoclawApp {
             button(
                 row![
                     icon_slot,
-                    text(label).size(12.5).color(Color::from_rgb8(0xe4, 0xe4, 0xe7)),
+                    text(label).size(12.5).color(p.text),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -1361,9 +1382,9 @@ impl ShoclawApp {
             .on_press(msg)
             .padding([7, 12])
             .width(Length::Fill)
-            .style(|_, status| button::Style {
+            .style(move |_, status| button::Style {
                 background: if matches!(status, button::Status::Hovered) {
-                    Some(Background::Color(Color::from_rgb8(0x24, 0x28, 0x34)))
+                    Some(Background::Color(p.surface_hover))
                 } else {
                     None
                 },
@@ -1461,7 +1482,7 @@ impl ShoclawApp {
                             image(ico).width(Length::Fixed(15.0)).height(Length::Fixed(15.0)),
                             text(cp.name.clone())
                                 .size(12.5)
-                                .color(Color::from_rgb8(0xe4, 0xe4, 0xe7)),
+                                .color(p.text),
                         ]
                         .spacing(9)
                         .align_y(Alignment::Center),
@@ -1469,9 +1490,9 @@ impl ShoclawApp {
                     .on_press(Message::NewTabInContainer(cid))
                     .padding([7, 12])
                     .width(Length::Fill)
-                    .style(|_, status| button::Style {
+                    .style(move |_, status| button::Style {
                         background: if matches!(status, button::Status::Hovered) {
-                            Some(Background::Color(Color::from_rgb8(0x24, 0x28, 0x34)))
+                            Some(Background::Color(p.surface_hover))
                         } else {
                             None
                         },
@@ -1490,10 +1511,10 @@ impl ShoclawApp {
             }
         }
 
-        let card = container(col).style(|_| container::Style {
-            background: Some(Background::Color(Color::from_rgb8(0x18, 0x1a, 0x22))),
+        let card = container(col).style(move |_| container::Style {
+            background: Some(Background::Color(p.menu)),
             border: Border {
-                color: Color::from_rgb8(0x2c, 0x30, 0x3e),
+                color: p.border,
                 width: 1.0,
                 radius: 11.0.into(),
             },
@@ -1523,6 +1544,8 @@ impl ShoclawApp {
     /// Save / Update Password prompt overlay.
     pub(super) fn view_password_offer_overlay(&self) -> Option<Element<'_, Message>> {
         let offer = self.pending_password_offer.as_ref()?;
+        let p = self.palette();
+        let accent = self.ui_accent();
         let host = offer
             .origin
             .trim_start_matches("https://")
@@ -1531,22 +1554,22 @@ impl ShoclawApp {
 
         let card = container(
             column![
-                text("Save Password?").size(14).color(TEXT_PRIMARY),
+                text("Save Password?").size(14).color(p.text),
                 text(format!("{} — {}", host, offer.username))
                     .size(12)
-                    .color(TEXT_MUTED),
+                    .color(p.text_muted),
                 row![
-                    button(text("Not Now").size(12).color(TEXT_MUTED))
+                    button(text("Not Now").size(12).color(p.text_muted))
                         .on_press(Message::DismissPasswordOffer)
                         .padding([6, 12])
-                        .style(|_, status| button::Style {
+                        .style(move |_, status| button::Style {
                             background: Some(Background::Color(if matches!(
                                 status,
                                 button::Status::Hovered
                             ) {
-                                Color::from_rgb8(0x28, 0x2c, 0x3a)
+                                p.card_hover
                             } else {
-                                BG_SURFACE
+                                p.pill_bg
                             })),
                             border: Border {
                                 radius: 8.0.into(),
@@ -1558,7 +1581,7 @@ impl ShoclawApp {
                     button(text("Save").size(12).color(Color::BLACK))
                         .on_press(Message::AcceptPasswordOffer)
                         .padding([6, 16])
-                        .style(|_, status| Self::accent_btn_style(status, 8.0)),
+                        .style(move |_, status| Self::themed_accent_btn_style(accent, status, 8.0)),
                 ]
                 .spacing(8),
             ]
@@ -1566,10 +1589,10 @@ impl ShoclawApp {
             .padding(14),
         )
         .width(Length::Fixed(310.0))
-        .style(|_| container::Style {
-            background: Some(Background::Color(BG_MENU)),
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.menu)),
             border: Border {
-                color: ACCENT,
+                color: accent,
                 width: 1.0,
                 radius: 12.0.into(),
             },
@@ -1588,6 +1611,8 @@ impl ShoclawApp {
     /// External Protocol Permission Modal (`vscode://`, `antigravity://`, `mailto:`, etc.).
     pub(super) fn view_external_protocol_modal(&self) -> Option<Element<'_, Message>> {
         let req = self.pending_external_protocol.as_ref()?;
+        let p = self.palette();
+        let accent = self.ui_accent();
         let origin_disp = if req.origin.is_empty() {
             "this website".to_string()
         } else if req.origin.starts_with("http://") || req.origin.starts_with("https://") {
@@ -1603,30 +1628,30 @@ impl ShoclawApp {
                     origin_disp, req.scheme
                 ))
                 .size(14.5)
-                .color(TEXT_PRIMARY),
+                .color(p.text),
                 checkbox(
                     format!("Always allow {} to open {} links", origin_disp, req.scheme),
                     self.external_proto_always_allow,
                 )
                 .on_toggle(Message::ToggleExternalProtoAlwaysAllow)
                 .size(16)
-                .style(Self::themed_checkbox_style(self.ui_accent())),
+                .style(Self::themed_checkbox_style(accent, p.is_light)),
                 row![
                     Space::with_width(Length::Fill),
-                    button(text("Cancel").size(12.5).color(TEXT_PRIMARY))
+                    button(text("Cancel").size(12.5).color(p.text))
                         .on_press(Message::DismissExternalProtocol)
                         .padding([7, 16])
-                        .style(|_, status| button::Style {
+                        .style(move |_, status| button::Style {
                             background: Some(Background::Color(if matches!(
                                 status,
                                 button::Status::Hovered
                             ) {
-                                Color::from_rgb8(0x28, 0x2c, 0x3a)
+                                p.card_hover
                             } else {
-                                Color::from_rgb8(0x1f, 0x22, 0x2d)
+                                p.pill_bg
                             })),
                             border: Border {
-                                color: Color::from_rgb8(0x52, 0x56, 0x6a),
+                                color: p.border_strong,
                                 width: 1.0,
                                 radius: 999.0.into(),
                             },
@@ -1635,7 +1660,7 @@ impl ShoclawApp {
                     button(text("Open Link").size(12.5).color(Color::BLACK))
                         .on_press(Message::ConfirmExternalProtocol)
                         .padding([7, 18])
-                        .style(|_, status| Self::accent_btn_style(status, 999.0)),
+                        .style(move |_, status| Self::themed_accent_btn_style(accent, status, 999.0)),
                 ]
                 .spacing(8),
             ]
@@ -1643,10 +1668,10 @@ impl ShoclawApp {
             .padding(20),
         )
         .width(Length::Fixed(460.0))
-        .style(|_| container::Style {
-            background: Some(Background::Color(Color::from_rgb8(0x18, 0x1a, 0x22))),
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.menu)),
             border: Border {
-                color: Color::from_rgb8(0x2c, 0x30, 0x3e),
+                color: p.border,
                 width: 1.0,
                 radius: 14.0.into(),
             },
@@ -1673,6 +1698,8 @@ impl ShoclawApp {
     /// Live Site Permission Prompt Modal (Camera, Microphone, Notifications, Location, Clipboard).
     pub(super) fn view_site_permission_modal(&self) -> Option<Element<'_, Message>> {
         let req = self.pending_site_permission.as_ref()?;
+        let p = self.palette();
+        let accent = self.ui_accent();
         let action_desc = if req.media_mask == 3 {
             "use your camera and microphone"
         } else {
@@ -1689,27 +1716,27 @@ impl ShoclawApp {
             column![
                 text(format!("Allow {} to {}?", req.host, action_desc))
                     .size(14.5)
-                    .color(TEXT_PRIMARY),
+                    .color(p.text),
                 checkbox("Remember this decision", req.remember)
                     .on_toggle(Message::TogglePermissionRemember)
                     .size(16)
-                    .style(Self::themed_checkbox_style(self.ui_accent())),
+                    .style(Self::themed_checkbox_style(accent, p.is_light)),
                 row![
                     Space::with_width(Length::Fill),
-                    button(text("Block").size(12.5).color(TEXT_PRIMARY))
+                    button(text("Block").size(12.5).color(p.text))
                         .on_press(Message::ResolveSitePermission(false))
                         .padding([7, 16])
-                        .style(|_, status| button::Style {
+                        .style(move |_, status| button::Style {
                             background: Some(Background::Color(if matches!(
                                 status,
                                 button::Status::Hovered
                             ) {
-                                Color::from_rgb8(0x28, 0x2c, 0x3a)
+                                p.card_hover
                             } else {
-                                Color::from_rgb8(0x20, 0x23, 0x2e)
+                                p.pill_bg
                             })),
                             border: Border {
-                                color: Color::from_rgb8(0x3a, 0x3f, 0x4e),
+                                color: p.border_strong,
                                 width: 1.0,
                                 radius: 999.0.into(),
                             },
@@ -1718,7 +1745,7 @@ impl ShoclawApp {
                     button(text("Allow").size(12.5).color(Color::BLACK))
                         .on_press(Message::ResolveSitePermission(true))
                         .padding([7, 18])
-                        .style(|_, status| Self::accent_btn_style(status, 999.0)),
+                        .style(move |_, status| Self::themed_accent_btn_style(accent, status, 999.0)),
                 ]
                 .spacing(8),
             ]
@@ -1726,10 +1753,10 @@ impl ShoclawApp {
             .padding(18),
         )
         .width(Length::Fixed(390.0))
-        .style(|_| container::Style {
-            background: Some(Background::Color(Color::from_rgb8(0x18, 0x1a, 0x22))),
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.menu)),
             border: Border {
-                color: Color::from_rgb8(0x2c, 0x30, 0x3e),
+                color: p.border,
                 width: 1.0,
                 radius: 12.0.into(),
             },
@@ -1755,12 +1782,13 @@ impl ShoclawApp {
         if !self.app_menu_open {
             return None;
         }
-        let pop_bg = Color::from_rgb8(0x18, 0x1a, 0x22);
-        let pop_border = Color::from_rgb8(0x2c, 0x30, 0x3e);
+        let p = self.palette();
+        let pop_bg = p.menu;
+        let pop_border = p.border;
         let divider = || {
             container(
-                container(Space::new(Length::Fill, Length::Fixed(1.0))).style(|_| container::Style {
-                    background: Some(Background::Color(Color::from_rgb8(0x26, 0x2a, 0x36))),
+                container(Space::new(Length::Fill, Length::Fixed(1.0))).style(move |_| container::Style {
+                    background: Some(Background::Color(p.divider)),
                     ..container::Style::default()
                 }),
             )
@@ -1769,18 +1797,18 @@ impl ShoclawApp {
         let row_btn = |label: &'static str, hint: &'static str, msg: Message| -> Element<'_, Message> {
             button(
                 row![
-                    text(label).size(12.5).color(Color::from_rgb8(0xe4, 0xe4, 0xe7)),
+                    text(label).size(12.5).color(p.text),
                     Space::with_width(Length::Fill),
-                    text(hint).size(11).color(TEXT_MUTED),
+                    text(hint).size(11).color(p.text_muted),
                 ]
                 .align_y(Alignment::Center),
             )
             .on_press(msg)
             .padding([7, 12])
             .width(Length::Fill)
-            .style(|_, status| button::Style {
+            .style(move |_, status| button::Style {
                 background: if matches!(status, button::Status::Hovered) {
-                    Some(Background::Color(Color::from_rgb8(0x24, 0x28, 0x34)))
+                    Some(Background::Color(p.surface_hover))
                 } else {
                     None
                 },
@@ -1795,14 +1823,14 @@ impl ShoclawApp {
 
         let zoom_pct = (1.2_f64.powf(self.zoom_level) * 100.0).round() as i32;
         let zoom_row = row![
-            text("Zoom").size(12.5).color(Color::from_rgb8(0xe4, 0xe4, 0xe7)),
+            text("Zoom").size(12.5).color(p.text),
             Space::with_width(Length::Fill),
-            button(text("−").size(13).color(TEXT_MUTED))
+            button(text("−").size(13).color(p.text_muted))
                 .on_press(Message::ZoomOut)
                 .padding([3, 8])
-                .style(|_, status| button::Style {
+                .style(move |_, status| button::Style {
                     background: if matches!(status, button::Status::Hovered) {
-                        Some(Background::Color(Color::from_rgb8(0x24, 0x28, 0x34)))
+                        Some(Background::Color(p.surface_hover))
                     } else {
                         None
                     },
@@ -1812,12 +1840,12 @@ impl ShoclawApp {
                     },
                     ..button::Style::default()
                 }),
-            button(text(format!("{}%", zoom_pct)).size(12).color(TEXT_MUTED))
+            button(text(format!("{}%", zoom_pct)).size(12).color(p.text_muted))
                 .on_press(Message::ZoomReset)
                 .padding([3, 8])
-                .style(|_, status| button::Style {
+                .style(move |_, status| button::Style {
                     background: if matches!(status, button::Status::Hovered) {
-                        Some(Background::Color(Color::from_rgb8(0x24, 0x28, 0x34)))
+                        Some(Background::Color(p.surface_hover))
                     } else {
                         None
                     },
@@ -1827,12 +1855,12 @@ impl ShoclawApp {
                     },
                     ..button::Style::default()
                 }),
-            button(text("+").size(13).color(TEXT_MUTED))
+            button(text("+").size(13).color(p.text_muted))
                 .on_press(Message::ZoomIn)
                 .padding([3, 8])
-                .style(|_, status| button::Style {
+                .style(move |_, status| button::Style {
                     background: if matches!(status, button::Status::Hovered) {
-                        Some(Background::Color(Color::from_rgb8(0x24, 0x28, 0x34)))
+                        Some(Background::Color(p.surface_hover))
                     } else {
                         None
                     },
@@ -1858,6 +1886,17 @@ impl ShoclawApp {
             row_btn("Find in Page...", "Ctrl+F", Message::OpenFindBar),
             row_btn("Translate Page...", "", Message::ToggleTranslatePopover),
             zoom_row,
+            row_btn(
+                "Eco Mode",
+                if self.config.performance.eco_mode {
+                    "ON"
+                } else if self.effective_eco_mode() {
+                    "AUTO"
+                } else {
+                    "OFF"
+                },
+                Message::SettingEcoMode(!self.config.performance.eco_mode),
+            ),
             divider(),
             row_btn("Developer Tools", "F12", Message::ToggleDevTools),
             row_btn("Responsive Mode", "Ctrl+Shift+M", Message::ToggleResponsiveMode),
@@ -1917,6 +1956,7 @@ impl ShoclawApp {
         if !self.find_bar_open {
             return None;
         }
+        let p = self.palette();
         let bar = container(
             row![
                 text_input("Find in page...", &self.find_query)
@@ -1934,10 +1974,10 @@ impl ShoclawApp {
             .align_y(Alignment::Center)
             .padding(6),
         )
-        .style(|_| container::Style {
-            background: Some(Background::Color(Color::from_rgb8(0x18, 0x1a, 0x22))),
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.menu)),
             border: Border {
-                color: Color::from_rgb8(0x2c, 0x30, 0x3e),
+                color: p.border,
                 width: 1.0,
                 radius: 10.0.into(),
             },
@@ -1963,6 +2003,8 @@ impl ShoclawApp {
         if !self.container_modal_open {
             return None;
         }
+        let p = self.palette();
+        let accent = self.ui_accent();
         const COLORS: &[&str] = &[
             "#e4e4e7", "#f59e0b", "#f97316", "#f43f5e", "#d946ef",
             "#a855f7", "#6366f1", "#3b82f6", "#06b6d4", "#10b981",
@@ -1984,9 +2026,9 @@ impl ShoclawApp {
                     background: Some(Background::Color(col)),
                     border: Border {
                         color: if selected {
-                            Color::from_rgb8(0x93, 0xb8, 0xf8)
+                            accent
                         } else if matches!(status, button::Status::Hovered) {
-                            Color::WHITE
+                            p.text
                         } else {
                             Color::TRANSPARENT
                         },
@@ -2001,9 +2043,14 @@ impl ShoclawApp {
         let mut icon_row = row![].spacing(8).align_y(Alignment::Center);
         for &ic_name in ICONS {
             let selected = self.container_icon_input == ic_name;
+            let icon_hex = if p.is_light {
+                if selected { "#0f172a" } else { "#475569" }
+            } else {
+                if selected { "#ffffff" } else { "#cbd5e1" }
+            };
             let handle = crate::ui::icons::icon_handle_colored(
                 crate::ui::icons::container_icon_svg(ic_name),
-                if selected { "#ffffff" } else { "#cbd5e1" },
+                icon_hex,
                 15,
             );
             let ic_str = ic_name.to_string();
@@ -2020,13 +2067,13 @@ impl ShoclawApp {
             .height(Length::Fixed(28.0))
             .style(move |_, status| button::Style {
                 background: if selected || matches!(status, button::Status::Hovered) {
-                    Some(Background::Color(Color::from_rgb8(0x28, 0x2c, 0x3a)))
+                    Some(Background::Color(p.pill_bg))
                 } else {
                     None
                 },
                 border: Border {
                     color: if selected {
-                        Color::from_rgb8(0x93, 0xb8, 0xf8)
+                        accent
                     } else {
                         Color::TRANSPARENT
                     },
@@ -2046,22 +2093,24 @@ impl ShoclawApp {
         };
 
         let mut done_btn = button(text("Done").size(12.5).color(if can_done {
-            TEXT_PRIMARY
+            Color::BLACK
         } else {
-            TEXT_MUTED
+            p.text_muted
         }))
         .padding([7, 18])
-        .style(move |_, _| button::Style {
-            background: Some(Background::Color(if can_done {
-                ACCENT
+        .style(move |_, status| {
+            if can_done {
+                Self::themed_accent_btn_style(accent, status, 8.0)
             } else {
-                Color::from_rgb8(0x2b, 0x2e, 0x3b)
-            })),
-            border: Border {
-                radius: 8.0.into(),
-                ..Border::default()
-            },
-            ..button::Style::default()
+                button::Style {
+                    background: Some(Background::Color(p.pill_bg)),
+                    border: Border {
+                        radius: 8.0.into(),
+                        ..Border::default()
+                    },
+                    ..button::Style::default()
+                }
+            }
         });
         if can_done {
             done_btn = done_btn.on_press(Message::ConfirmSaveContainer);
@@ -2069,52 +2118,52 @@ impl ShoclawApp {
 
         let card = container(
             column![
-                container(text(title_txt).size(14.5).color(TEXT_PRIMARY)).center_x(Length::Fill),
-                container(Space::new(Length::Fill, Length::Fixed(1.0))).style(|_| {
+                container(text(title_txt).size(14.5).color(p.text)).center_x(Length::Fill),
+                container(Space::new(Length::Fill, Length::Fixed(1.0))).style(move |_| {
                     container::Style {
-                        background: Some(Background::Color(Color::from_rgb8(0x26, 0x2a, 0x36))),
+                        background: Some(Background::Color(p.divider)),
                         ..container::Style::default()
                     }
                 }),
-                text("Name").size(12.5).color(TEXT_PRIMARY),
+                text("Name").size(12.5).color(p.text),
                 text_input("Add a name", &self.container_name_input)
                     .on_input(Message::ContainerNameChanged)
                     .on_submit(Message::ConfirmSaveContainer)
                     .padding([8, 12])
                     .size(13)
-                    .style(|_, status| text_input::Style {
-                        background: Background::Color(Color::from_rgb8(0x13, 0x16, 0x1f)),
+                    .style(move |_, status| text_input::Style {
+                        background: Background::Color(p.input_bg),
                         border: Border {
                             color: if matches!(status, text_input::Status::Focused) {
-                                Color::from_rgb8(0x93, 0xb8, 0xf8)
+                                accent
                             } else {
-                                Color::from_rgb8(0x2a, 0x2e, 0x3b)
+                                p.border
                             },
                             width: 1.4,
                             radius: 999.0.into(),
                         },
-                        icon: TEXT_MUTED,
-                        placeholder: TEXT_MUTED,
-                        value: TEXT_PRIMARY,
-                        selection: ACCENT_SOFT,
+                        icon: p.text_muted,
+                        placeholder: p.text_muted,
+                        value: p.text,
+                        selection: Color::from_rgba(accent.r, accent.g, accent.b, 0.25),
                     }),
-                text("Color").size(12.5).color(TEXT_PRIMARY),
+                text("Color").size(12.5).color(p.text),
                 color_row,
-                text("Icon").size(12.5).color(TEXT_PRIMARY),
+                text("Icon").size(12.5).color(p.text),
                 icon_row,
                 row![
                     Space::with_width(Length::Fill),
-                    button(text("Cancel").size(12.5).color(TEXT_PRIMARY))
+                    button(text("Cancel").size(12.5).color(p.text))
                         .on_press(Message::CloseContainerModal)
                         .padding([7, 16])
-                        .style(|_, status| button::Style {
+                        .style(move |_, status| button::Style {
                             background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
-                                Color::from_rgb8(0x28, 0x2c, 0x3a)
+                                p.card_hover
                             } else {
-                                Color::from_rgb8(0x1e, 0x21, 0x2b)
+                                p.pill_bg
                             })),
                             border: Border {
-                                color: Color::from_rgb8(0x3a, 0x3f, 0x4e),
+                                color: p.border_strong,
                                 width: 1.0,
                                 radius: 8.0.into(),
                             },
@@ -2128,10 +2177,10 @@ impl ShoclawApp {
             .padding(20),
         )
         .width(Length::Fixed(480.0))
-        .style(|_| container::Style {
-            background: Some(Background::Color(Color::from_rgb8(0x1a, 0x1c, 0x24))),
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.menu)),
             border: Border {
-                color: Color::from_rgb8(0x2c, 0x30, 0x3e),
+                color: p.border,
                 width: 1.0,
                 radius: 14.0.into(),
             },
@@ -2159,20 +2208,21 @@ impl ShoclawApp {
     pub(super) fn view_shortcut_menu_overlay(&self) -> Option<Element<'_, Message>> {
         let idx = self.shortcut_menu_idx?;
         let sc = self.config.shortcuts.get(idx)?;
+        let p = self.palette();
         let url = sc.url.clone();
 
         let item = |label: &'static str, danger: bool, msg: Message| {
             button(text(label).size(12.5).color(if danger {
                 Color::from_rgb8(0xf8, 0x71, 0x71)
             } else {
-                TEXT_PRIMARY
+                p.text
             }))
             .on_press(msg)
             .padding([7, 12])
             .width(Length::Fill)
-            .style(|_, status| button::Style {
+            .style(move |_, status| button::Style {
                 background: if matches!(status, button::Status::Hovered) {
-                    Some(Background::Color(ACCENT_SOFT))
+                    Some(Background::Color(p.surface_hover))
                 } else {
                     None
                 },
@@ -2186,7 +2236,7 @@ impl ShoclawApp {
 
         let card = container(
             column![
-                text(sc.name.clone()).size(11.5).color(TEXT_MUTED),
+                text(sc.name.clone()).size(11.5).color(p.text_muted),
                 horizontal_rule(1),
                 item("Open in New Tab", false, Message::OpenShortcut(url)),
                 item("Edit Shortcut", false, Message::EditShortcut(idx)),
@@ -2197,10 +2247,10 @@ impl ShoclawApp {
             .padding(8)
             .width(Length::Fixed(190.0)),
         )
-        .style(|_| container::Style {
-            background: Some(Background::Color(BG_MENU)),
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.menu)),
             border: Border {
-                color: BORDER_SUBTLE,
+                color: p.border,
                 width: 1.0,
                 radius: 10.0.into(),
             },
@@ -2226,6 +2276,8 @@ impl ShoclawApp {
 
     /// Clean Add / Edit Shortcut popover card dropped right underneath the `+` button (exact v0.9.0 style).
     pub(super) fn view_shortcut_popover_card(&self) -> Element<'_, Message> {
+        let p = self.palette();
+        let accent = self.ui_accent();
         let title = if self.editing_shortcut_idx.is_some() {
             "Edit Shortcut"
         } else {
@@ -2237,26 +2289,26 @@ impl ShoclawApp {
             "Add"
         };
 
-        let input_style = |_: &iced::Theme, status: text_input::Status| text_input::Style {
-            background: Background::Color(Color::from_rgb8(0x14, 0x17, 0x20)),
+        let input_style = move |_: &iced::Theme, status: text_input::Status| text_input::Style {
+            background: Background::Color(p.input_bg),
             border: Border {
                 color: if matches!(status, text_input::Status::Focused) {
-                    ACCENT
+                    accent
                 } else {
-                    Color::from_rgb8(0x28, 0x2d, 0x3a)
+                    p.border
                 },
                 width: 1.2,
                 radius: 9.0.into(),
             },
-            icon: TEXT_MUTED,
-            placeholder: TEXT_MUTED,
-            value: TEXT_PRIMARY,
-            selection: ACCENT_SOFT,
+            icon: p.text_muted,
+            placeholder: p.text_muted,
+            value: p.text,
+            selection: Color::from_rgba(accent.r, accent.g, accent.b, 0.25),
         };
 
         let card = container(
             column![
-                text(title).size(13).color(TEXT_MUTED),
+                text(title).size(13).color(p.text_muted),
                 text_input("Name (e.g. ChatGPT)", &self.shortcut_name_input)
                     .on_input(Message::ShortcutNameChanged)
                     .padding([9, 12])
@@ -2276,60 +2328,30 @@ impl ShoclawApp {
                                 weight: iced::font::Weight::Semibold,
                                 ..iced::Font::DEFAULT
                             })
-                            .color(Color::from_rgb8(0x11, 0x11, 0x14)),
+                            .color(Color::BLACK),
                     )
                     .center_x(Length::Fill),
                 )
                 .on_press(Message::ConfirmAddShortcut)
                 .padding([9, 16])
                 .width(Length::Fill)
-                .style(|_, status| match status {
-                    button::Status::Hovered => button::Style {
-                        background: Some(Background::Color(Color::from_rgb8(0xff, 0x8c, 0x2b))),
-                        border: Border {
-                            color: Color::from_rgb8(0xfd, 0xba, 0x74),
-                            width: 1.0,
-                            radius: 9.0.into(),
-                        },
-                        ..button::Style::default()
-                    },
-                    button::Status::Pressed => button::Style {
-                        background: Some(Background::Color(Color::from_rgb8(0xea, 0x58, 0x0c))),
-                        border: Border {
-                            color: Color::from_rgb8(0xc2, 0x41, 0x0c),
-                            width: 1.0,
-                            radius: 9.0.into(),
-                        },
-                        ..button::Style::default()
-                    },
-                    _ => button::Style {
-                        background: Some(Background::Color(ACCENT)),
-                        border: Border {
-                            radius: 9.0.into(),
-                            ..Border::default()
-                        },
-                        ..button::Style::default()
-                    },
-                }),
+                .style(move |_, status| Self::themed_accent_btn_style(accent, status, 9.0)),
             ]
             .spacing(10)
             .padding(16),
         )
         .width(Length::Fixed(240.0))
-        .style(|_| container::Style {
-            background: Some(Background::Color(Color::from_rgb8(0x1a, 0x1e, 0x29))),
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.menu)),
             border: Border {
-                color: Color::from_rgb8(0x2c, 0x31, 0x40),
+                color: p.border,
                 width: 1.0,
                 radius: 12.0.into(),
             },
             ..container::Style::default()
         });
 
-        let arrow = crate::ui::loading::PopoverArrow::up(
-            Color::from_rgb8(0x1a, 0x1e, 0x29),
-            Color::from_rgb8(0x2c, 0x31, 0x40),
-        );
+        let arrow = crate::ui::loading::PopoverArrow::up(p.menu, p.border);
 
         column![arrow, card]
             .align_x(Alignment::Center)

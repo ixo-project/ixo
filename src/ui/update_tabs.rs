@@ -1,0 +1,860 @@
+use std::time::Instant;
+
+use iced::widget::text_input;
+use iced::{clipboard, window, Task};
+
+use crate::config::{SidebarMode, TabLayout};
+use crate::ui::app::{
+    format_display_url, is_internal_page, make_tab_thumbnail, Message, SettingsCategory, ShoclawApp,
+};
+use crate::ui::viewport::ViewportInput;
+
+impl ShoclawApp {
+    pub(super) fn try_update_tabs(&mut self, message: Message) -> Result<Task<Message>, Message> {
+        let task: Task<Message> = match message {
+            Message::ReopenClosedTab => {
+                self.chrome_ctx_menu = None;
+                if let Some(u) = self.closed_tabs.pop() {
+                    self.open_tab_with_url(&u);
+                }
+                Task::none()
+            }
+            Message::NewTabInContainer(cid) => {
+                self.chrome_ctx_menu = None;
+                let (id, _) = self.tabs.create_tab("shoclaw://start");
+                if let Some(t) = self.tabs.get_tab_mut(id) {
+                    t.title = "New Tab".to_string();
+                    t.container_id = Some(cid);
+                }
+                let _ = self.tabs.switch_to_tab(id);
+                self.url_input = format_display_url("shoclaw://start");
+                self.suggest_open = false;
+                self.viewport_focused = false;
+                self.split_focused = false;
+                self.save_session();
+                self.url_focused = true;
+                self.url_selected_all = false;
+                text_input::focus(self.url_input_id.clone())
+            }
+            Message::OpenAddContainerModal => {
+                self.chrome_ctx_menu = None;
+                self.container_edit_id = None;
+                self.container_name_input.clear();
+                self.container_color_input = "#3b82f6".to_string();
+                self.container_icon_input = "fingerprint".to_string();
+                self.container_modal_open = true;
+                Task::none()
+            }
+            Message::OpenEditContainerModal(cid) => {
+                self.chrome_ctx_menu = None;
+                if let Some(c) = self.config.tabs.containers.iter().find(|c| c.id == cid) {
+                    self.container_edit_id = Some(cid);
+                    self.container_name_input = c.name.clone();
+                    self.container_color_input = c.color_hex.clone();
+                    self.container_icon_input = c.icon.clone();
+                    self.container_modal_open = true;
+                }
+                Task::none()
+            }
+            Message::CloseContainerModal => {
+                self.container_modal_open = false;
+                Task::none()
+            }
+            Message::ContainerNameChanged(v) => {
+                self.container_name_input = v;
+                Task::none()
+            }
+            Message::ContainerColorSelected(hex) => {
+                self.container_color_input = hex;
+                Task::none()
+            }
+            Message::ContainerIconSelected(ico) => {
+                self.container_icon_input = ico;
+                Task::none()
+            }
+            Message::ConfirmSaveContainer => {
+                let name = self.container_name_input.trim().to_string();
+                if !name.is_empty() {
+                    if let Some(ref edit_id) = self.container_edit_id {
+                        if let Some(c) = self
+                            .config
+                            .tabs
+                            .containers
+                            .iter_mut()
+                            .find(|c| &c.id == edit_id)
+                        {
+                            c.name = name;
+                            c.color_hex = self.container_color_input.clone();
+                            c.icon = self.container_icon_input.clone();
+                        }
+                    } else {
+                        let slug_base: String = name
+                            .to_lowercase()
+                            .chars()
+                            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+                            .collect();
+                        let id = format!(
+                            "{}-{}",
+                            slug_base.trim_matches('-'),
+                            self.config.tabs.containers.len() + 1
+                        );
+                        self.config.tabs.containers.push(crate::config::ContainerProfile {
+                            id,
+                            name,
+                            color_hex: self.container_color_input.clone(),
+                            icon: self.container_icon_input.clone(),
+                        });
+                    }
+                    let _ = self.config.save();
+                }
+                self.container_modal_open = false;
+                Task::none()
+            }
+            Message::DeleteContainer(cid) => {
+                self.config.tabs.containers.retain(|c| c.id != cid);
+                for t in &mut self.tabs.tabs {
+                    if t.container_id.as_deref() == Some(cid.as_str()) {
+                        t.container_id = None;
+                    }
+                }
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::OpenManageContainers => {
+                self.chrome_ctx_menu = None;
+                self.settings_category = SettingsCategory::TabsBrowsing;
+                self.open_tab_with_url("shoclaw://settings");
+                Task::none()
+            }
+            Message::SettingSelectContainerOnNewTab(v) => {
+                self.config.tabs.select_container_on_new_tab = v;
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::SettingExcludeExternalContainers(v) => {
+                self.config.tabs.exclude_external_links_from_containers = v;
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::CopyText(s) => {
+                self.web_ctx_menu = None;
+                self.download_menu_id = None;
+                clipboard::write(s)
+            }
+            Message::ConfirmQuitNow => {
+                self.pending_confirm_quit = false;
+                if self.config.privacy.clear_cookies_on_close {
+                    crate::engine::clear_all_cookies();
+                }
+                if self.config.downloads.clear_on_exit {
+                    self.downloads.clear_completed();
+                }
+                self.save_session();
+                if let Some(wid) = self.window_id {
+                    return Ok(window::close(wid));
+                }
+                iced::exit()
+            }
+            Message::DismissConfirmQuit => {
+                self.pending_confirm_quit = false;
+                Task::none()
+            }
+            Message::ConfirmCloseOthersNow(keep_id) => {
+                self.pending_confirm_close_others = None;
+                let to_close: Vec<u64> = self
+                    .tabs
+                    .tabs
+                    .iter()
+                    .filter(|t| t.id != keep_id && !t.is_pinned)
+                    .map(|t| t.id)
+                    .collect();
+                for tid in to_close {
+                    if self.split_tab_id == Some(tid) {
+                        self.split_tab_id = None;
+                    }
+                    let _ = self.tabs.close_tab(tid);
+                }
+                let _ = self.tabs.switch_to_tab(keep_id);
+                self.ensure_active_webview();
+                self.save_session();
+                Task::none()
+            }
+            Message::DismissConfirmCloseOthers => {
+                self.pending_confirm_close_others = None;
+                Task::none()
+            }
+            Message::ToggleDevTools => {
+                self.web_ctx_menu = None;
+                self.app_menu_open = false;
+                if self.devtools_open {
+                    self.devtools_open = false;
+                    self.devtools_focused = false;
+                    if let Some(ref wv) = self.devtools_webview {
+                        wv.set_hidden(true);
+                        wv.release_frame_buffer();
+                    }
+                    crate::ui::app::trim_process_heap();
+                    self.sync_viewport_after_layout_change();
+                } else {
+                    self.open_devtools_for_active_tab(None);
+                }
+                Task::none()
+            }
+            Message::InspectElementAt(x, y) => {
+                self.web_ctx_menu = None;
+                self.app_menu_open = false;
+                self.open_devtools_for_active_tab(Some((x, y)));
+                Task::none()
+            }
+            Message::ToggleDevToolsDock => {
+                self.devtools_bottom = !self.devtools_bottom;
+                self.config.general.devtools_bottom = self.devtools_bottom;
+                let _ = self.config.save();
+                let (pane_w, pane_h) = self.devtools_pane_dims();
+                let (dt_w, dt_h) = if self.devtools_bottom {
+                    (
+                        (self.window_width - self.sidebar_width).max(320.0) as i32,
+                        (pane_h - 28.0).max(150.0) as i32,
+                    )
+                } else {
+                    (
+                        pane_w as i32,
+                        (self.window_height - 76.0).max(240.0) as i32,
+                    )
+                };
+                self.devtools_size = (dt_w, dt_h);
+                if let Some(ref wv) = self.devtools_webview {
+                    wv.resize(dt_w, dt_h);
+                }
+                self.sync_viewport_after_layout_change();
+                Task::none()
+            }
+            Message::StartSidebarResize => {
+                self.resizing_sidebar = true;
+                self.sidebar_anim = None;
+                Task::none()
+            }
+            Message::StartDevToolsResize => {
+                self.resizing_devtools = true;
+                Task::none()
+            }
+            Message::DevToolsViewport(inp) => {
+                self.last_activity_at = Instant::now();
+                let mods = self.cef_modifiers();
+                match inp {
+                    ViewportInput::Resize(w, h) => {
+                        if self.devtools_size != (w, h) {
+                            self.devtools_size = (w, h);
+                            if let Some(ref wv) = self.devtools_webview {
+                                wv.resize(w, h);
+                            }
+                        }
+                    }
+                    ViewportInput::MouseMove { x, y, leave } => {
+                        if let Some(ref wv) = self.devtools_webview {
+                            wv.send_mouse_move(x, y, mods, leave);
+                        }
+                    }
+                    ViewportInput::MouseButton {
+                        x,
+                        y,
+                        button,
+                        pressed,
+                    } => {
+                        let bit = match button {
+                            2 => 1 << 5,
+                            3 => 1 << 6,
+                            _ => 1 << 4,
+                        };
+                        if pressed {
+                            self.mouse_buttons_mask |= bit;
+                            self.devtools_focused = true;
+                            self.viewport_focused = false;
+                            self.split_focused = false;
+                        } else {
+                            self.mouse_buttons_mask &= !bit;
+                        }
+                        let mods = self.cef_modifiers();
+                        if let Some(ref wv) = self.devtools_webview {
+                            wv.send_mouse_click(x, y, button, !pressed, 1, mods);
+                            crate::engine::pump_cef_once();
+                        }
+                    }
+                    ViewportInput::MouseWheel { x, y, dx, dy } => {
+                        if let Some(ref wv) = self.devtools_webview {
+                            wv.send_mouse_wheel(x, y, dx, dy, mods);
+                            crate::engine::pump_cef_once();
+                        }
+                    }
+                    ViewportInput::KeyEvent { kind, vk, ch } => {
+                        if let Some(ref wv) = self.devtools_webview {
+                            wv.send_key_event(kind, vk, ch, mods);
+                        }
+                    }
+                    ViewportInput::NavigateBack | ViewportInput::NavigateForward => {}
+                }
+                Task::none()
+            }
+            Message::ToggleResponsiveMode => {
+                self.app_menu_open = false;
+                self.responsive_mode = !self.responsive_mode;
+                if self.responsive_mode {
+                    let (rw, rh) = self.responsive_size;
+                    if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                        wv.resize(rw, rh);
+                    }
+                } else {
+                    let (w, h) = self.viewport_size;
+                    if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                        wv.resize(w, h);
+                    }
+                }
+                Task::none()
+            }
+            Message::SetResponsiveSize(w, h) => {
+                self.responsive_size = (w.clamp(240, 2560), h.clamp(320, 2560));
+                if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                    wv.resize(self.responsive_size.0, self.responsive_size.1);
+                }
+                Task::none()
+            }
+            Message::RotateResponsive => {
+                let (w, h) = self.responsive_size;
+                self.responsive_size = (h, w);
+                if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                    wv.resize(self.responsive_size.0, self.responsive_size.1);
+                }
+                Task::none()
+            }
+            Message::OpenBookmarkFolderMenu(folder) => {
+                self.open_folder_menu = if self.open_folder_menu.as_deref() == Some(&folder) {
+                    None
+                } else {
+                    Some(folder)
+                };
+                Task::none()
+            }
+            Message::OpenBookmarkFolderInTabs(folder) => {
+                self.open_folder_menu = None;
+                let urls = self.bookmarks.all_urls_in_folder_recursive(&folder);
+                for u in urls {
+                    self.open_tab_with_url(&u);
+                }
+                Task::none()
+            }
+            Message::NewTab => {
+                self.chrome_ctx_menu = None;
+                self.app_menu_open = false;
+                self.tab_menu_id = None;
+                let target = if self.config.general.new_tab_url.trim().is_empty() {
+                    "shoclaw://start".to_string()
+                } else {
+                    self.config.general.new_tab_url.clone()
+                };
+                self.open_tab_with_url(&target);
+                self.url_focused = true;
+                text_input::focus(self.url_input_id.clone())
+            }
+            Message::SwitchTab(id) => {
+                self.tab_menu_id = None;
+                self.app_menu_open = false;
+                self.suggest_open = false;
+                self.engine_picker_open = false;
+                self.bookmark_popover_open = false;
+                if self.split_tab_id == Some(id) {
+                    self.split_tab_id = None;
+                }
+                let (switched, _) = self.tabs.switch_to_tab(id);
+                if switched {
+                    if self.config.tabs.mute_inactive_tabs {
+                        for t in &mut self.tabs.tabs {
+                            let mute = t.id != id;
+                            t.is_muted = mute;
+                            if let Some(ref wv) = t.webview {
+                                wv.set_audio_muted(mute);
+                            }
+                        }
+                    }
+                    let url = self
+                        .tabs
+                        .active_tab()
+                        .map(|t| t.url.clone())
+                        .unwrap_or_default();
+                    self.url_input = format_display_url(&url);
+                    self.viewport_focused = !is_internal_page(&url);
+                    self.split_focused = false;
+                    self.ensure_active_webview();
+                    if self.devtools_open {
+                        self.open_devtools_for_active_tab(None);
+                    }
+                }
+                Task::none()
+            }
+            Message::CloseTab(id) => {
+                if let Some(t) = self.tabs.get_tab(id) {
+                    if !is_internal_page(&t.url) && !t.url.is_empty() {
+                        self.closed_tabs.push(t.url.clone());
+                        if self.closed_tabs.len() > 25 {
+                            self.closed_tabs.remove(0);
+                        }
+                    }
+                }
+                self.tab_menu_id = None;
+                if self.split_tab_id == Some(id) {
+                    self.split_tab_id = None;
+                }
+                if self.devtools_target_tab == Some(id) {
+                    if let Some(dt) = self.devtools_webview.take() {
+                        dt.close_now();
+                    }
+                    self.devtools_target_tab = None;
+                }
+                let _ = self.tabs.close_tab(id);
+                if self.tabs.tab_count() == 0 {
+                    self.save_session();
+                    if let Some(wid) = self.window_id {
+                        return Ok(window::close(wid));
+                    }
+                    return Ok(iced::exit());
+                }
+                if let Some(t) = self.tabs.active_tab() {
+                    self.url_input = format_display_url(&t.url);
+                    self.viewport_focused = !is_internal_page(&t.url);
+                }
+                self.ensure_active_webview();
+                self.save_session();
+                Task::none()
+            }
+            Message::CloseOtherTabs(keep_id) => {
+                self.tab_menu_id = None;
+                let to_close: Vec<u64> = self
+                    .tabs
+                    .tabs
+                    .iter()
+                    .filter(|t| t.id != keep_id && !t.is_pinned)
+                    .map(|t| t.id)
+                    .collect();
+                if self.config.tabs.confirm_close_multiple && to_close.len() > 1 {
+                    self.pending_confirm_close_others = Some(keep_id);
+                    return Ok(Task::none());
+                }
+                for tid in to_close {
+                    if self.split_tab_id == Some(tid) {
+                        self.split_tab_id = None;
+                    }
+                    let _ = self.tabs.close_tab(tid);
+                }
+                let _ = self.tabs.switch_to_tab(keep_id);
+                self.ensure_active_webview();
+                self.save_session();
+                Task::none()
+            }
+            Message::ReloadTab(id) => {
+                self.tab_menu_id = None;
+                if let Some(wv) = self.tabs.get_tab(id).and_then(|t| t.webview.as_ref()) {
+                    wv.reload();
+                }
+                Task::none()
+            }
+            Message::DuplicateTab(id) => {
+                self.tab_menu_id = None;
+                if let Some(url) = self.tabs.get_tab(id).map(|t| t.url.clone()) {
+                    self.open_tab_with_url(&url);
+                }
+                Task::none()
+            }
+            Message::TogglePinTab(id) => {
+                self.tab_menu_id = None;
+                if let Some(tab) = self.tabs.get_tab_mut(id) {
+                    tab.is_pinned = !tab.is_pinned;
+                }
+                self.save_session();
+                Task::none()
+            }
+            Message::ToggleMuteTab(id) => {
+                self.tab_menu_id = None;
+                if let Some(tab) = self.tabs.get_tab_mut(id) {
+                    tab.is_muted = !tab.is_muted;
+                    let muted = tab.is_muted;
+                    if let Some(ref wv) = tab.webview {
+                        wv.set_audio_muted(muted);
+                    }
+                }
+                Task::none()
+            }
+            Message::SleepTab(id) => {
+                self.tab_menu_id = None;
+                if self.tabs.active_tab_id != Some(id) && self.split_tab_id != Some(id) {
+                    if let Some(tab) = self.tabs.get_tab_mut(id) {
+                        tab.detach_webview();
+                    }
+                }
+                Task::none()
+            }
+            Message::MoveTabUp(id) => {
+                self.tab_menu_id = None;
+                if let Some(idx) = self.tabs.tabs.iter().position(|t| t.id == id) {
+                    if idx > 0 {
+                        let target_id = self.tabs.tabs[idx - 1].id;
+                        self.tabs.reorder_tab(id, target_id, false);
+                    }
+                }
+                Task::none()
+            }
+            Message::MoveTabDown(id) => {
+                self.tab_menu_id = None;
+                if let Some(idx) = self.tabs.tabs.iter().position(|t| t.id == id) {
+                    if idx + 1 < self.tabs.tabs.len() {
+                        let target_id = self.tabs.tabs[idx + 1].id;
+                        self.tabs.reorder_tab(id, target_id, true);
+                    }
+                }
+                Task::none()
+            }
+            Message::OpenTabMenu(id) => {
+                self.tab_menu_id = if self.tab_menu_id == Some(id) {
+                    None
+                } else {
+                    self.popover_anim = Some(Instant::now());
+                    Some(id)
+                };
+                Task::none()
+            }
+            Message::HoverTab(id) => {
+                if id != self.hovered_tab {
+                    self.hovered_tab_since = id.map(|_| Instant::now());
+                }
+                self.hovered_tab = id;
+                if let Some(tid) = id {
+                    if self.config.tabs.show_tab_hover_preview && !self.effective_eco_mode() {
+                        let same = self
+                            .hovered_tab_thumb
+                            .as_ref()
+                            .map(|(old, _)| *old == tid)
+                            .unwrap_or(false);
+                        if !same {
+                            self.hovered_tab_thumb = self
+                                .tabs
+                                .get_tab(tid)
+                                .and_then(|t| t.webview.as_ref())
+                                .and_then(|wv| make_tab_thumbnail(&wv.frame_buffer()))
+                                .or_else(|| self.hover_thumbs.get(&tid).cloned())
+                                .map(|h| (tid, h));
+                        }
+                    }
+                } else {
+                    self.hovered_tab_thumb = None;
+                }
+                Task::none()
+            }
+            Message::CloseOverlays => {
+                self.url_focused = false;
+                self.url_selected_all = false;
+                self.tab_menu_id = None;
+                self.engine_picker_open = false;
+                self.site_shield_open = false;
+                self.site_perms_open = false;
+                self.translate_open = false;
+                self.bookmark_popover_open = false;
+                if self.downloads_popover_open {
+                    self.dl_pop_anim = Some((Instant::now(), false));
+                }
+                self.download_menu_id = None;
+                self.web_ctx_menu = None;
+                self.chrome_ctx_menu = None;
+                self.shortcut_menu_idx = None;
+                self.adding_shortcut = false;
+                self.editing_shortcut_idx = None;
+                self.open_folder_menu = None;
+                self.app_menu_open = false;
+                self.suggest_open = false;
+                Task::none()
+            }
+            Message::ToggleSidebar => {
+                self.tab_menu_id = None;
+                if self.config.tabs.tab_layout == TabLayout::Horizontal {
+                    self.layout.mode = match self.layout.mode {
+                        SidebarMode::Hidden => SidebarMode::Compact,
+                        _ => SidebarMode::Hidden,
+                    };
+                } else {
+                    self.layout.toggle_mode();
+                }
+                self.config.general.sidebar_mode = self.layout.mode;
+                let _ = self.config.save();
+                self.start_sidebar_anim();
+                Task::none()
+            }
+            Message::ToggleTabLayout => {
+                self.chrome_ctx_menu = None;
+                self.tab_menu_id = None;
+                self.config.tabs.tab_layout = match self.config.tabs.tab_layout {
+                    TabLayout::Vertical => TabLayout::Horizontal,
+                    TabLayout::Horizontal => TabLayout::Vertical,
+                };
+                let _ = self.config.save();
+                self.start_sidebar_anim();
+                Task::none()
+            }
+            Message::ToggleSidebarSide => {
+                self.config.sidebar.position_right = !self.config.sidebar.position_right;
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::OpenInSplitView(id) => {
+                self.tab_menu_id = None;
+                if self.tabs.active_tab_id != Some(id) {
+                    self.split_tab_id = Some(id);
+                    let sz = self.split_viewport_size;
+                    self.ensure_tab_webview(id, sz);
+                    self.sync_tab_visibility();
+                }
+                Task::none()
+            }
+            Message::ToggleSplitView => {
+                self.app_menu_open = false;
+                if self.split_tab_id.is_some() {
+                    self.split_tab_id = None;
+                    self.sync_tab_visibility();
+                } else if let Some(other) = self
+                    .tabs
+                    .tabs
+                    .iter()
+                    .find(|t| Some(t.id) != self.tabs.active_tab_id)
+                    .map(|t| t.id)
+                {
+                    self.split_tab_id = Some(other);
+                    let sz = self.split_viewport_size;
+                    self.ensure_tab_webview(other, sz);
+                    self.sync_tab_visibility();
+                }
+                Task::none()
+            }
+            Message::SwapSplitPanes => {
+                if let (Some(active), Some(split)) = (self.tabs.active_tab_id, self.split_tab_id) {
+                    self.split_tab_id = Some(active);
+                    let _ = self.tabs.switch_to_tab(split);
+                    if let Some(t) = self.tabs.active_tab() {
+                        self.url_input = format_display_url(&t.url);
+                    }
+                    self.sync_tab_visibility();
+                }
+                Task::none()
+            }
+            Message::CloseSplitView => {
+                self.split_tab_id = None;
+                self.split_focused = false;
+                self.sync_tab_visibility();
+                Task::none()
+            }
+            Message::GoBack => {
+                if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                    wv.go_back();
+                }
+                Task::none()
+            }
+            Message::GoForward => {
+                if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                    wv.go_forward();
+                }
+                Task::none()
+            }
+            Message::StopOrReload => {
+                self.chrome_ctx_menu = None;
+                if let Some(tab) = self.tabs.active_tab() {
+                    if let Some(ref wv) = tab.webview {
+                        if tab.is_loading {
+                            wv.stop_load();
+                        } else {
+                            wv.reload();
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::Viewport(inp) => {
+                self.last_activity_at = Instant::now();
+                let mods = self.cef_modifiers();
+                match inp {
+                    ViewportInput::Resize(w, h) => {
+                        if self.viewport_size != (w, h) {
+                            self.viewport_size = (w, h);
+                            if self.sidebar_anim.is_none() && self.drawer_anim.is_none() {
+                                self.pending_resize = Some((Instant::now(), w, h));
+                            }
+                        }
+                    }
+                    ViewportInput::MouseMove { x, y, leave } => {
+                        if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                            wv.send_mouse_move(x, y, mods, leave);
+                        }
+                    }
+                    ViewportInput::MouseButton {
+                        x,
+                        y,
+                        button,
+                        pressed,
+                    } => {
+                        let bit = match button {
+                            2 => 1 << 5,
+                            3 => 1 << 6,
+                            _ => 1 << 4,
+                        };
+                        if pressed {
+                            self.mouse_buttons_mask |= bit;
+                            self.url_focused = false;
+                            self.tab_menu_id = None;
+                            self.suggest_open = false;
+                            self.engine_picker_open = false;
+                            self.bookmark_popover_open = false;
+                            self.chrome_ctx_menu = None;
+                            self.viewport_focused = true;
+                            self.split_focused = false;
+                        } else {
+                            self.mouse_buttons_mask &= !bit;
+                        }
+                        let mods = self.cef_modifiers();
+                        if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                            wv.send_mouse_click(x, y, button, !pressed, 1, mods);
+                        }
+                    }
+                    ViewportInput::MouseWheel { x, y, dx, dy } => {
+                        if self.modifiers.control() {
+                            if dy > 0 {
+                                return Ok(self.update(Message::ZoomIn));
+                            } else if dy < 0 {
+                                return Ok(self.update(Message::ZoomOut));
+                            }
+                        } else if let Some(wv) =
+                            self.tabs.active_tab().and_then(|t| t.webview.as_ref())
+                        {
+                            wv.send_mouse_wheel(x, y, dx, dy, mods);
+                            crate::engine::pump_cef_once();
+                        }
+                    }
+                    ViewportInput::NavigateBack => {
+                        if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                            wv.go_back();
+                        }
+                    }
+                    ViewportInput::NavigateForward => {
+                        if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                            wv.go_forward();
+                        }
+                    }
+                    ViewportInput::KeyEvent { kind, vk, ch } => {
+                        if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                            wv.send_key_event(kind, vk, ch, mods);
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::SplitViewport(inp) => {
+                self.last_activity_at = Instant::now();
+                let mods = self.cef_modifiers();
+                let Some(sid) = self.split_tab_id else {
+                    return Ok(Task::none());
+                };
+                match inp {
+                    ViewportInput::Resize(w, h) => {
+                        if self.split_viewport_size != (w, h) {
+                            self.split_viewport_size = (w, h);
+                            self.pending_split_resize = Some((Instant::now(), w, h));
+                        }
+                    }
+                    ViewportInput::MouseMove { x, y, leave } => {
+                        if let Some(wv) = self.tabs.get_tab(sid).and_then(|t| t.webview.as_ref()) {
+                            wv.send_mouse_move(x, y, mods, leave);
+                        }
+                    }
+                    ViewportInput::MouseButton {
+                        x,
+                        y,
+                        button,
+                        pressed,
+                    } => {
+                        let bit = match button {
+                            2 => 1 << 5,
+                            3 => 1 << 6,
+                            _ => 1 << 4,
+                        };
+                        if pressed {
+                            self.mouse_buttons_mask |= bit;
+                            self.url_focused = false;
+                            self.tab_menu_id = None;
+                            self.split_focused = true;
+                            self.viewport_focused = false;
+                        } else {
+                            self.mouse_buttons_mask &= !bit;
+                        }
+                        let mods = self.cef_modifiers();
+                        if let Some(wv) = self.tabs.get_tab(sid).and_then(|t| t.webview.as_ref()) {
+                            wv.send_mouse_click(x, y, button, !pressed, 1, mods);
+                        }
+                    }
+                    ViewportInput::MouseWheel { x, y, dx, dy } => {
+                        if let Some(wv) = self.tabs.get_tab(sid).and_then(|t| t.webview.as_ref()) {
+                            wv.send_mouse_wheel(x, y, dx, dy, mods);
+                            crate::engine::pump_cef_once();
+                        }
+                    }
+                    ViewportInput::NavigateBack => {
+                        if let Some(wv) = self.tabs.get_tab(sid).and_then(|t| t.webview.as_ref()) {
+                            wv.go_back();
+                        }
+                    }
+                    ViewportInput::NavigateForward => {
+                        if let Some(wv) = self.tabs.get_tab(sid).and_then(|t| t.webview.as_ref()) {
+                            wv.go_forward();
+                        }
+                    }
+                    ViewportInput::KeyEvent { kind, vk, ch } => {
+                        if let Some(wv) = self.tabs.get_tab(sid).and_then(|t| t.webview.as_ref()) {
+                            wv.send_key_event(kind, vk, ch, mods);
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::DragWindow => {
+                if let Some(wid) = self.window_id {
+                    return Ok(window::drag(wid));
+                }
+                Task::none()
+            }
+            Message::MinimizeWindow => {
+                if let Some(wid) = self.window_id {
+                    return Ok(window::minimize(wid, true));
+                }
+                Task::none()
+            }
+            Message::ToggleMaximizeWindow => {
+                if let Some(wid) = self.window_id {
+                    return Ok(window::toggle_maximize(wid));
+                }
+                Task::none()
+            }
+            Message::CloseWindow => {
+                self.app_menu_open = false;
+                if self.config.tabs.confirm_quit && self.tabs.tab_count() > 1 {
+                    self.pending_confirm_quit = true;
+                    return Ok(Task::none());
+                }
+                if self.config.privacy.clear_cookies_on_close {
+                    crate::engine::clear_all_cookies();
+                }
+                if self.config.downloads.clear_on_exit {
+                    self.downloads.clear_completed();
+                }
+                self.save_session();
+                if let Some(wid) = self.window_id {
+                    return Ok(window::close(wid));
+                }
+                iced::exit()
+            }
+            other => return Err(other),
+        };
+        Ok(task)
+    }
+}

@@ -1,0 +1,1031 @@
+use std::time::Instant;
+
+use iced::widget::text_input;
+use iced::{clipboard, Task};
+
+use crate::config::ShortcutConfig;
+use crate::storage::{
+    generate_strong_password, verify_primary_password, PermissionState, SitePermissionKind,
+};
+use crate::ui::app::{
+    is_internal_page, last_cursor_pos, ActiveDrawer, ChromeContextMenu, Message, SettingsCategory,
+    ShoclawApp, SuggestAction,
+};
+
+impl ShoclawApp {
+    pub(super) fn try_update_overlays(&mut self, message: Message) -> Result<Task<Message>, Message> {
+        let task: Task<Message> = match message {
+            Message::UrlInputChanged(val) => {
+                self.url_input = val.clone();
+                self.url_focused = true;
+                self.url_selected_all = false;
+                self.viewport_focused = false;
+                self.split_focused = false;
+                self.suggest_selected = 0;
+                self.suggest_open = !val.trim().is_empty();
+                if self.suggest_open {
+                    self.trigger_web_suggest_fetch(&val);
+                } else {
+                    self.suggest_web.clear();
+                }
+                Task::none()
+            }
+            Message::UrlBarFocused => {
+                let was_focused = self.url_focused;
+                self.url_focused = true;
+                self.viewport_focused = false;
+                self.split_focused = false;
+                self.chrome_ctx_menu = None;
+                if !was_focused {
+                    self.url_selected_all = true;
+                    Task::batch([
+                        text_input::focus(self.url_input_id.clone()),
+                        text_input::select_all(self.url_input_id.clone()),
+                    ])
+                } else {
+                    self.url_selected_all = false;
+                    text_input::focus(self.url_input_id.clone())
+                }
+            }
+            Message::UrlSubmitted => {
+                self.url_focused = false;
+                self.url_selected_all = false;
+                let items = self.build_suggestions();
+                if self.suggest_open && !items.is_empty() {
+                    let idx = self.suggest_selected.min(items.len() - 1);
+                    return Ok(self.update(Message::ActivateSuggestion(idx)));
+                }
+                let q = self.url_input.clone();
+                if !q.trim().is_empty() {
+                    self.navigate_active(&q);
+                }
+                Task::none()
+            }
+            Message::ActivateSuggestion(idx) => {
+                let items = self.build_suggestions();
+                if let Some(item) = items.get(idx) {
+                    self.suggest_open = false;
+                    match &item.action {
+                        SuggestAction::Navigate(target) => {
+                            let t = target.clone();
+                            self.navigate_active(&t);
+                        }
+                        SuggestAction::SwitchTab(tid) => {
+                            return Ok(self.update(Message::SwitchTab(*tid)));
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::StartpageQueryChanged(val) => {
+                self.startpage_query = val;
+                self.url_focused = false;
+                self.viewport_focused = false;
+                self.split_focused = false;
+                Task::none()
+            }
+            Message::StartpageSubmitted => {
+                let q = self.startpage_query.clone();
+                self.startpage_query.clear();
+                if !q.trim().is_empty() {
+                    self.navigate_active(&q);
+                }
+                Task::none()
+            }
+            Message::OpenShortcut(url) => {
+                self.shortcut_menu_idx = None;
+                self.web_ctx_menu = None;
+                self.downloads_popover_open = false;
+                self.download_menu_id = None;
+                self.open_tab_with_url(&url);
+                Task::none()
+            }
+            Message::OpenShortcutMenu(idx) => {
+                self.shortcut_menu_idx = Some(idx);
+                Task::none()
+            }
+            Message::EditShortcut(idx) => {
+                self.shortcut_menu_idx = None;
+                if let Some(sc) = self.config.shortcuts.get(idx) {
+                    self.editing_shortcut_idx = Some(idx);
+                    self.shortcut_name_input = sc.name.clone();
+                    self.shortcut_url_input = sc.url.clone();
+                    self.adding_shortcut = true;
+                }
+                Task::none()
+            }
+            Message::ToggleAddShortcut => {
+                self.shortcut_menu_idx = None;
+                self.editing_shortcut_idx = None;
+                self.adding_shortcut = !self.adding_shortcut;
+                if self.adding_shortcut {
+                    self.popover_anim = Some(Instant::now());
+                }
+                self.shortcut_name_input.clear();
+                self.shortcut_url_input.clear();
+                Task::none()
+            }
+            Message::ShortcutNameChanged(v) => {
+                self.shortcut_name_input = v;
+                Task::none()
+            }
+            Message::ShortcutUrlChanged(v) => {
+                self.shortcut_url_input = v;
+                Task::none()
+            }
+            Message::ConfirmAddShortcut => {
+                let name = self.shortcut_name_input.trim().to_string();
+                let mut url = self.shortcut_url_input.trim().to_string();
+                if !name.is_empty() && !url.is_empty() {
+                    if !url.starts_with("http://") && !url.starts_with("https://") {
+                        url = format!("https://{}", url);
+                    }
+                    self.favicons.get_or_fetch(&url);
+                    if let Some(idx) = self.editing_shortcut_idx {
+                        if let Some(sc) = self.config.shortcuts.get_mut(idx) {
+                            sc.name = name;
+                            sc.url = url;
+                        }
+                    } else {
+                        self.config.shortcuts.push(ShortcutConfig { name, url });
+                    }
+                    let _ = self.config.save();
+                }
+                self.adding_shortcut = false;
+                self.editing_shortcut_idx = None;
+                Task::none()
+            }
+            Message::RemoveShortcut(idx) => {
+                self.shortcut_menu_idx = None;
+                if idx < self.config.shortcuts.len() {
+                    self.config.shortcuts.remove(idx);
+                    let _ = self.config.save();
+                }
+                Task::none()
+            }
+            Message::ToggleEnginePicker => {
+                self.engine_picker_open = !self.engine_picker_open;
+                self.bookmark_popover_open = false;
+                self.tab_menu_id = None;
+                self.chrome_ctx_menu = None;
+                if self.engine_picker_open {
+                    self.popover_anim = Some(Instant::now());
+                    self.url_focused = false;
+                    self.url_selected_all = false;
+                    self.suggest_open = false;
+                    text_input::focus(text_input::Id::new("__shoclaw_unfocus__"))
+                } else {
+                    self.url_focused = true;
+                    self.viewport_focused = false;
+                    self.split_focused = false;
+                    text_input::focus(self.url_input_id.clone())
+                }
+            }
+            Message::SelectSearchEngine(tmpl) => {
+                self.config.general.search_engine = tmpl.clone();
+                self.settings_search_tmpl_input = tmpl;
+                let _ = self.config.save();
+                self.engine_picker_open = false;
+                let on_settings = self
+                    .tabs
+                    .active_tab()
+                    .map(|t| t.url == "shoclaw://settings")
+                    .unwrap_or(false);
+                if on_settings || !self.config.general.onboarding_completed {
+                    Task::none()
+                } else {
+                    self.url_focused = true;
+                    self.viewport_focused = false;
+                    self.split_focused = false;
+                    text_input::focus(self.url_input_id.clone())
+                }
+            }
+            Message::ToggleSiteShieldPopover => {
+                self.site_shield_open = !self.site_shield_open;
+                self.site_perms_open = false;
+                self.translate_open = false;
+                self.bookmark_popover_open = false;
+                self.engine_picker_open = false;
+                self.app_menu_open = false;
+                if self.site_shield_open {
+                    self.cursor_pos = last_cursor_pos();
+                    self.popover_anchor_x = self.cursor_pos.0;
+                    self.popover_anim = Some(Instant::now());
+                }
+                Task::none()
+            }
+            Message::ToggleSiteShieldForActive => {
+                if let Some(host) = self
+                    .tabs
+                    .active_tab()
+                    .and_then(|t| crate::ui::favicon_cache::extract_host(&t.url))
+                {
+                    let next = !self.site_prefs.shield_enabled(&host);
+                    self.site_prefs.set_shield_enabled(&host, next);
+                    crate::filter::set_shield_enabled_for_host(&host, next);
+                    if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                        wv.reload();
+                    }
+                }
+                Task::none()
+            }
+            Message::ToggleSitePermsPopover => {
+                self.site_perms_open = !self.site_perms_open;
+                self.site_shield_open = false;
+                self.translate_open = false;
+                self.bookmark_popover_open = false;
+                self.engine_picker_open = false;
+                self.app_menu_open = false;
+                if self.site_perms_open {
+                    self.cursor_pos = last_cursor_pos();
+                    self.popover_anchor_x = self.cursor_pos.0;
+                    self.popover_anim = Some(Instant::now());
+                }
+                Task::none()
+            }
+            Message::SetSitePermission(kind, state) => {
+                if let Some(host) = self
+                    .tabs
+                    .active_tab()
+                    .and_then(|t| crate::ui::favicon_cache::extract_host(&t.url))
+                {
+                    self.site_prefs.set_permission(&host, kind, state);
+                }
+                Task::none()
+            }
+            Message::ClearActiveSiteCookies => {
+                if let Some(url) = self.tabs.active_tab().map(|t| t.url.clone()) {
+                    crate::engine::clear_site_cookies(&url);
+                    if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                        wv.reload();
+                    }
+                }
+                self.site_perms_open = false;
+                self.site_shield_open = false;
+                Task::none()
+            }
+            Message::ToggleTranslatePopover => {
+                let opened_from_menu = self.app_menu_open;
+                self.translate_open = !self.translate_open;
+                self.site_shield_open = false;
+                self.site_perms_open = false;
+                self.bookmark_popover_open = false;
+                self.engine_picker_open = false;
+                self.app_menu_open = false;
+                if self.translate_open {
+                    if !opened_from_menu {
+                        self.cursor_pos = last_cursor_pos();
+                        self.popover_anchor_x = self.cursor_pos.0;
+                    } else {
+                        self.popover_anchor_x = 0.0;
+                    }
+                    self.popover_anim = Some(Instant::now());
+                }
+                Task::none()
+            }
+            Message::TranslateActivePage(lang) => {
+                self.translate_open = false;
+                if let Some(tab) = self.tabs.active_tab() {
+                    if !is_internal_page(&tab.url) {
+                        if let Some(ref wv) = tab.webview {
+                            let lang_js = serde_json::to_string(&lang)
+                                .unwrap_or_else(|_| "\"id\"".to_string());
+                            let js = format!(
+                                r#"(async function() {{
+  try {{
+    const targetLang = {lang_js};
+    if (!window.__shoclawOrigTexts) window.__shoclawOrigTexts = new Map();
+    const skip = new Set(['SCRIPT','STYLE','NOSCRIPT','CODE','PRE','TEXTAREA','INPUT','SVG']);
+    const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT, {{
+      acceptNode(n) {{
+        let p = n.parentElement;
+        while (p) {{
+          if (skip.has(p.tagName)) return NodeFilter.FILTER_REJECT;
+          p = p.parentElement;
+        }}
+        const orig = window.__shoclawOrigTexts.has(n) ? window.__shoclawOrigTexts.get(n) : n.nodeValue;
+        if (!orig || orig.trim().length < 2) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }}
+    }});
+    const nodes = [];
+    let cur;
+    while ((cur = walker.nextNode())) {{
+      if (!window.__shoclawOrigTexts.has(cur)) {{
+        window.__shoclawOrigTexts.set(cur, cur.nodeValue);
+      }}
+      nodes.push(cur);
+    }}
+    const batches = [];
+    let batch = [];
+    let charCount = 0;
+    for (let i = 0; i < nodes.length; i++) {{
+      const orig = window.__shoclawOrigTexts.get(nodes[i]) || '';
+      const trimmed = orig.trim();
+      const marker = '[[' + i + ']] ' + trimmed;
+      if (charCount + marker.length > 1400 && batch.length > 0) {{
+        batches.push(batch);
+        batch = [];
+        charCount = 0;
+      }}
+      batch.push({{ idx: i, orig, trimmed, marker }});
+      charCount += marker.length + 1;
+    }}
+    if (batch.length > 0) batches.push(batch);
+    const workers = [];
+    for (const b of batches) {{
+      const q = b.map(x => x.marker).join('\n');
+      workers.push(
+        fetch('https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=' + encodeURIComponent(targetLang) + '&dt=t&q=' + encodeURIComponent(q))
+          .then(r => r.json())
+          .then(data => {{
+            if (!Array.isArray(data) || !Array.isArray(data[0])) return;
+            const joined = data[0].map(s => (s && s[0]) ? s[0] : '').join('');
+            const parts = joined.split(/\[\[\s*(\d+)\s*\]\]\s*/);
+            for (let j = 1; j < parts.length; j += 2) {{
+              const idx = parseInt(parts[j], 10);
+              const val = (parts[j + 1] || '').replace(/\n+$/, '');
+              const node = nodes[idx];
+              if (node && val) {{
+                const orig = window.__shoclawOrigTexts.get(node) || '';
+                const lead = (orig.match(/^\s*/) || [''])[0];
+                const trail = (orig.match(/\s*$/) || [''])[0];
+                node.nodeValue = lead + val + trail;
+              }}
+            }}
+          }})
+          .catch(() => {{}})
+      );
+    }}
+    await Promise.all(workers);
+  }} catch (e) {{}}
+}})();"#,
+                                lang_js = lang_js
+                            );
+                            wv.execute_js(&js);
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::TranslateLangSelected(lang_label) => {
+                self.translate_target_lang = lang_label;
+                Task::none()
+            }
+            Message::ConfirmTranslatePage => {
+                let code = match self.translate_target_lang.as_str() {
+                    "Indonesian" => "id",
+                    "English" => "en",
+                    "Japanese" => "ja",
+                    "Korean" => "ko",
+                    "Spanish" => "es",
+                    "French" => "fr",
+                    "German" => "de",
+                    "Chinese (Simplified)" => "zh-CN",
+                    "Arabic" => "ar",
+                    "Russian" => "ru",
+                    _ => "id",
+                };
+                self.update(Message::TranslateActivePage(code.to_string()))
+            }
+            Message::RestoreOriginalPage => {
+                self.translate_open = false;
+                if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                    wv.execute_js(
+                        r#"(function() {
+  if (window.__shoclawOrigTexts) {
+    for (const [node, orig] of window.__shoclawOrigTexts.entries()) {
+      try { node.nodeValue = orig; } catch (e) {}
+    }
+    window.__shoclawOrigTexts.clear();
+  }
+})();"#,
+                    );
+                }
+                if let Some(orig) = self.translate_original_url.take() {
+                    self.navigate_active(&orig);
+                }
+                Task::none()
+            }
+            Message::ToggleAppMenu => {
+                self.app_menu_open = !self.app_menu_open;
+                self.chrome_ctx_menu = None;
+                self.engine_picker_open = false;
+                self.bookmark_popover_open = false;
+                self.site_shield_open = false;
+                self.site_perms_open = false;
+                self.translate_open = false;
+                self.downloads_popover_open = false;
+                self.tab_menu_id = None;
+                if self.app_menu_open {
+                    self.cursor_pos = last_cursor_pos();
+                    self.popover_anchor_x = self.cursor_pos.0;
+                }
+                Task::none()
+            }
+            Message::ZoomIn => {
+                self.zoom_level = (self.zoom_level + 0.5).min(5.0);
+                if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                    wv.set_zoom_level(self.zoom_level);
+                }
+                Task::none()
+            }
+            Message::ZoomOut => {
+                self.zoom_level = (self.zoom_level - 0.5).max(-3.0);
+                if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                    wv.set_zoom_level(self.zoom_level);
+                }
+                Task::none()
+            }
+            Message::ZoomReset => {
+                self.zoom_level = 0.0;
+                if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                    wv.set_zoom_level(0.0);
+                }
+                Task::none()
+            }
+            Message::OpenPrivacySettings => {
+                self.site_shield_open = false;
+                self.app_menu_open = false;
+                self.settings_category = SettingsCategory::PrivacySecurity;
+                self.open_tab_with_url("shoclaw://settings");
+                Task::none()
+            }
+            Message::OpenFindBar => {
+                self.app_menu_open = false;
+                self.find_bar_open = true;
+                text_input::focus(self.find_input_id.clone())
+            }
+            Message::CloseFindBar => {
+                self.find_bar_open = false;
+                self.find_query.clear();
+                if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                    wv.stop_finding();
+                }
+                Task::none()
+            }
+            Message::FindQueryChanged(q) => {
+                self.find_query = q.clone();
+                if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                    wv.find_in_page(&q, true, false);
+                }
+                Task::none()
+            }
+            Message::FindNext(fwd) => {
+                let q = self.find_query.clone();
+                if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                    if !q.is_empty() {
+                        wv.find_in_page(&q, fwd, true);
+                    }
+                }
+                Task::none()
+            }
+            Message::ToggleBookmarkPopover => {
+                let active_url = self
+                    .tabs
+                    .active_tab()
+                    .map(|t| t.url.clone())
+                    .unwrap_or_default();
+                if is_internal_page(&active_url) || active_url.is_empty() {
+                    return Ok(Task::none());
+                }
+                self.bookmark_popover_open = !self.bookmark_popover_open;
+                self.engine_picker_open = false;
+                self.app_menu_open = false;
+                self.site_shield_open = false;
+                self.site_perms_open = false;
+                self.translate_open = false;
+                self.tab_menu_id = None;
+                if self.bookmark_popover_open {
+                    self.cursor_pos = last_cursor_pos();
+                    if self.cursor_pos.1 <= 76.0 {
+                        self.popover_anchor_x = self.cursor_pos.0;
+                    }
+                    if let Some(bm) = self.bookmarks.entries.iter().find(|b| b.url == active_url) {
+                        self.bookmark_title_input = bm.title.clone();
+                        self.bookmark_folder_input = bm.folder.clone();
+                        self.bookmark_tags_input = bm.tags.join(", ");
+                    } else {
+                        self.bookmark_title_input = self
+                            .tabs
+                            .active_tab()
+                            .map(|t| t.title.clone())
+                            .unwrap_or_else(|| active_url.clone());
+                        self.bookmark_folder_input = "Bookmarks Toolbar".to_string();
+                        self.bookmark_tags_input.clear();
+                    }
+                    self.new_folder_input.clear();
+                    self.bookmark_adding_folder = false;
+                }
+                Task::none()
+            }
+            Message::BookmarkTitleChanged(v) => {
+                self.bookmark_title_input = v;
+                Task::none()
+            }
+            Message::BookmarkFolderSelected(f) => {
+                self.bookmark_folder_input = f;
+                Task::none()
+            }
+            Message::BookmarkTagsChanged(v) => {
+                self.bookmark_tags_input = v;
+                Task::none()
+            }
+            Message::ToggleBookmarkFolderTree => {
+                self.bookmark_folder_tree_open = !self.bookmark_folder_tree_open;
+                Task::none()
+            }
+            Message::ToggleBookmarkAddFolder => {
+                self.bookmark_adding_folder = !self.bookmark_adding_folder;
+                self.new_folder_input.clear();
+                Task::none()
+            }
+            Message::NewFolderNameChanged(v) => {
+                self.new_folder_input = v;
+                Task::none()
+            }
+            Message::CreateBookmarkFolder => {
+                let name = self.new_folder_input.trim().to_string();
+                if !name.is_empty() {
+                    if let Some(created) = self
+                        .bookmarks
+                        .create_folder(&self.bookmark_folder_input, &name)
+                    {
+                        self.bookmark_folder_input = created;
+                    }
+                    self.new_folder_input.clear();
+                    self.bookmark_adding_folder = false;
+                }
+                Task::none()
+            }
+            Message::SaveBookmark => {
+                if let Some(tab) = self.tabs.active_tab() {
+                    let url = tab.url.clone();
+                    let title = if self.bookmark_title_input.trim().is_empty() {
+                        tab.title.clone()
+                    } else {
+                        self.bookmark_title_input.trim().to_string()
+                    };
+                    let tags: Vec<String> = self
+                        .bookmark_tags_input
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    let now = chrono::Local::now().format("%Y-%m-%d").to_string();
+                    self.bookmarks.upsert(
+                        title,
+                        url,
+                        self.bookmark_folder_input.clone(),
+                        tags,
+                        now,
+                    );
+                }
+                self.bookmark_popover_open = false;
+                Task::none()
+            }
+            Message::RemoveBookmark(url) => {
+                self.bookmarks.remove(&url);
+                self.bookmark_popover_open = false;
+                Task::none()
+            }
+            Message::ToggleBookmarksDrawer => {
+                self.chrome_ctx_menu = None;
+                self.app_menu_open = false;
+                let urls: Vec<String> = self
+                    .bookmarks
+                    .entries
+                    .iter()
+                    .take(40)
+                    .filter(|b| !b.is_separator())
+                    .map(|b| b.url.clone())
+                    .collect();
+                for u in urls {
+                    if !self.favicons.has_handle(&u) {
+                        self.favicons.reload_if_cached(&u);
+                    }
+                }
+                self.set_drawer(ActiveDrawer::Bookmarks);
+                Task::none()
+            }
+            Message::ToggleHistoryDrawer => {
+                self.chrome_ctx_menu = None;
+                self.app_menu_open = false;
+                let urls: Vec<String> = self
+                    .history
+                    .entries
+                    .iter()
+                    .take(40)
+                    .map(|h| h.url.clone())
+                    .collect();
+                for u in urls {
+                    if !self.favicons.has_handle(&u) {
+                        self.favicons.reload_if_cached(&u);
+                    }
+                }
+                self.set_drawer(ActiveDrawer::History);
+                Task::none()
+            }
+            Message::TogglePasswordsDrawer => {
+                self.chrome_ctx_menu = None;
+                self.app_menu_open = false;
+                self.set_drawer(ActiveDrawer::Passwords);
+                Task::none()
+            }
+            Message::ToggleCustomizeDrawer => {
+                self.chrome_ctx_menu = None;
+                self.set_drawer(ActiveDrawer::Customize);
+                Task::none()
+            }
+            Message::ToggleBookmarkTreeFolder(folder) => {
+                if !self.expanded_bm_folders.remove(&folder) {
+                    self.expanded_bm_folders.insert(folder);
+                }
+                Task::none()
+            }
+            Message::CloseDrawer => {
+                if self.active_drawer != ActiveDrawer::None {
+                    self.set_drawer(ActiveDrawer::None);
+                }
+                Task::none()
+            }
+            Message::BookmarksSearchChanged(v) => {
+                self.bookmarks_search = v;
+                Task::none()
+            }
+            Message::HistorySearchChanged(v) => {
+                self.history_search = v;
+                Task::none()
+            }
+            Message::ClearHistory => {
+                self.history.clear();
+                Task::none()
+            }
+            Message::OpenInternalPage(url) => {
+                self.chrome_ctx_menu = None;
+                self.app_menu_open = false;
+                self.downloads_popover_open = false;
+                self.download_menu_id = None;
+                self.open_tab_with_url(&url);
+                Task::none()
+            }
+            Message::ToggleDownloadsPopover => {
+                self.chrome_ctx_menu = None;
+                self.download_menu_id = None;
+                self.engine_picker_open = false;
+                self.bookmark_popover_open = false;
+                self.tab_menu_id = None;
+                let opening = !self.downloads_popover_open
+                    || matches!(self.dl_pop_anim, Some((_, false)));
+                if opening {
+                    self.cursor_pos = last_cursor_pos();
+                    self.popover_anchor_x = self.cursor_pos.0;
+                    self.downloads_popover_open = true;
+                    self.dl_pop_anim = Some((Instant::now(), true));
+                } else {
+                    self.dl_pop_anim = Some((Instant::now(), false));
+                }
+                Task::none()
+            }
+            Message::OpenDownloadsFolder => {
+                self.chrome_ctx_menu = None;
+                self.downloads_popover_open = false;
+                let dir = crate::storage::effective_downloads_dir()
+                    .to_string_lossy()
+                    .to_string();
+                crate::ipc::open_path_in_os(&dir);
+                Task::none()
+            }
+            Message::ClearCompletedDownloads => {
+                self.chrome_ctx_menu = None;
+                self.download_menu_id = None;
+                self.downloads.clear_completed();
+                Task::none()
+            }
+            Message::CancelDownload(id) => {
+                crate::engine::cancel_download(id);
+                self.downloads.mark_canceled(id);
+                Task::none()
+            }
+            Message::RetryDownload(url) => {
+                self.downloads_popover_open = false;
+                if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                    wv.start_download(&url);
+                } else {
+                    self.open_tab_with_url(&url);
+                }
+                Task::none()
+            }
+            Message::OpenDownloadFile(path) => {
+                if !path.is_empty() && std::path::Path::new(&path).exists() {
+                    crate::ipc::open_path_in_os(&path);
+                }
+                Task::none()
+            }
+            Message::RevealDownload(path) => {
+                self.download_menu_id = None;
+                if !path.is_empty() {
+                    crate::ipc::reveal_file_in_folder(&path);
+                }
+                Task::none()
+            }
+            Message::OpenDownloadMenu(id) => {
+                self.download_menu_id = Some(id);
+                Task::none()
+            }
+            Message::DeleteDownloadFile(id) => {
+                self.download_menu_id = None;
+                if let Some(dl) = self.downloads.entries.iter().find(|d| d.id == id) {
+                    if !dl.destination.is_empty() {
+                        let _ = std::fs::remove_file(&dl.destination);
+                    }
+                }
+                self.downloads.remove_entry(id);
+                Task::none()
+            }
+            Message::RemoveDownloadEntry(id) => {
+                self.download_menu_id = None;
+                self.downloads.remove_entry(id);
+                Task::none()
+            }
+            Message::PwSearchChanged(v) => {
+                self.pw_search = v;
+                Task::none()
+            }
+            Message::ToggleRevealPassword(id) => {
+                if !self.pw_revealed_ids.remove(&id) {
+                    self.pw_revealed_ids.insert(id);
+                }
+                Task::none()
+            }
+            Message::DeletePassword(id) => {
+                self.passwords.remove(id);
+                self.pw_revealed_ids.remove(&id);
+                Task::none()
+            }
+            Message::ToggleAddPassword => {
+                self.pw_adding = !self.pw_adding;
+                self.pw_add_origin.clear();
+                self.pw_add_user.clear();
+                self.pw_add_pass.clear();
+                Task::none()
+            }
+            Message::PwAddOriginChanged(v) => {
+                self.pw_add_origin = v;
+                Task::none()
+            }
+            Message::PwAddUserChanged(v) => {
+                self.pw_add_user = v;
+                Task::none()
+            }
+            Message::PwAddPassChanged(v) => {
+                self.pw_add_pass = v;
+                Task::none()
+            }
+            Message::GeneratePassword => {
+                self.pw_add_pass = generate_strong_password(16);
+                Task::none()
+            }
+            Message::ConfirmAddPassword => {
+                let o = self.pw_add_origin.trim().to_string();
+                let u = self.pw_add_user.trim().to_string();
+                let p = self.pw_add_pass.clone();
+                if !o.is_empty() && !u.is_empty() && !p.is_empty() {
+                    let now = chrono::Local::now().format("%Y-%m-%d").to_string();
+                    self.passwords.upsert(o, u, p, now);
+                }
+                self.pw_adding = false;
+                Task::none()
+            }
+            Message::ImportBookmarksHtml => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("HTML Bookmarks", &["html", "htm"])
+                    .pick_file()
+                {
+                    let now = chrono::Local::now().format("%Y-%m-%d").to_string();
+                    match self.bookmarks.import_html(&path, now) {
+                        Ok(n) => {
+                            self.settings_status_toast =
+                                Some(format!("Imported {} bookmark(s) from HTML.", n));
+                        }
+                        Err(_) => {
+                            self.settings_status_toast =
+                                Some("Failed to read bookmarks HTML file.".to_string());
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::ImportPasswordsCsv => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("CSV", &["csv"])
+                    .pick_file()
+                {
+                    let now = chrono::Local::now().format("%Y-%m-%d").to_string();
+                    match self.passwords.import_csv(&path, now) {
+                        Ok(n) => {
+                            self.settings_status_toast =
+                                Some(format!("Imported {} password(s) into encrypted vault.", n));
+                        }
+                        Err(_) => {
+                            self.settings_status_toast =
+                                Some("Failed to read passwords CSV file.".to_string());
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::ExportPasswordsCsv => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("shoclaw_passwords.csv")
+                    .add_filter("CSV", &["csv"])
+                    .save_file()
+                {
+                    let _ = self.passwords.export_csv(&path);
+                }
+                Task::none()
+            }
+            Message::VaultUnlockInputChanged(v) => {
+                self.vault_unlock_input = v;
+                Task::none()
+            }
+            Message::UnlockVault => {
+                if verify_primary_password(
+                    &self.vault_unlock_input,
+                    &self.config.privacy.primary_password_hash,
+                ) {
+                    if self
+                        .config
+                        .privacy
+                        .primary_password_hash
+                        .starts_with("shoclaw_v1:")
+                    {
+                        self.config.privacy.primary_password_hash =
+                            crate::storage::hash_primary_password(&self.vault_unlock_input);
+                        let _ = self.config.save();
+                    }
+                    self.vault_unlocked = true;
+                    self.vault_unlock_input.clear();
+                }
+                Task::none()
+            }
+            Message::AcceptPasswordOffer => {
+                if let Some(offer) = self.pending_password_offer.take() {
+                    let now = chrono::Local::now().format("%Y-%m-%d").to_string();
+                    self.passwords
+                        .upsert(offer.origin, offer.username, offer.password, now);
+                }
+                Task::none()
+            }
+            Message::DismissPasswordOffer => {
+                self.pending_password_offer = None;
+                Task::none()
+            }
+            Message::ConfirmExternalProtocol => {
+                if let Some(req) = self.pending_external_protocol.take() {
+                    if self.external_proto_always_allow {
+                        self.allowed_external_protocols
+                            .insert((req.origin.clone(), req.scheme.clone()));
+                    }
+                    crate::ipc::open_path_in_os(&req.url);
+                }
+                self.external_proto_always_allow = false;
+                Task::none()
+            }
+            Message::DismissExternalProtocol => {
+                self.pending_external_protocol = None;
+                self.external_proto_always_allow = false;
+                Task::none()
+            }
+            Message::ToggleExternalProtoAlwaysAllow(v) => {
+                self.external_proto_always_allow = v;
+                Task::none()
+            }
+            Message::TogglePermissionRemember(v) => {
+                if let Some(ref mut p) = self.pending_site_permission {
+                    p.remember = v;
+                }
+                Task::none()
+            }
+            Message::ResolveSitePermission(allow) => {
+                if let Some(req) = self.pending_site_permission.take() {
+                    if req.remember {
+                        let st = if allow {
+                            PermissionState::Allow
+                        } else {
+                            PermissionState::Block
+                        };
+                        if req.media_mask != 0 {
+                            if req.media_mask & 1 != 0 {
+                                self.site_prefs
+                                    .set_permission(&req.host, SitePermissionKind::Microphone, st);
+                            }
+                            if req.media_mask & 2 != 0 {
+                                self.site_prefs
+                                    .set_permission(&req.host, SitePermissionKind::Camera, st);
+                            }
+                        } else {
+                            self.site_prefs.set_permission(&req.host, req.kind, st);
+                        }
+                    }
+                    crate::engine::respond_site_permission(req.prompt_id, allow);
+                }
+                Task::none()
+            }
+            Message::SaveMediaAs(url) => {
+                self.web_ctx_menu = None;
+                crate::engine::request_save_dialog_next();
+                if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                    wv.start_download(&url);
+                }
+                Task::none()
+            }
+            Message::SelectAllActivePage => {
+                self.web_ctx_menu = None;
+                if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                    wv.execute_js("document.execCommand('selectAll');");
+                }
+                Task::none()
+            }
+            Message::OpenChromeMenu(kind) => {
+                self.tab_menu_id = None;
+                self.web_ctx_menu = None;
+                self.download_menu_id = None;
+                self.downloads_popover_open = false;
+                self.engine_picker_open = false;
+                self.suggest_open = false;
+                self.cursor_pos = last_cursor_pos();
+                let (cx, cy) = self.cursor_pos;
+                self.chrome_ctx_menu = Some((kind, cx, cy));
+                if kind == ChromeContextMenu::UrlBar {
+                    self.url_focused = true;
+                    self.url_selected_all = true;
+                    self.viewport_focused = false;
+                    self.split_focused = false;
+                    return Ok(Task::batch([
+                        text_input::focus(self.url_input_id.clone()),
+                        text_input::select_all(self.url_input_id.clone()),
+                    ]));
+                }
+                Task::none()
+            }
+            Message::UrlBarCut => {
+                self.chrome_ctx_menu = None;
+                let val = self.url_input.clone();
+                self.url_input.clear();
+                clipboard::write(val)
+            }
+            Message::UrlBarCopy => {
+                self.chrome_ctx_menu = None;
+                clipboard::write(self.url_input.clone())
+            }
+            Message::UrlBarPaste => {
+                self.chrome_ctx_menu = None;
+                clipboard::read().map(Message::UrlBarClipboardPaste)
+            }
+            Message::UrlBarPasteAndGo => {
+                self.chrome_ctx_menu = None;
+                clipboard::read().map(Message::UrlBarClipboardPasteAndGo)
+            }
+            Message::UrlBarClipboardPaste(Some(txt)) => {
+                self.url_input = txt.trim().to_string();
+                self.url_focused = true;
+                text_input::focus(self.url_input_id.clone())
+            }
+            Message::UrlBarClipboardPaste(None) => Task::none(),
+            Message::UrlBarClipboardPasteAndGo(Some(txt)) => {
+                let q = txt.trim().to_string();
+                if !q.is_empty() {
+                    self.url_input = q.clone();
+                    self.url_focused = false;
+                    self.navigate_active(&q);
+                }
+                Task::none()
+            }
+            Message::UrlBarClipboardPasteAndGo(None) => Task::none(),
+            Message::UrlBarDelete => {
+                self.chrome_ctx_menu = None;
+                self.url_input.clear();
+                text_input::focus(self.url_input_id.clone())
+            }
+            Message::UrlBarSelectAll => {
+                self.chrome_ctx_menu = None;
+                self.url_focused = true;
+                self.url_selected_all = true;
+                Task::batch([
+                    text_input::focus(self.url_input_id.clone()),
+                    text_input::select_all(self.url_input_id.clone()),
+                ])
+            }
+            Message::ToggleBookmarksToolbar => {
+                self.chrome_ctx_menu = None;
+                self.config.general.show_bookmarks_bar = !self.config.general.show_bookmarks_bar;
+                let _ = self.config.save();
+                self.sync_viewport_after_layout_change();
+                Task::none()
+            }
+            other => return Err(other),
+        };
+        Ok(task)
+    }
+}

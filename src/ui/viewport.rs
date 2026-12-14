@@ -98,6 +98,7 @@ struct TabGpuEntry {
     edge_rgb: [f32; 3],
     last_vp_size: (f32, f32),
     last_edge_rgb: [f32; 3],
+    last_used: u64,
 }
 
 struct CefGpuPipeline {
@@ -106,6 +107,7 @@ struct CefGpuPipeline {
     sampler: wgpu::Sampler,
     tabs: HashMap<u64, TabGpuEntry>,
     tex_format: wgpu::TextureFormat,
+    use_counter: u64,
 }
 
 impl CefGpuPipeline {
@@ -195,6 +197,7 @@ impl CefGpuPipeline {
             sampler,
             tabs: HashMap::new(),
             tex_format,
+            use_counter: 0,
         }
     }
 
@@ -213,9 +216,14 @@ impl CefGpuPipeline {
             return;
         }
 
-        // Prune stale textures if too many tabs accumulated
-        if self.tabs.len() > 8 && !self.tabs.contains_key(&tab_id) {
-            self.tabs.clear();
+        // Cap GPU textures strictly to visible panes (max 3: primary, split, devtools) via LRU
+        self.use_counter = self.use_counter.wrapping_add(1);
+        while self.tabs.len() >= 3 && !self.tabs.contains_key(&tab_id) {
+            if let Some((&oldest_id, _)) = self.tabs.iter().min_by_key(|(_, e)| e.last_used) {
+                self.tabs.remove(&oldest_id);
+            } else {
+                break;
+            }
         }
 
         let needs_create = match self.tabs.get(&tab_id) {
@@ -274,52 +282,100 @@ impl CefGpuPipeline {
                     edge_rgb: fb.edge_rgb,
                     last_vp_size: (0.0, 0.0),
                     last_edge_rgb: [-1.0, -1.0, -1.0],
+                    last_used: self.use_counter,
                 },
             );
         }
 
         if let Some(entry) = self.tabs.get_mut(&tab_id) {
+            entry.last_used = self.use_counter;
             if entry.last_gen != fb.generation || needs_create {
                 let stride = (fb.width * 4) as usize;
-                let (y0, rows, data) = if !needs_create
-                    && fb.dirty_y_min < fb.dirty_y_max
-                    && fb.dirty_y_max <= fb.height
-                {
-                    let y0 = fb.dirty_y_min;
-                    let y1 = fb.dirty_y_max;
-                    let off = (y0 as usize) * stride;
-                    let end = (y1 as usize) * stride;
-                    if end <= fb.bgra.len() {
-                        (y0, y1 - y0, &fb.bgra[off..end])
-                    } else {
-                        (0, fb.height, fb.bgra.as_slice())
+                let total_px = (fb.width as u64) * (fb.height as u64);
+                let dirty_px: u64 = fb
+                    .dirty_rects
+                    .iter()
+                    .map(|&(_, _, rw, rh)| (rw as u64) * (rh as u64))
+                    .sum();
+                let use_subrects = !needs_create
+                    && !fb.full_dirty
+                    && !fb.dirty_rects.is_empty()
+                    && total_px > 0
+                    && dirty_px * 100 < total_px * 65;
+
+                if use_subrects {
+                    for &(rx, ry, rw, rh) in &fb.dirty_rects {
+                        if rw == 0 || rh == 0 || rx + rw > fb.width || ry + rh > fb.height {
+                            continue;
+                        }
+                        let start = (ry as usize) * stride + (rx as usize) * 4;
+                        let end = ((ry + rh - 1) as usize) * stride + ((rx + rw) as usize) * 4;
+                        if end <= fb.bgra.len() {
+                            queue.write_texture(
+                                wgpu::ImageCopyTexture {
+                                    texture: &entry.texture,
+                                    mip_level: 0,
+                                    origin: wgpu::Origin3d { x: rx, y: ry, z: 0 },
+                                    aspect: wgpu::TextureAspect::All,
+                                },
+                                &fb.bgra[start..end],
+                                wgpu::ImageDataLayout {
+                                    offset: 0,
+                                    bytes_per_row: Some(fb.width * 4),
+                                    rows_per_image: Some(rh),
+                                },
+                                wgpu::Extent3d {
+                                    width: rw,
+                                    height: rh,
+                                    depth_or_array_layers: 1,
+                                },
+                            );
+                        }
                     }
                 } else {
-                    (0, fb.height, fb.bgra.as_slice())
-                };
-                queue.write_texture(
-                    wgpu::ImageCopyTexture {
-                        texture: &entry.texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d { x: 0, y: y0, z: 0 },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    data,
-                    wgpu::ImageDataLayout {
-                        offset: 0,
-                        bytes_per_row: Some(fb.width * 4),
-                        rows_per_image: Some(rows),
-                    },
-                    wgpu::Extent3d {
-                        width: fb.width,
-                        height: rows,
-                        depth_or_array_layers: 1,
-                    },
-                );
+                    let (y0, rows, data) = if !needs_create
+                        && !fb.full_dirty
+                        && fb.dirty_y_min < fb.dirty_y_max
+                        && fb.dirty_y_max <= fb.height
+                    {
+                        let y0 = fb.dirty_y_min;
+                        let y1 = fb.dirty_y_max;
+                        let off = (y0 as usize) * stride;
+                        let end = (y1 as usize) * stride;
+                        if end <= fb.bgra.len() {
+                            (y0, y1 - y0, &fb.bgra[off..end])
+                        } else {
+                            (0, fb.height, fb.bgra.as_slice())
+                        }
+                    } else {
+                        (0, fb.height, fb.bgra.as_slice())
+                    };
+                    queue.write_texture(
+                        wgpu::ImageCopyTexture {
+                            texture: &entry.texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d { x: 0, y: y0, z: 0 },
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        data,
+                        wgpu::ImageDataLayout {
+                            offset: 0,
+                            bytes_per_row: Some(fb.width * 4),
+                            rows_per_image: Some(rows),
+                        },
+                        wgpu::Extent3d {
+                            width: fb.width,
+                            height: rows,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                }
                 entry.last_gen = fb.generation;
                 entry.edge_rgb = fb.edge_rgb;
                 fb.dirty_y_min = u32::MAX;
                 fb.dirty_y_max = 0;
+                fb.dirty_rects.clear();
+                fb.full_dirty = false;
             }
             if needs_create
                 || entry.last_vp_size != vp_size
@@ -470,11 +526,24 @@ impl<Message: 'static> CefViewport<Message> {
     }
 }
 
-#[derive(Default)]
 pub struct ViewportState {
     last_size: (i32, i32),
     cursor_in: bool,
     last_pos: (i32, i32),
+    last_move_sent: Option<std::time::Instant>,
+    last_sent_pos: (i32, i32),
+}
+
+impl Default for ViewportState {
+    fn default() -> Self {
+        Self {
+            last_size: (0, 0),
+            cursor_in: false,
+            last_pos: (0, 0),
+            last_move_sent: None,
+            last_sent_pos: (-1, -1),
+        }
+    }
 }
 
 fn iced_key_to_vk(key: &keyboard::Key) -> (i32, u16) {
@@ -564,8 +633,22 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                 if let Some(pos) = cursor.position_in(bounds) {
                     let x = pos.x.round() as i32;
                     let y = pos.y.round() as i32;
+                    if state.cursor_in && state.last_sent_pos == (x, y) {
+                        return (event::Status::Ignored, None);
+                    }
+                    let now = std::time::Instant::now();
+                    if state.cursor_in {
+                        if let Some(prev) = state.last_move_sent {
+                            if now.duration_since(prev).as_millis() < 8 {
+                                state.last_pos = (x, y);
+                                return (event::Status::Ignored, None);
+                            }
+                        }
+                    }
                     state.cursor_in = true;
                     state.last_pos = (x, y);
+                    state.last_sent_pos = (x, y);
+                    state.last_move_sent = Some(now);
                     return (
                         event::Status::Ignored,
                         Some((self.on_input)(ViewportInput::MouseMove {
@@ -576,6 +659,7 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                     );
                 } else if state.cursor_in {
                     state.cursor_in = false;
+                    state.last_sent_pos = (-1, -1);
                     let (x, y) = state.last_pos;
                     return (
                         event::Status::Ignored,

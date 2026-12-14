@@ -1,0 +1,632 @@
+use std::time::Instant;
+
+use iced::widget::text_input;
+use iced::{window, Event, Task};
+
+use crate::config::{SidebarMode, TabLayout};
+use crate::ui::app::{
+    format_display_url, is_internal_page, last_cursor_pos, make_tab_thumbnail, ActiveDrawer,
+    Message, ShoclawApp, SIDEBAR_COMPACT_W,
+};
+
+impl ShoclawApp {
+    pub(super) fn try_update_events(&mut self, message: Message) -> Result<Task<Message>, Message> {
+        match message {
+            Message::Tick => Ok(self.handle_tick()),
+            Message::GlobalEvent(ev) => Ok(self.handle_global_event(ev)),
+            other => Err(other),
+        }
+    }
+
+    fn handle_tick(&mut self) -> Task<Message> {
+                crate::engine::pump_cef_burst();
+                self.drain_engine_events();
+                let fg = self.combined_visible_frame_gen();
+                if fg != self.last_seen_frame_gen {
+                    self.last_seen_frame_gen = fg;
+                    self.last_activity_at = Instant::now();
+                }
+                self.tick_sidebar_anim();
+
+                self.favicon_poll_tick = self.favicon_poll_tick.wrapping_add(1);
+                if self.favicon_poll_tick % 90 == 0 {
+                    let urls: Vec<String> = self.tabs.tabs.iter().map(|t| t.url.clone()).collect();
+                    for u in urls {
+                        self.favicons.reload_if_cached(&u);
+                    }
+                    let extra: Vec<String> = self
+                        .config
+                        .shortcuts
+                        .iter()
+                        .map(|s| s.url.clone())
+                        .chain(
+                            self.config
+                                .search
+                                .engines
+                                .iter()
+                                .map(|e| e.url_template.clone()),
+                        )
+                        .filter(|u| !self.favicons.has_handle(u))
+                        .collect();
+                    for u in extra {
+                        self.favicons.reload_if_cached(&u);
+                    }
+                }
+                if self.last_idle_hibernate_check.elapsed().as_secs() >= 15 {
+                    self.last_idle_hibernate_check = Instant::now();
+                    let eco = self.effective_eco_mode();
+                    let mins = if eco {
+                        if self.config.performance.hibernate_after_minutes == 0 {
+                            2
+                        } else {
+                            self.config.performance.hibernate_after_minutes.min(2)
+                        }
+                    } else {
+                        self.config.performance.hibernate_after_minutes
+                    };
+                    if mins > 0 {
+                        let hibernated = self.tabs.hibernate_idle_older_than(
+                            mins,
+                            self.split_tab_id,
+                            self.config.performance.keep_audio_awake,
+                            self.config.performance.keep_pinned_awake,
+                        );
+                        if !hibernated.is_empty() {
+                            crate::ui::app::trim_process_heap();
+                        }
+                    }
+                }
+                if self.last_battery_check.elapsed().as_secs() >= 30 {
+                    self.last_battery_check = Instant::now();
+                    let batt = crate::engine::is_on_battery_power();
+                    if batt != self.on_battery {
+                        self.on_battery = batt;
+                        self.apply_performance_mode();
+                    }
+                }
+
+                if self.pending_focus_window {
+                    if let Some(wid) = self.window_id {
+                        self.pending_focus_window = false;
+                        return window::gain_focus(wid);
+                    }
+                }
+
+                let animating_chrome =
+                    self.sidebar_anim.is_some() || self.drawer_anim.is_some();
+                if !animating_chrome {
+                    if let Some((at, w, h)) = self.pending_resize {
+                        if at.elapsed().as_millis() >= 24 {
+                            self.pending_resize = None;
+                            if let Some(wv) =
+                                self.tabs.active_tab().and_then(|t| t.webview.as_ref())
+                            {
+                                wv.resize(w, h);
+                            }
+                        }
+                    }
+                    if let Some((at, w, h)) = self.pending_split_resize {
+                        if at.elapsed().as_millis() >= 24 {
+                            self.pending_split_resize = None;
+                            if let Some(sid) = self.split_tab_id {
+                                if let Some(wv) =
+                                    self.tabs.get_tab(sid).and_then(|t| t.webview.as_ref())
+                                {
+                                    wv.resize(w, h);
+                                }
+                            }
+                        }
+                    }
+                }
+                Task::none()
+    }
+
+    fn handle_global_event(&mut self, ev: Event) -> Task<Message> {
+                self.last_activity_at = Instant::now();
+                if let Event::Window(window::Event::Resized(sz)) = ev {
+                    self.window_width = sz.width;
+                    self.window_height = sz.height;
+                    if self.sidebar_anim.is_none() && self.drawer_anim.is_none() {
+                        self.sync_viewport_after_layout_change();
+                    }
+                    return Task::none();
+                } else if let Event::Mouse(iced::mouse::Event::CursorMoved { position }) = ev {
+                    self.cursor_pos = (position.x, position.y);
+                    if self.resizing_devtools {
+                        if self.devtools_bottom {
+                            let h = (self.window_height - position.y)
+                                .clamp(180.0, (self.window_height - 180.0).max(200.0));
+                            self.config.general.devtools_height = h;
+                            let vw = (self.window_width - self.sidebar_width).max(240.0) as i32;
+                            let vh = (h - 28.0).max(150.0) as i32;
+                            self.devtools_size = (vw, vh);
+                            if let Some(ref wv) = self.devtools_webview {
+                                wv.resize(vw, vh);
+                            }
+                        } else {
+                            let w = (self.window_width - position.x)
+                                .clamp(260.0, (self.window_width - 280.0).max(300.0));
+                            self.config.general.devtools_width = w;
+                            let vw = w as i32;
+                            let vh = (self.window_height - 76.0).max(180.0) as i32;
+                            self.devtools_size = (vw, vh);
+                            if let Some(ref wv) = self.devtools_webview {
+                                wv.resize(vw, vh);
+                            }
+                        }
+                        self.sync_viewport_after_layout_change();
+                        return Task::none();
+                    }
+                    if self.resizing_sidebar {
+                        let raw_w = if self.config.sidebar.position_right {
+                            self.window_width - position.x
+                        } else {
+                            position.x
+                        };
+                        if raw_w < 105.0 {
+                            self.layout.mode = SidebarMode::Compact;
+                            self.sidebar_width = SIDEBAR_COMPACT_W;
+                        } else {
+                            self.layout.mode = SidebarMode::Expanded;
+                            let clamped = raw_w.clamp(160.0, 380.0);
+                            self.sidebar_width = clamped;
+                            self.config.sidebar.expanded_width = clamped;
+                        }
+                        self.sync_viewport_after_layout_change();
+                        return Task::none();
+                    }
+                    if let Some((drag_tid, sx, sy)) = self.dragging_tab {
+                        if !self.drag_active {
+                            let dist = ((position.x - sx).powi(2) + (position.y - sy).powi(2)).sqrt();
+                            if dist > 5.0 {
+                                self.drag_active = true;
+                                self.hovered_tab = None;
+                                self.hovered_tab_since = None;
+                                self.hovered_tab_thumb = None;
+                                self.drag_thumb = self
+                                    .tabs
+                                    .get_tab(drag_tid)
+                                    .and_then(|t| t.webview.as_ref())
+                                    .and_then(|wv| make_tab_thumbnail(&wv.frame_buffer()))
+                                    .or_else(|| self.hover_thumbs.get(&drag_tid).cloned());
+                            }
+                        }
+                        if self.drag_active {
+                            let is_horizontal = self.config.tabs.tab_layout == TabLayout::Horizontal;
+                            let drag_is_pinned = self
+                                .tabs
+                                .get_tab(drag_tid)
+                                .map(|t| t.is_pinned)
+                                .unwrap_or(false);
+                            let sb_w = self.sidebar_width;
+
+                            let vp_left = if sb_w >= 1.0 && !self.config.sidebar.position_right {
+                                sb_w
+                            } else {
+                                0.0
+                            };
+                            let vp_w = (self.window_width - sb_w).max(200.0);
+                            let top_min = if is_horizontal { 72.0 } else { 40.0 };
+                            let in_right_split =
+                                position.y > top_min && position.x >= vp_left + vp_w * 0.50;
+                            self.drag_split_target =
+                                in_right_split && Some(drag_tid) != self.tabs.active_tab_id;
+
+                            if !self.drag_split_target {
+                                if is_horizontal {
+                                    let (pin_x, pin_stride, reg_x, reg_stride) =
+                                        self.horiz_tab_metrics();
+                                    let group_len = self
+                                        .tabs
+                                        .tabs
+                                        .iter()
+                                        .filter(|t| t.is_pinned == drag_is_pinned)
+                                        .count();
+                                    if group_len >= 2 {
+                                        let (start_x, stride) = if drag_is_pinned {
+                                            (pin_x, pin_stride)
+                                        } else {
+                                            (reg_x, reg_stride)
+                                        };
+                                        let raw = ((position.x - start_x) / stride).floor() as isize;
+                                        let target_idx = raw
+                                            .clamp(0, group_len.saturating_sub(1) as isize)
+                                            as usize;
+                                        if self.tabs.move_tab_to_group_index(
+                                            drag_tid,
+                                            drag_is_pinned,
+                                            target_idx,
+                                        ) {
+                                            self.save_session();
+                                        }
+                                    }
+                                } else if sb_w >= 1.0 {
+                                    let (reg_y, _, row_stride, pin_y) = self.vertical_tab_metrics();
+                                    let is_compact = sb_w < 110.0;
+                                    let group_len = self
+                                        .tabs
+                                        .tabs
+                                        .iter()
+                                        .filter(|t| t.is_pinned == drag_is_pinned)
+                                        .count();
+                                    if group_len >= 2 {
+                                        let target_idx = if !drag_is_pinned {
+                                            let raw =
+                                                ((position.y - reg_y) / row_stride).floor() as isize;
+                                            raw.clamp(0, group_len.saturating_sub(1) as isize)
+                                                as usize
+                                        } else if is_compact {
+                                            let raw =
+                                                ((position.y - pin_y) / 38.0).floor() as isize;
+                                            raw.clamp(0, group_len.saturating_sub(1) as isize)
+                                                as usize
+                                        } else {
+                                            let pin_start_x = if self.config.sidebar.position_right
+                                            {
+                                                self.window_width - sb_w + 8.0
+                                            } else {
+                                                8.0
+                                            };
+                                            let pin_slot_w = ((sb_w - 16.0
+                                                - 6.0 * (group_len.saturating_sub(1) as f32))
+                                                / (group_len as f32))
+                                                .max(24.0)
+                                                + 6.0;
+                                            let raw = ((position.x - pin_start_x) / pin_slot_w)
+                                                .floor()
+                                                as isize;
+                                            raw.clamp(0, group_len.saturating_sub(1) as isize)
+                                                as usize
+                                        };
+                                        if self.tabs.move_tab_to_group_index(
+                                            drag_tid,
+                                            drag_is_pinned,
+                                            target_idx,
+                                        ) {
+                                            self.save_session();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return Task::none();
+                } else if let Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )) = ev
+                {
+                    self.mouse_buttons_mask &= !(1 << 4);
+                    if self.resizing_devtools {
+                        self.resizing_devtools = false;
+                        let _ = self.config.save();
+                        self.sync_viewport_after_layout_change();
+                        return Task::none();
+                    }
+                    if self.resizing_sidebar {
+                        self.resizing_sidebar = false;
+                        self.config.general.sidebar_mode = self.layout.mode;
+                        let _ = self.config.save();
+                        self.sync_viewport_after_layout_change();
+                        return Task::none();
+                    }
+                    if self.drag_active && self.drag_split_target {
+                        if let Some((drag_tid, _, _)) = self.dragging_tab {
+                            if Some(drag_tid) != self.tabs.active_tab_id {
+                                self.split_tab_id = Some(drag_tid);
+                                self.sync_viewport_after_layout_change();
+                                let sz = self.split_viewport_size;
+                                self.ensure_tab_webview(drag_tid, sz);
+                                self.sync_tab_visibility();
+                            }
+                        }
+                    }
+                    self.dragging_tab = None;
+                    self.drag_active = false;
+                    self.drag_thumb = None;
+                    self.drag_split_target = false;
+                    return Task::none();
+                } else if let Event::Mouse(iced::mouse::Event::ButtonPressed(
+                    iced::mouse::Button::Left,
+                )) = ev
+                {
+                    self.cursor_pos = last_cursor_pos();
+                    let (cx, cy) = self.cursor_pos;
+                    let is_horizontal = self.config.tabs.tab_layout == TabLayout::Horizontal;
+                    let top_min = if is_horizontal { 34.0 } else { 0.0 };
+                    let sb_w = self.sidebar_width;
+                    let in_tab_strip = if is_horizontal {
+                        cy <= 38.0
+                    } else if sb_w >= 1.0 && cy > 40.0 {
+                        if self.config.sidebar.position_right {
+                            cx >= self.window_width - sb_w
+                        } else {
+                            cx <= sb_w
+                        }
+                    } else {
+                        false
+                    };
+                    if in_tab_strip
+                        && self.tab_menu_id.is_none()
+                        && self.chrome_ctx_menu.is_none()
+                        && self.web_ctx_menu.is_none()
+                        && self.active_drawer == ActiveDrawer::None
+                    {
+                        if let Some(tid) = self.hovered_tab {
+                            self.dragging_tab = Some((tid, cx, cy));
+                            self.drag_active = false;
+                            self.drag_split_target = false;
+                            self.drag_thumb = None;
+                        }
+                    }
+                    let in_url_y = cy >= top_min && cy <= top_min + 42.0;
+                    let is_start = self
+                        .tabs
+                        .active_tab()
+                        .map(|t| is_internal_page(&t.url))
+                        .unwrap_or(true);
+                    let left_fixed = 156.0_f32;
+                    let right_fixed = if is_horizontal { 84.0_f32 } else { 184.0_f32 };
+                    let mid = (self.window_width - left_fixed - right_fixed).max(200.0);
+                    let pill_left = left_fixed + mid * 0.20;
+                    let pill_right = pill_left + mid * 0.60;
+                    let left_ctrl_w = if is_start { 68.0 } else { 72.0 };
+                    let right_ctrl_w = if is_start { 8.0 } else { 72.0 };
+                    let on_engine_btn = is_start
+                        && in_url_y
+                        && cx >= pill_left
+                        && cx < pill_left + left_ctrl_w;
+                    let in_url_x = cx >= pill_left + left_ctrl_w
+                        && cx <= (pill_right - right_ctrl_w).max(pill_left + left_ctrl_w + 24.0);
+                    if in_url_y && in_url_x {
+                        let was_focused = self.url_focused;
+                        self.url_focused = true;
+                        self.viewport_focused = false;
+                        self.split_focused = false;
+                        self.chrome_ctx_menu = None;
+                        if !was_focused {
+                            self.url_selected_all = true;
+                            return Task::batch([
+                                text_input::focus(self.url_input_id.clone()),
+                                text_input::select_all(self.url_input_id.clone()),
+                            ]);
+                        }
+                        self.url_selected_all = false;
+                    } else if !on_engine_btn && (cy > top_min + 44.0 || !in_url_x) {
+                        self.url_focused = false;
+                        self.url_selected_all = false;
+                    }
+                    return Task::none();
+                } else if let Event::Keyboard(iced::keyboard::Event::ModifiersChanged(m)) = ev {
+                    self.modifiers = m;
+                } else if let Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key,
+                    physical_key,
+                    modifiers,
+                    ..
+                }) = ev
+                {
+                    // URL suggestion keyboard arrow navigation
+                    if self.suggest_open {
+                        let items = self.build_suggestions();
+                        if !items.is_empty() {
+                            match key {
+                                iced::keyboard::Key::Named(
+                                    iced::keyboard::key::Named::ArrowDown,
+                                ) => {
+                                    self.suggest_selected =
+                                        (self.suggest_selected + 1) % items.len();
+                                    return Task::none();
+                                }
+                                iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowUp) => {
+                                    self.suggest_selected =
+                                        (self.suggest_selected + items.len() - 1) % items.len();
+                                    return Task::none();
+                                }
+                                iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) => {
+                                    self.suggest_open = false;
+                                    return Task::none();
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+
+                    if matches!(
+                        key,
+                        iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape)
+                    ) {
+                        if self.find_bar_open {
+                            return self.update(Message::CloseFindBar);
+                        }
+                        if self.container_modal_open {
+                            self.container_modal_open = false;
+                            return Task::none();
+                        }
+                        if self.url_focused {
+                            if self.url_selected_all {
+                                self.url_selected_all = false;
+                                return text_input::move_cursor_to_end(self.url_input_id.clone());
+                            } else {
+                                self.url_focused = false;
+                                self.url_selected_all = false;
+                                self.suggest_open = false;
+                                let active_url = self
+                                    .tabs
+                                    .active_tab()
+                                    .map(|t| t.url.clone())
+                                    .unwrap_or_default();
+                                self.url_input = format_display_url(&active_url);
+                                return text_input::focus(text_input::Id::new("__shoclaw_unfocus__"));
+                            }
+                        }
+                        self.tab_menu_id = None;
+                        self.engine_picker_open = false;
+                        self.bookmark_popover_open = false;
+                        if self.downloads_popover_open {
+                            self.dl_pop_anim = Some((Instant::now(), false));
+                        }
+                        self.download_menu_id = None;
+                        self.web_ctx_menu = None;
+                        self.chrome_ctx_menu = None;
+                        self.shortcut_menu_idx = None;
+                        self.open_folder_menu = None;
+                        self.app_menu_open = false;
+                        self.adding_shortcut = false;
+                        self.editing_shortcut_idx = None;
+                        self.pending_external_protocol = None;
+                        self.pending_confirm_quit = false;
+                        self.pending_confirm_close_others = None;
+                        return Task::none();
+                    }
+
+                    if modifiers.control()
+                        && matches!(
+                            key,
+                            iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab)
+                        )
+                    {
+                        let forward = !modifiers.shift();
+                        let switched = if self.config.tabs.ctrl_tab_mru {
+                            self.tabs.cycle_tab_mru(forward).map(|(id, _)| id)
+                        } else {
+                            let target = if forward {
+                                self.tabs.next_tab_id()
+                            } else {
+                                self.tabs.prev_tab_id()
+                            };
+                            if let Some(tid) = target {
+                                let _ = self.tabs.switch_to_tab(tid);
+                            }
+                            target
+                        };
+                        if let Some(tid) = switched {
+                            return self.update(Message::SwitchTab(tid));
+                        }
+                        return Task::none();
+                    }
+
+                    if modifiers.control() && modifiers.shift() {
+                        use iced::keyboard::key::{Code, Physical};
+                        match physical_key {
+                            Physical::Code(Code::KeyB) => return self.update(Message::ToggleTabLayout),
+                            Physical::Code(Code::KeyS) => return self.update(Message::ToggleSplitView),
+                            Physical::Code(Code::KeyO) => {
+                                return self.update(Message::ToggleBookmarksDrawer)
+                            }
+                            Physical::Code(Code::KeyH) => {
+                                return self.update(Message::OpenInternalPage(
+                                    "shoclaw://history".to_string(),
+                                ))
+                            }
+                            Physical::Code(Code::KeyI) => return self.update(Message::ToggleDevTools),
+                            Physical::Code(Code::KeyM) => {
+                                return self.update(Message::ToggleResponsiveMode)
+                            }
+                            _ => {}
+                        }
+                    } else if matches!(
+                        key,
+                        iced::keyboard::Key::Named(iced::keyboard::key::Named::F12)
+                    ) || matches!(
+                        physical_key,
+                        iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::F12)
+                    ) {
+                        return self.update(Message::ToggleDevTools);
+                    } else if modifiers.control() && modifiers.alt() {
+                        if let iced::keyboard::Key::Character(ref c) = key {
+                            if c == "s" || c == "S" {
+                                return self.update(Message::ToggleSidebarSide);
+                            }
+                        }
+                    } else if modifiers.control() {
+                        if let iced::keyboard::Key::Character(ref c) = key {
+                            match c.as_str() {
+                                "t" | "T" => {
+                                    return self.update(Message::NewTab);
+                                }
+                                "w" | "W" => {
+                                    if let Some(id) = self.tabs.active_tab_id {
+                                        return self.update(Message::CloseTab(id));
+                                    }
+                                }
+                                "l" | "L" => {
+                                    self.viewport_focused = false;
+                                    self.split_focused = false;
+                                    self.url_focused = true;
+                                    return text_input::focus(self.url_input_id.clone());
+                                }
+                                "d" | "D" => {
+                                    self.popover_anchor_x = 0.0;
+                                    return self.update(Message::ToggleBookmarkPopover);
+                                }
+                                "h" | "H" => {
+                                    return self.update(Message::ToggleHistoryDrawer);
+                                }
+                                "j" | "J" => {
+                                    return self.update(Message::OpenInternalPage(
+                                        "shoclaw://downloads".to_string(),
+                                    ));
+                                }
+                                "b" | "B" => {
+                                    return self.update(Message::ToggleSidebar);
+                                }
+                                "r" | "R" => {
+                                    if let Some(wv) =
+                                        self.tabs.active_tab().and_then(|t| t.webview.as_ref())
+                                    {
+                                        wv.reload();
+                                    }
+                                }
+                                "f" | "F" => {
+                                    return self.update(Message::OpenFindBar);
+                                }
+                                "=" | "+" => {
+                                    return self.update(Message::ZoomIn);
+                                }
+                                "-" | "_" => {
+                                    return self.update(Message::ZoomOut);
+                                }
+                                "0" => {
+                                    return self.update(Message::ZoomReset);
+                                }
+                                "," => {
+                                    return self.update(Message::OpenInternalPage(
+                                        "shoclaw://settings".to_string(),
+                                    ));
+                                }
+                                "q" | "Q" => {
+                                    return self.update(Message::CloseWindow);
+                                }
+                                _ => {}
+                            }
+                        }
+                    } else if modifiers.alt() {
+                        match key {
+                            iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowLeft) => {
+                                if let Some(wv) =
+                                    self.tabs.active_tab().and_then(|t| t.webview.as_ref())
+                                {
+                                    wv.go_back();
+                                }
+                            }
+                            iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowRight) => {
+                                if let Some(wv) =
+                                    self.tabs.active_tab().and_then(|t| t.webview.as_ref())
+                                {
+                                    wv.go_forward();
+                                }
+                            }
+                            _ => {}
+                        }
+                    } else if matches!(
+                        key,
+                        iced::keyboard::Key::Named(iced::keyboard::key::Named::F5)
+                    ) {
+                        if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                            wv.reload();
+                        }
+                    }
+                }
+            Task::none()
+    }
+}
