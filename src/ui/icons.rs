@@ -76,6 +76,20 @@ pub const ICON_FILE_ARCHIVE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" 
 pub const ICON_FILE_DOC: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect x="3" y="2" width="18" height="20" rx="3" fill="#3b82f6"/><path fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" d="M7.5 8.5h9M7.5 12.5h9M7.5 16.5h6"/></svg>"##;
 pub const ICON_FILE_GENERIC: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect x="3" y="2" width="18" height="20" rx="3" fill="#64748b"/><path fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" d="M7.5 9h9M7.5 13h9M7.5 17h5"/></svg>"##;
 
+pub const ICON_CONT_FINGERPRINT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a1a1aa" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/><path d="M14 13.12c0 2.38 0 6.38-1 8.88"/><path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"/><path d="M2 12a10 10 0 0 1 18-6"/><path d="M2 16h.01"/><path d="M21.8 16c.2-2 .131-5.354 0-6"/><path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2"/><path d="M8.65 22c.21-.66.45-1.32.57-2"/><path d="M9 6.8a6 6 0 0 1 9 5.2v2"/></svg>"##;
+pub const ICON_CONT_BRIEFCASE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a1a1aa" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="7" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>"##;
+pub const ICON_CONT_DOLLAR: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a1a1aa" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M15 9.5a3 3 0 0 0-3-2 2.5 2.5 0 0 0 0 5 2.5 2.5 0 0 1 0 5 3 3 0 0 1-3-2"/><path d="M12 5.5v13"/></svg>"##;
+pub const ICON_CONT_CART: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a1a1aa" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="20" r="1.5"/><circle cx="19" cy="20" r="1.5"/><path d="M2 3h3l2.4 11.2a2 2 0 0 0 2 1.6h9.7a2 2 0 0 0 2-1.6L22.5 7H6"/></svg>"##;
+pub const ICON_CONT_PLANE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a1a1aa" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/></svg>"##;
+pub const ICON_CONT_GIFT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a1a1aa" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13"/><path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5A4.8 8 0 0 1 12 8a4.8 8 0 0 1 4.5-5 2.5 2.5 0 0 1 0 5"/></svg>"##;
+pub const ICON_CONT_FOOD: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a1a1aa" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/></svg>"##;
+pub const ICON_CONT_FRUIT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a1a1aa" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20.94c1.5 0 2.75 1.06 4 1.06 3 0 6-8 6-12.22A4.91 4.91 0 0 0 17 5c-2.22 0-4 1.44-5 2-1-.56-2.78-2-5-2a4.9 4.9 0 0 0-5 4.78C2 14 5 22 8 22c1.25 0 2.5-1.06 4-1.06Z"/><path d="M10 2c1 .5 2 2 2 5"/></svg>"##;
+pub const ICON_CONT_PET: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a1a1aa" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="4" r="2"/><circle cx="18" cy="8" r="2"/><circle cx="4" cy="8" r="2"/><path d="M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045Q6.52 17.48 4.46 16.84A3.5 3.5 0 0 1 5.5 10Z"/></svg>"##;
+pub const ICON_CONT_TREE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a1a1aa" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m17 14 3 3.3a1 1 0 0 1-.7 1.7H4.7a1 1 0 0 1-.7-1.7L7 14h-.3a1 1 0 0 1-.7-1.7L9 9h-.2A1 1 0 0 1 8 7.3L12 3l4 4.3a1 1 0 0 1-.8 1.7H15l3 3.3a1 1 0 0 1-.7 1.7H17Z"/><path d="M12 19v3"/></svg>"##;
+pub const ICON_CONT_CHILL: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a1a1aa" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="8" rx="3"/><path d="M9 12h6"/></svg>"##;
+pub const ICON_CONT_CIRCLE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a1a1aa" stroke-width="1.9"><circle cx="12" cy="12" r="8"/></svg>"##;
+pub const ICON_CONT_FENCE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a1a1aa" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3 2 5v15c0 .6.4 1 1 1h2c.6 0 1-.4 1-1V5Z"/><path d="M6 8h4"/><path d="M6 18h4"/><path d="m12 3-2 2v15c0 .6.4 1 1 1h2c.6 0 1-.4 1-1V5Z"/><path d="M14 8h4"/><path d="M14 18h4"/><path d="m20 3-2 2v15c0 .6.4 1 1 1h2c.6 0 1-.4 1-1V5Z"/></svg>"##;
+
 pub const ENGINE_GOOGLE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24"><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/></svg>"##;
 
 pub const ENGINE_DUCKDUCKGO: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="#DE5833"/><path fill="#FFFFFF" d="M10.5 6.2c-2.2.3-3.7 2.2-3.4 4.5.2 1.3.7 2.8.8 4.5.1 1.4.4 2.7 1.3 3.4 1.3.9 3.6.7 4.7-.1.7-.5.9-1.4.8-2.4-.1-1.3-.3-2.2.3-2.8.4-.4 1.2-.5 1.8-.8.9-.4 1.1-1.2.4-1.6-.6-.4-1.7-.3-2.4-.5-.3-2.4-1.8-4.5-4.3-4.2z"/><circle cx="10.8" cy="9.7" r="1" fill="#2B5AA0"/><path fill="#F5A623" d="M13.6 10.6c1.2-.3 3.1-.4 4.1.2.6.4.4 1.1-.4 1.4-1 .4-2.5.4-3.7.1-.5-.2-.6-1.4 0-1.7z"/><path fill="#5DB649" d="M9.7 15.8l2.1 1.1 2.1-1.1v2.2l-2.1-1.1-2.1 1.1z"/></svg>"##;
@@ -211,6 +225,33 @@ pub fn icon_handle(svg: &str, px: u32) -> iced::widget::image::Handle {
 pub fn icon_handle_colored(svg: &str, stroke_hex: &str, px: u32) -> iced::widget::image::Handle {
     let mono = parse_hex_rgb(stroke_hex);
     rasterize_svg_to_image(svg, px, mono)
+}
+
+pub fn container_icon_svg(name: &str) -> &'static str {
+    match name {
+        "fingerprint" => ICON_CONT_FINGERPRINT,
+        "briefcase" => ICON_CONT_BRIEFCASE,
+        "dollar" => ICON_CONT_DOLLAR,
+        "cart" => ICON_CONT_CART,
+        "plane" => ICON_CONT_PLANE,
+        "gift" => ICON_CONT_GIFT,
+        "food" => ICON_CONT_FOOD,
+        "fruit" => ICON_CONT_FRUIT,
+        "pet" => ICON_CONT_PET,
+        "tree" => ICON_CONT_TREE,
+        "chill" => ICON_CONT_CHILL,
+        "circle" => ICON_CONT_CIRCLE,
+        "fence" => ICON_CONT_FENCE,
+        _ => ICON_CONT_CIRCLE,
+    }
+}
+
+pub fn parse_hex_color(hex: &str) -> iced::Color {
+    if let Some((r, g, b)) = parse_hex_rgb(hex) {
+        iced::Color::from_rgb8(r, g, b)
+    } else {
+        iced::Color::from_rgb8(0xfb, 0x92, 0x3c)
+    }
 }
 
 pub fn search_engine_svg(url_template: &str) -> Option<&'static str> {

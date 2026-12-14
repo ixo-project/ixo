@@ -67,6 +67,15 @@ pub(super) enum ActiveDrawer {
     Customize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChromeContextMenu {
+    UrlBar,
+    Topbar,
+    DownloadBtn,
+    SidebarEmpty,
+    NewTabBtn,
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct PendingPasswordOffer {
     pub(super) origin: String,
@@ -182,6 +191,29 @@ pub enum Message {
     DismissExternalProtocol,
     SaveMediaAs(String),
     SelectAllActivePage,
+    OpenChromeMenu(ChromeContextMenu),
+    UrlBarCut,
+    UrlBarCopy,
+    UrlBarPaste,
+    UrlBarPasteAndGo,
+    UrlBarClipboardPaste(Option<String>),
+    UrlBarClipboardPasteAndGo(Option<String>),
+    UrlBarDelete,
+    UrlBarSelectAll,
+    ToggleBookmarksToolbar,
+    ReopenClosedTab,
+    NewTabInContainer(String),
+    OpenAddContainerModal,
+    OpenEditContainerModal(String),
+    CloseContainerModal,
+    ContainerNameChanged(String),
+    ContainerColorSelected(String),
+    ContainerIconSelected(String),
+    ConfirmSaveContainer,
+    DeleteContainer(String),
+    OpenManageContainers,
+    SettingSelectContainerOnNewTab(bool),
+    SettingExcludeExternalContainers(bool),
     CopyText(String),
     SelectSettingsCategory(SettingsCategory),
     SettingRestoreSession(bool),
@@ -392,10 +424,11 @@ pub struct ShoclawApp {
     suggest_web: Vec<String>,
     suggest_open: bool,
     suggest_selected: usize,
-    url_input: String,
+    pub(super) url_input: String,
     url_focused: bool,
     startpage_query: String,
     url_input_id: text_input::Id,
+    url_selected_all: bool,
     viewport_size: (i32, i32),
     split_viewport_size: (i32, i32),
     viewport_focused: bool,
@@ -460,11 +493,21 @@ pub struct ShoclawApp {
     popover_anim: Option<Instant>,
     cursor_pos: (f32, f32),
     window_width: f32,
+    window_height: f32,
     pending_resize: Option<(Instant, i32, i32)>,
     pending_split_resize: Option<(Instant, i32, i32)>,
     favicon_poll_tick: u32,
     dl_anim_started_at: Option<Instant>,
     dl_completed_at: Option<Instant>,
+    pub(super) chrome_ctx_menu: Option<(ChromeContextMenu, f32, f32)>,
+    closed_tabs: Vec<String>,
+    pub(super) dl_pop_anim: Option<(Instant, bool)>,
+    pub(super) dl_pop_progress: f32,
+    pub(super) container_modal_open: bool,
+    pub(super) container_edit_id: Option<String>,
+    pub(super) container_name_input: String,
+    pub(super) container_color_input: String,
+    pub(super) container_icon_input: String,
 }
 
 fn format_display_url(url: &str) -> String {
@@ -748,6 +791,7 @@ impl ShoclawApp {
             url_focused: false,
             startpage_query: String::new(),
             url_input_id: text_input::Id::new("shoclaw-url-input"),
+            url_selected_all: false,
             viewport_size: (1024, 720),
             split_viewport_size: (512, 720),
             viewport_focused: !is_internal_page(&start_url),
@@ -812,11 +856,21 @@ impl ShoclawApp {
             popover_anim: None,
             cursor_pos: (0.0, 0.0),
             window_width: 1280.0,
+            window_height: 820.0,
             pending_resize: None,
             pending_split_resize: None,
             favicon_poll_tick: 0,
             dl_anim_started_at: None,
             dl_completed_at: None,
+            chrome_ctx_menu: None,
+            closed_tabs: Vec::new(),
+            dl_pop_anim: None,
+            dl_pop_progress: 0.0,
+            container_modal_open: false,
+            container_edit_id: None,
+            container_name_input: String::new(),
+            container_color_input: "#3b82f6".to_string(),
+            container_icon_input: "fingerprint".to_string(),
         };
 
         if !is_internal_page(&start_url) {
@@ -852,7 +906,11 @@ impl ShoclawApp {
             iced::event::listen_with(|ev, status, _| match &ev {
                 Event::Mouse(iced::mouse::Event::CursorMoved { .. })
                 | Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left))
-                | Event::Window(window::Event::Resized(_)) => Some(Message::GlobalEvent(ev)),
+                | Event::Window(window::Event::Resized(_))
+                | Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                    ..
+                }) => Some(Message::GlobalEvent(ev)),
                 _ if status == iced::event::Status::Ignored => Some(Message::GlobalEvent(ev)),
                 _ => None,
             }),
@@ -1217,6 +1275,78 @@ impl ShoclawApp {
         self.drawer_anim = Some((Instant::now(), self.drawer_width, to));
     }
 
+    fn sync_viewport_after_layout_change(&mut self) {
+        let is_vert = self.config.tabs.tab_layout == TabLayout::Vertical;
+        let sb_w = if is_vert && self.layout.mode != SidebarMode::Hidden {
+            self.sidebar_width
+        } else {
+            0.0
+        };
+        let dr_w = if self.active_drawer != ActiveDrawer::None || self.drawer_width > 1.0 {
+            self.drawer_width
+        } else {
+            0.0
+        };
+        let dt_w = if self.devtools_open && !self.devtools_bottom {
+            self.devtools_size.0 as f32 + 1.0
+        } else {
+            0.0
+        };
+        let dt_h = if self.devtools_open && self.devtools_bottom {
+            self.devtools_size.1 as f32 + 1.0
+        } else {
+            0.0
+        };
+        let mut top_h = 44.0_f32;
+        if !is_vert {
+            top_h += 34.0;
+        }
+        let active_url = self
+            .tabs
+            .active_tab()
+            .map(|t| t.url.as_str())
+            .unwrap_or("shoclaw://start");
+        let show_bm = self.config.general.show_bookmarks_bar
+            && is_internal_page(active_url)
+            && !(self.bookmarks.child_folders("Bookmarks Toolbar").is_empty()
+                && self
+                    .bookmarks
+                    .entries
+                    .iter()
+                    .filter(|b| b.folder == "Bookmarks Toolbar" && !b.is_separator())
+                    .count()
+                    == 0);
+        if show_bm {
+            top_h += 30.0;
+        }
+        if self.responsive_mode {
+            let (rw, rh) = self.responsive_size;
+            self.viewport_size = (rw, rh);
+            if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                wv.resize(rw, rh);
+            }
+            return;
+        }
+        let total_w = (self.window_width - sb_w - dr_w - dt_w).round().max(200.0) as i32;
+        let total_h = (self.window_height - top_h - dt_h).round().max(160.0) as i32;
+        if let Some(sid) = self.split_tab_id {
+            let half_w = ((total_w - 2) / 2).max(160);
+            self.viewport_size = (half_w, total_h);
+            self.split_viewport_size = (half_w, total_h);
+            if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                wv.resize(half_w, total_h);
+            }
+            if let Some(wv) = self.tabs.get_tab(sid).and_then(|t| t.webview.as_ref()) {
+                wv.resize(half_w, total_h);
+            }
+        } else {
+            self.viewport_size = (total_w, total_h);
+            if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                wv.resize(total_w, total_h);
+            }
+        }
+    }
+
     fn tick_sidebar_anim(&mut self) {
         if let Some((start, from, to)) = self.sidebar_anim {
             let t = (start.elapsed().as_secs_f32() / SIDEBAR_ANIM_SECS).clamp(0.0, 1.0);
@@ -1225,16 +1355,9 @@ impl ShoclawApp {
             if t >= 1.0 {
                 self.sidebar_width = to;
                 self.sidebar_anim = None;
-                let (w, h) = self.viewport_size;
-                if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
-                    wv.resize(w, h);
-                }
-                if let Some(sid) = self.split_tab_id {
-                    let (sw, sh) = self.split_viewport_size;
-                    if let Some(wv) = self.tabs.get_tab(sid).and_then(|t| t.webview.as_ref()) {
-                        wv.resize(sw, sh);
-                    }
-                }
+                self.pending_resize = None;
+                self.pending_split_resize = None;
+                self.sync_viewport_after_layout_change();
             }
         }
         if let Some((start, from, to)) = self.drawer_anim {
@@ -1246,6 +1369,26 @@ impl ShoclawApp {
                 self.drawer_anim = None;
                 if self.active_drawer == ActiveDrawer::None {
                     self.drawer_display = ActiveDrawer::None;
+                }
+                self.pending_resize = None;
+                self.pending_split_resize = None;
+                self.sync_viewport_after_layout_change();
+            }
+        }
+        if let Some((start, opening)) = self.dl_pop_anim {
+            let t = (start.elapsed().as_secs_f32() / 0.14).clamp(0.0, 1.0);
+            if opening {
+                self.dl_pop_progress = 1.0 - (1.0 - t).powi(3);
+                if t >= 1.0 {
+                    self.dl_pop_progress = 1.0;
+                    self.dl_pop_anim = None;
+                }
+            } else {
+                self.dl_pop_progress = (1.0 - t.powi(2)).max(0.0);
+                if t >= 1.0 {
+                    self.dl_pop_progress = 0.0;
+                    self.dl_pop_anim = None;
+                    self.downloads_popover_open = false;
                 }
             }
         }
@@ -1421,24 +1564,28 @@ impl ShoclawApp {
                     }
                 }
 
-                if let Some((at, w, h)) = self.pending_resize {
-                    if at.elapsed().as_millis() >= 16 {
-                        self.pending_resize = None;
-                        if let Some(wv) =
-                            self.tabs.active_tab().and_then(|t| t.webview.as_ref())
-                        {
-                            wv.resize(w, h);
-                        }
-                    }
-                }
-                if let Some((at, w, h)) = self.pending_split_resize {
-                    if at.elapsed().as_millis() >= 16 {
-                        self.pending_split_resize = None;
-                        if let Some(sid) = self.split_tab_id {
+                let animating_chrome =
+                    self.sidebar_anim.is_some() || self.drawer_anim.is_some();
+                if !animating_chrome {
+                    if let Some((at, w, h)) = self.pending_resize {
+                        if at.elapsed().as_millis() >= 24 {
+                            self.pending_resize = None;
                             if let Some(wv) =
-                                self.tabs.get_tab(sid).and_then(|t| t.webview.as_ref())
+                                self.tabs.active_tab().and_then(|t| t.webview.as_ref())
                             {
                                 wv.resize(w, h);
+                            }
+                        }
+                    }
+                    if let Some((at, w, h)) = self.pending_split_resize {
+                        if at.elapsed().as_millis() >= 24 {
+                            self.pending_split_resize = None;
+                            if let Some(sid) = self.split_tab_id {
+                                if let Some(wv) =
+                                    self.tabs.get_tab(sid).and_then(|t| t.webview.as_ref())
+                                {
+                                    wv.resize(w, h);
+                                }
                             }
                         }
                     }
@@ -1448,6 +1595,10 @@ impl ShoclawApp {
             Message::GlobalEvent(ev) => {
                 if let Event::Window(window::Event::Resized(sz)) = ev {
                     self.window_width = sz.width;
+                    self.window_height = sz.height;
+                    if self.sidebar_anim.is_none() && self.drawer_anim.is_none() {
+                        self.sync_viewport_after_layout_change();
+                    }
                     return Task::none();
                 } else if let Event::Mouse(iced::mouse::Event::CursorMoved { position }) = ev {
                     self.cursor_pos = (position.x, position.y);
@@ -1457,19 +1608,44 @@ impl ShoclawApp {
                 )) = ev
                 {
                     let (cx, cy) = self.cursor_pos;
-                    let top_min = if self.config.tabs.tab_layout == TabLayout::Horizontal {
-                        34.0
-                    } else {
-                        0.0
-                    };
+                    let is_horizontal = self.config.tabs.tab_layout == TabLayout::Horizontal;
+                    let top_min = if is_horizontal { 34.0 } else { 0.0 };
                     let in_url_y = cy >= top_min && cy <= top_min + 42.0;
-                    let in_url_x = cx >= 150.0 && cx <= (self.window_width - 175.0).max(320.0);
+                    let is_start = self
+                        .tabs
+                        .active_tab()
+                        .map(|t| is_internal_page(&t.url))
+                        .unwrap_or(true);
+                    let left_fixed = 156.0_f32;
+                    let right_fixed = if is_horizontal { 84.0_f32 } else { 184.0_f32 };
+                    let mid = (self.window_width - left_fixed - right_fixed).max(200.0);
+                    let pill_left = left_fixed + mid * 0.20;
+                    let pill_right = pill_left + mid * 0.60;
+                    let left_ctrl_w = if is_start { 68.0 } else { 72.0 };
+                    let right_ctrl_w = if is_start { 8.0 } else { 72.0 };
+                    let on_engine_btn = is_start
+                        && in_url_y
+                        && cx >= pill_left
+                        && cx < pill_left + left_ctrl_w;
+                    let in_url_x = cx >= pill_left + left_ctrl_w
+                        && cx <= (pill_right - right_ctrl_w).max(pill_left + left_ctrl_w + 24.0);
                     if in_url_y && in_url_x {
+                        let was_focused = self.url_focused;
                         self.url_focused = true;
                         self.viewport_focused = false;
                         self.split_focused = false;
-                    } else if cy > top_min + 44.0 {
+                        self.chrome_ctx_menu = None;
+                        if !was_focused {
+                            self.url_selected_all = true;
+                            return Task::batch([
+                                text_input::focus(self.url_input_id.clone()),
+                                text_input::select_all(self.url_input_id.clone()),
+                            ]);
+                        }
+                        self.url_selected_all = false;
+                    } else if !on_engine_btn && (cy > top_min + 44.0 || !in_url_x) {
                         self.url_focused = false;
+                        self.url_selected_all = false;
                     }
                     return Task::none();
                 } else if let Event::Keyboard(iced::keyboard::Event::ModifiersChanged(m)) = ev {
@@ -1511,12 +1687,36 @@ impl ShoclawApp {
                         key,
                         iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape)
                     ) {
+                        if self.container_modal_open {
+                            self.container_modal_open = false;
+                            return Task::none();
+                        }
+                        if self.url_focused {
+                            if self.url_selected_all {
+                                self.url_selected_all = false;
+                                return text_input::move_cursor_to_end(self.url_input_id.clone());
+                            } else {
+                                self.url_focused = false;
+                                self.url_selected_all = false;
+                                self.suggest_open = false;
+                                let active_url = self
+                                    .tabs
+                                    .active_tab()
+                                    .map(|t| t.url.clone())
+                                    .unwrap_or_default();
+                                self.url_input = format_display_url(&active_url);
+                                return text_input::focus(text_input::Id::new("__shoclaw_unfocus__"));
+                            }
+                        }
                         self.tab_menu_id = None;
                         self.engine_picker_open = false;
                         self.bookmark_popover_open = false;
-                        self.downloads_popover_open = false;
+                        if self.downloads_popover_open {
+                            self.dl_pop_anim = Some((Instant::now(), false));
+                        }
                         self.download_menu_id = None;
                         self.web_ctx_menu = None;
+                        self.chrome_ctx_menu = None;
                         self.shortcut_menu_idx = None;
                         self.open_folder_menu = None;
                         self.adding_shortcut = false;
@@ -1633,6 +1833,7 @@ impl ShoclawApp {
             Message::UrlInputChanged(val) => {
                 self.url_input = val.clone();
                 self.url_focused = true;
+                self.url_selected_all = false;
                 self.viewport_focused = false;
                 self.split_focused = false;
                 self.suggest_selected = 0;
@@ -1645,13 +1846,25 @@ impl ShoclawApp {
                 Task::none()
             }
             Message::UrlBarFocused => {
+                let was_focused = self.url_focused;
                 self.url_focused = true;
                 self.viewport_focused = false;
                 self.split_focused = false;
-                text_input::focus(self.url_input_id.clone())
+                self.chrome_ctx_menu = None;
+                if !was_focused {
+                    self.url_selected_all = true;
+                    Task::batch([
+                        text_input::focus(self.url_input_id.clone()),
+                        text_input::select_all(self.url_input_id.clone()),
+                    ])
+                } else {
+                    self.url_selected_all = false;
+                    text_input::focus(self.url_input_id.clone())
+                }
             }
             Message::UrlSubmitted => {
                 self.url_focused = false;
+                self.url_selected_all = false;
                 let items = self.build_suggestions();
                 if self.suggest_open && !items.is_empty() {
                     let idx = self.suggest_selected.min(items.len() - 1);
@@ -1767,18 +1980,30 @@ impl ShoclawApp {
             }
             Message::ToggleEnginePicker => {
                 self.engine_picker_open = !self.engine_picker_open;
-                if self.engine_picker_open {
-                    self.popover_anim = Some(Instant::now());
-                }
                 self.bookmark_popover_open = false;
                 self.tab_menu_id = None;
-                Task::none()
+                self.chrome_ctx_menu = None;
+                if self.engine_picker_open {
+                    self.popover_anim = Some(Instant::now());
+                    self.url_focused = false;
+                    self.url_selected_all = false;
+                    self.suggest_open = false;
+                    text_input::focus(text_input::Id::new("__shoclaw_unfocus__"))
+                } else {
+                    self.url_focused = true;
+                    self.viewport_focused = false;
+                    self.split_focused = false;
+                    text_input::focus(self.url_input_id.clone())
+                }
             }
             Message::SelectSearchEngine(tmpl) => {
                 self.config.general.search_engine = tmpl;
                 let _ = self.config.save();
                 self.engine_picker_open = false;
-                Task::none()
+                self.url_focused = true;
+                self.viewport_focused = false;
+                self.split_focused = false;
+                text_input::focus(self.url_input_id.clone())
             }
             Message::ToggleSiteShieldPopover => {
                 self.site_shield_open = !self.site_shield_open;
@@ -1945,18 +2170,22 @@ impl ShoclawApp {
                 Task::none()
             }
             Message::ToggleBookmarksDrawer => {
+                self.chrome_ctx_menu = None;
                 self.set_drawer(ActiveDrawer::Bookmarks);
                 Task::none()
             }
             Message::ToggleHistoryDrawer => {
+                self.chrome_ctx_menu = None;
                 self.set_drawer(ActiveDrawer::History);
                 Task::none()
             }
             Message::TogglePasswordsDrawer => {
+                self.chrome_ctx_menu = None;
                 self.set_drawer(ActiveDrawer::Passwords);
                 Task::none()
             }
             Message::ToggleCustomizeDrawer => {
+                self.chrome_ctx_menu = None;
                 self.set_drawer(ActiveDrawer::Customize);
                 Task::none()
             }
@@ -1985,20 +2214,30 @@ impl ShoclawApp {
                 Task::none()
             }
             Message::OpenInternalPage(url) => {
+                self.chrome_ctx_menu = None;
                 self.downloads_popover_open = false;
                 self.download_menu_id = None;
                 self.open_tab_with_url(&url);
                 Task::none()
             }
             Message::ToggleDownloadsPopover => {
-                self.downloads_popover_open = !self.downloads_popover_open;
+                self.chrome_ctx_menu = None;
                 self.download_menu_id = None;
                 self.engine_picker_open = false;
                 self.bookmark_popover_open = false;
                 self.tab_menu_id = None;
+                let opening = !self.downloads_popover_open
+                    || matches!(self.dl_pop_anim, Some((_, false)));
+                if opening {
+                    self.downloads_popover_open = true;
+                    self.dl_pop_anim = Some((Instant::now(), true));
+                } else {
+                    self.dl_pop_anim = Some((Instant::now(), false));
+                }
                 Task::none()
             }
             Message::OpenDownloadsFolder => {
+                self.chrome_ctx_menu = None;
                 self.downloads_popover_open = false;
                 let dir = crate::storage::effective_downloads_dir()
                     .to_string_lossy()
@@ -2007,6 +2246,7 @@ impl ShoclawApp {
                 Task::none()
             }
             Message::ClearCompletedDownloads => {
+                self.chrome_ctx_menu = None;
                 self.download_menu_id = None;
                 self.downloads.clear_completed();
                 Task::none()
@@ -2175,6 +2415,206 @@ impl ShoclawApp {
                 if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
                     wv.execute_js("document.execCommand('selectAll');");
                 }
+                Task::none()
+            }
+            Message::OpenChromeMenu(kind) => {
+                self.tab_menu_id = None;
+                self.web_ctx_menu = None;
+                self.download_menu_id = None;
+                self.downloads_popover_open = false;
+                self.engine_picker_open = false;
+                self.suggest_open = false;
+                let (cx, cy) = self.cursor_pos;
+                self.chrome_ctx_menu = Some((kind, cx, cy));
+                if kind == ChromeContextMenu::UrlBar {
+                    self.url_focused = true;
+                    self.url_selected_all = true;
+                    self.viewport_focused = false;
+                    self.split_focused = false;
+                    return Task::batch([
+                        text_input::focus(self.url_input_id.clone()),
+                        text_input::select_all(self.url_input_id.clone()),
+                    ]);
+                }
+                Task::none()
+            }
+            Message::UrlBarCut => {
+                self.chrome_ctx_menu = None;
+                let val = self.url_input.clone();
+                self.url_input.clear();
+                clipboard::write(val)
+            }
+            Message::UrlBarCopy => {
+                self.chrome_ctx_menu = None;
+                clipboard::write(self.url_input.clone())
+            }
+            Message::UrlBarPaste => {
+                self.chrome_ctx_menu = None;
+                clipboard::read().map(Message::UrlBarClipboardPaste)
+            }
+            Message::UrlBarPasteAndGo => {
+                self.chrome_ctx_menu = None;
+                clipboard::read().map(Message::UrlBarClipboardPasteAndGo)
+            }
+            Message::UrlBarClipboardPaste(Some(txt)) => {
+                self.url_input = txt.trim().to_string();
+                self.url_focused = true;
+                text_input::focus(self.url_input_id.clone())
+            }
+            Message::UrlBarClipboardPaste(None) => Task::none(),
+            Message::UrlBarClipboardPasteAndGo(Some(txt)) => {
+                let q = txt.trim().to_string();
+                if !q.is_empty() {
+                    self.url_input = q.clone();
+                    self.url_focused = false;
+                    self.navigate_active(&q);
+                }
+                Task::none()
+            }
+            Message::UrlBarClipboardPasteAndGo(None) => Task::none(),
+            Message::UrlBarDelete => {
+                self.chrome_ctx_menu = None;
+                self.url_input.clear();
+                text_input::focus(self.url_input_id.clone())
+            }
+            Message::UrlBarSelectAll => {
+                self.chrome_ctx_menu = None;
+                self.url_focused = true;
+                self.url_selected_all = true;
+                Task::batch([
+                    text_input::focus(self.url_input_id.clone()),
+                    text_input::select_all(self.url_input_id.clone()),
+                ])
+            }
+            Message::ToggleBookmarksToolbar => {
+                self.chrome_ctx_menu = None;
+                self.config.general.show_bookmarks_bar = !self.config.general.show_bookmarks_bar;
+                let _ = self.config.save();
+                self.sync_viewport_after_layout_change();
+                Task::none()
+            }
+            Message::ReopenClosedTab => {
+                self.chrome_ctx_menu = None;
+                if let Some(u) = self.closed_tabs.pop() {
+                    self.open_tab_with_url(&u);
+                }
+                Task::none()
+            }
+            Message::NewTabInContainer(cid) => {
+                self.chrome_ctx_menu = None;
+                let (id, _) = self.tabs.create_tab("shoclaw://start");
+                if let Some(t) = self.tabs.get_tab_mut(id) {
+                    t.title = "New Tab".to_string();
+                    t.container_id = Some(cid);
+                }
+                let _ = self.tabs.switch_to_tab(id);
+                self.url_input = format_display_url("shoclaw://start");
+                self.suggest_open = false;
+                self.viewport_focused = false;
+                self.split_focused = false;
+                self.save_session();
+                self.url_focused = true;
+                self.url_selected_all = false;
+                text_input::focus(self.url_input_id.clone())
+            }
+            Message::OpenAddContainerModal => {
+                self.chrome_ctx_menu = None;
+                self.container_edit_id = None;
+                self.container_name_input.clear();
+                self.container_color_input = "#3b82f6".to_string();
+                self.container_icon_input = "fingerprint".to_string();
+                self.container_modal_open = true;
+                Task::none()
+            }
+            Message::OpenEditContainerModal(cid) => {
+                self.chrome_ctx_menu = None;
+                if let Some(c) = self.config.tabs.containers.iter().find(|c| c.id == cid) {
+                    self.container_edit_id = Some(cid);
+                    self.container_name_input = c.name.clone();
+                    self.container_color_input = c.color_hex.clone();
+                    self.container_icon_input = c.icon.clone();
+                    self.container_modal_open = true;
+                }
+                Task::none()
+            }
+            Message::CloseContainerModal => {
+                self.container_modal_open = false;
+                Task::none()
+            }
+            Message::ContainerNameChanged(v) => {
+                self.container_name_input = v;
+                Task::none()
+            }
+            Message::ContainerColorSelected(hex) => {
+                self.container_color_input = hex;
+                Task::none()
+            }
+            Message::ContainerIconSelected(ico) => {
+                self.container_icon_input = ico;
+                Task::none()
+            }
+            Message::ConfirmSaveContainer => {
+                let name = self.container_name_input.trim().to_string();
+                if !name.is_empty() {
+                    if let Some(ref edit_id) = self.container_edit_id {
+                        if let Some(c) = self
+                            .config
+                            .tabs
+                            .containers
+                            .iter_mut()
+                            .find(|c| &c.id == edit_id)
+                        {
+                            c.name = name;
+                            c.color_hex = self.container_color_input.clone();
+                            c.icon = self.container_icon_input.clone();
+                        }
+                    } else {
+                        let slug_base: String = name
+                            .to_lowercase()
+                            .chars()
+                            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+                            .collect();
+                        let id = format!(
+                            "{}-{}",
+                            slug_base.trim_matches('-'),
+                            self.config.tabs.containers.len() + 1
+                        );
+                        self.config.tabs.containers.push(crate::config::ContainerProfile {
+                            id,
+                            name,
+                            color_hex: self.container_color_input.clone(),
+                            icon: self.container_icon_input.clone(),
+                        });
+                    }
+                    let _ = self.config.save();
+                }
+                self.container_modal_open = false;
+                Task::none()
+            }
+            Message::DeleteContainer(cid) => {
+                self.config.tabs.containers.retain(|c| c.id != cid);
+                for t in &mut self.tabs.tabs {
+                    if t.container_id.as_deref() == Some(cid.as_str()) {
+                        t.container_id = None;
+                    }
+                }
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::OpenManageContainers => {
+                self.chrome_ctx_menu = None;
+                self.settings_category = SettingsCategory::TabsBrowsing;
+                self.open_tab_with_url("shoclaw://settings");
+                Task::none()
+            }
+            Message::SettingSelectContainerOnNewTab(v) => {
+                self.config.tabs.select_container_on_new_tab = v;
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::SettingExcludeExternalContainers(v) => {
+                self.config.tabs.exclude_external_links_from_containers = v;
+                let _ = self.config.save();
                 Task::none()
             }
             Message::CopyText(s) => {
@@ -2518,6 +2958,7 @@ impl ShoclawApp {
                 Task::none()
             }
             Message::NewTab => {
+                self.chrome_ctx_menu = None;
                 self.tab_menu_id = None;
                 self.open_tab_with_url("shoclaw://start");
                 text_input::focus(self.url_input_id.clone())
@@ -2545,6 +2986,14 @@ impl ShoclawApp {
                 Task::none()
             }
             Message::CloseTab(id) => {
+                if let Some(t) = self.tabs.get_tab(id) {
+                    if !is_internal_page(&t.url) && !t.url.is_empty() {
+                        self.closed_tabs.push(t.url.clone());
+                        if self.closed_tabs.len() > 25 {
+                            self.closed_tabs.remove(0);
+                        }
+                    }
+                }
                 self.tab_menu_id = None;
                 if self.split_tab_id == Some(id) {
                     self.split_tab_id = None;
@@ -2684,15 +3133,19 @@ impl ShoclawApp {
             }
             Message::CloseOverlays => {
                 self.url_focused = false;
+                self.url_selected_all = false;
                 self.tab_menu_id = None;
                 self.engine_picker_open = false;
                 self.site_shield_open = false;
                 self.site_perms_open = false;
                 self.translate_open = false;
                 self.bookmark_popover_open = false;
-                self.downloads_popover_open = false;
+                if self.downloads_popover_open {
+                    self.dl_pop_anim = Some((Instant::now(), false));
+                }
                 self.download_menu_id = None;
                 self.web_ctx_menu = None;
+                self.chrome_ctx_menu = None;
                 self.shortcut_menu_idx = None;
                 self.adding_shortcut = false;
                 self.editing_shortcut_idx = None;
@@ -2714,6 +3167,7 @@ impl ShoclawApp {
                 Task::none()
             }
             Message::ToggleTabLayout => {
+                self.chrome_ctx_menu = None;
                 self.tab_menu_id = None;
                 self.config.tabs.tab_layout = match self.config.tabs.tab_layout {
                     TabLayout::Vertical => TabLayout::Horizontal,
@@ -2781,6 +3235,7 @@ impl ShoclawApp {
                 Task::none()
             }
             Message::StopOrReload => {
+                self.chrome_ctx_menu = None;
                 if let Some(tab) = self.tabs.active_tab() {
                     if let Some(ref wv) = tab.webview {
                         if tab.is_loading {
@@ -2798,7 +3253,9 @@ impl ShoclawApp {
                     ViewportInput::Resize(w, h) => {
                         if self.viewport_size != (w, h) {
                             self.viewport_size = (w, h);
-                            self.pending_resize = Some((Instant::now(), w, h));
+                            if self.sidebar_anim.is_none() && self.drawer_anim.is_none() {
+                                self.pending_resize = Some((Instant::now(), w, h));
+                            }
                         }
                     }
                     ViewportInput::MouseMove { x, y, leave } => {
@@ -2818,6 +3275,7 @@ impl ShoclawApp {
                             self.suggest_open = false;
                             self.engine_picker_open = false;
                             self.bookmark_popover_open = false;
+                            self.chrome_ctx_menu = None;
                             self.viewport_focused = true;
                             self.split_focused = false;
                         }
@@ -3230,7 +3688,7 @@ impl ShoclawApp {
                 icon: TEXT_MUTED,
                 placeholder: TEXT_MUTED,
                 value: url_text_color,
-                selection: ACCENT_SOFT,
+                selection: Color::from_rgb8(0x7c, 0x3a, 0x16),
             });
 
         let mut url_pill_row = row![].spacing(4).align_y(Alignment::Center);
@@ -3307,6 +3765,37 @@ impl ShoclawApp {
                 ));
         }
 
+        if let Some(cp) = active
+            .and_then(|t| t.container_id.as_deref())
+            .and_then(|cid| self.config.tabs.containers.iter().find(|c| c.id == cid))
+        {
+            let col = icons::parse_hex_color(&cp.color_hex);
+            let badge = container(
+                row![
+                    image(icons::icon_handle_colored(
+                        icons::container_icon_svg(&cp.icon),
+                        &cp.color_hex,
+                        13,
+                    ))
+                    .width(Length::Fixed(13.0))
+                    .height(Length::Fixed(13.0)),
+                    text(cp.name.clone()).size(11.5).color(col),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([3, 8])
+            .style(move |_| container::Style {
+                border: Border {
+                    color: col,
+                    width: 1.0,
+                    radius: 99.0.into(),
+                },
+                ..container::Style::default()
+            });
+            url_pill_row = url_pill_row.push(badge);
+        }
+
         let url_focused = self.url_focused;
         let url_pill = mouse_area(
             container(url_pill_row)
@@ -3330,12 +3819,15 @@ impl ShoclawApp {
                     ..container::Style::default()
                 }),
         )
-        .on_press(Message::UrlBarFocused);
+        .on_press(Message::UrlBarFocused)
+        .on_right_press(Message::OpenChromeMenu(ChromeContextMenu::UrlBar));
 
         let drag_spacer_l = mouse_area(Space::new(Length::FillPortion(1), Length::Fixed(30.0)))
-            .on_press(Message::DragWindow);
+            .on_press(Message::DragWindow)
+            .on_right_press(Message::OpenChromeMenu(ChromeContextMenu::Topbar));
         let drag_spacer_r = mouse_area(Space::new(Length::FillPortion(1), Length::Fixed(30.0)))
-            .on_press(Message::DragWindow);
+            .on_press(Message::DragWindow)
+            .on_right_press(Message::OpenChromeMenu(ChromeContextMenu::Topbar));
 
         let dl_active_entries: Vec<_> = self
             .downloads
@@ -3423,6 +3915,10 @@ impl ShoclawApp {
             )
         };
 
+        let dl_btn: Element<'_, Message> = mouse_area(dl_btn)
+            .on_right_press(Message::OpenChromeMenu(ChromeContextMenu::DownloadBtn))
+            .into();
+
         let mut bar = row![
             Self::svg_btn(self.icons.sidebar.clone(), 16.0, Message::ToggleSidebar, true),
             Self::svg_btn(
@@ -3492,13 +3988,16 @@ impl ShoclawApp {
                 ));
         }
 
-        container(bar)
-            .width(Length::Fill)
-            .style(|_| container::Style {
-                background: Some(Background::Color(BG_CHROME)),
-                ..container::Style::default()
-            })
-            .into()
+        mouse_area(
+            container(bar)
+                .width(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(Background::Color(BG_CHROME)),
+                    ..container::Style::default()
+                }),
+        )
+        .on_right_press(Message::OpenChromeMenu(ChromeContextMenu::Topbar))
+        .into()
     }
 
     fn view_bookmarks_toolbar(&self) -> Option<Element<'_, Message>> {
@@ -3702,8 +4201,22 @@ impl ShoclawApp {
             let is_split = self.split_tab_id == Some(tab.id);
             let is_hovered = self.hovered_tab == Some(tab.id);
             let tid = tab.id;
-            let short_title = if tab.title.chars().count() > 19 {
-                format!("{}…", tab.title.chars().take(18).collect::<String>())
+            let container_profile = tab.container_id.as_deref().and_then(|cid| {
+                self.config.tabs.containers.iter().find(|c| c.id == cid)
+            });
+            let max_title_chars = if tab.is_audio_playing || tab.is_muted {
+                13
+            } else {
+                17
+            };
+            let short_title = if tab.title.chars().count() > max_title_chars {
+                format!(
+                    "{}…",
+                    tab.title
+                        .chars()
+                        .take(max_title_chars.saturating_sub(1))
+                        .collect::<String>()
+                )
             } else {
                 tab.title.clone()
             };
@@ -3756,7 +4269,72 @@ impl ShoclawApp {
                     }
                 });
 
-                let compact_el: Element<'_, Message> = if is_hovered {
+                let mut compact_layers = stack![base_btn];
+                if let Some(cp) = container_profile {
+                    let c_col = icons::parse_hex_color(&cp.color_hex);
+                    let dot = container(
+                        container(Space::new(Length::Fixed(6.0), Length::Fixed(6.0))).style(
+                            move |_| container::Style {
+                                background: Some(Background::Color(c_col)),
+                                border: Border {
+                                    radius: 99.0.into(),
+                                    ..Border::default()
+                                },
+                                ..container::Style::default()
+                            },
+                        ),
+                    )
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(iced::alignment::Horizontal::Right)
+                    .align_y(iced::alignment::Vertical::Top)
+                    .padding([3, 3]);
+                    compact_layers = compact_layers.push(dot);
+                }
+                if tab.is_audio_playing || tab.is_muted {
+                    let audio_icon = if tab.is_muted {
+                        self.icons.volume_muted.clone()
+                    } else {
+                        self.icons.volume.clone()
+                    };
+                    let is_muted = tab.is_muted;
+                    let audio_badge = container(
+                        button(
+                            image(audio_icon)
+                                .width(Length::Fixed(10.0))
+                                .height(Length::Fixed(10.0)),
+                        )
+                        .on_press(Message::ToggleMuteTab(tid))
+                        .padding(3)
+                        .style(move |_, status| button::Style {
+                            background: Some(Background::Color(if matches!(
+                                status,
+                                button::Status::Hovered
+                            ) {
+                                ACCENT_SOFT
+                            } else {
+                                Color::from_rgb8(0x14, 0x17, 0x21)
+                            })),
+                            border: Border {
+                                color: if is_muted {
+                                    Color::from_rgb8(0x52, 0x56, 0x66)
+                                } else {
+                                    ACCENT
+                                },
+                                width: 1.2,
+                                radius: 99.0.into(),
+                            },
+                            ..button::Style::default()
+                        }),
+                    )
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(iced::alignment::Horizontal::Right)
+                    .align_y(iced::alignment::Vertical::Bottom)
+                    .padding([1, 1]);
+                    compact_layers = compact_layers.push(audio_badge);
+                }
+                if is_hovered {
                     let close_badge = container(
                         button(
                             image(self.icons.close.clone())
@@ -3785,10 +4363,9 @@ impl ShoclawApp {
                     .width(Length::Fill)
                     .align_x(iced::alignment::Horizontal::Left)
                     .padding([1, 1]);
-                    stack![base_btn, close_badge].into()
-                } else {
-                    base_btn.into()
-                };
+                    compact_layers = compact_layers.push(close_badge);
+                }
+                let compact_el: Element<'_, Message> = compact_layers.into();
 
                 let mut compact_ma = mouse_area(compact_el)
                     .on_enter(Message::HoverTab(Some(tid)))
@@ -3800,15 +4377,33 @@ impl ShoclawApp {
                 list = list.push(compact_ma);
             } else {
                 // Expanded mode: close 'x' & audio badge sit INSIDE the tab pill!
+                let mut title_row = row![tab_icon];
+                if let Some(cp) = container_profile {
+                    let c_col = icons::parse_hex_color(&cp.color_hex);
+                    title_row = title_row.push(
+                        container(Space::new(Length::Fixed(3.0), Length::Fixed(14.0))).style(
+                            move |_| container::Style {
+                                background: Some(Background::Color(c_col)),
+                                border: Border {
+                                    radius: 2.0.into(),
+                                    ..Border::default()
+                                },
+                                ..container::Style::default()
+                            },
+                        ),
+                    );
+                }
+                title_row = title_row.push(
+                    text(short_title)
+                        .size(12.5)
+                        .wrapping(text::Wrapping::None),
+                );
                 let mut inner = row![
-                    button(
-                        row![tab_icon, text(short_title).size(12.5)]
-                            .spacing(8)
-                            .align_y(Alignment::Center),
-                    )
+                    button(title_row.spacing(8).align_y(Alignment::Center))
                     .on_press(Message::SwitchTab(tid))
-                    .padding([7, 8])
+                    .padding([6, 8])
                     .width(Length::Fill)
+                    .height(Length::Fixed(34.0))
                     .style(move |_, _| button::Style {
                         background: None,
                         text_color: if tab.state == TabState::Sleeping {
@@ -3944,7 +4539,10 @@ impl ShoclawApp {
                 ..button::Style::default()
             });
 
-        list = list.push(new_tab_btn);
+        list = list.push(
+            mouse_area(new_tab_btn)
+                .on_right_press(Message::OpenChromeMenu(ChromeContextMenu::NewTabBtn)),
+        );
 
         let footer_btn = |handle: image::Handle, active: bool, msg: Message| -> Element<'_, Message> {
             let icon = image(handle)
@@ -4031,7 +4629,8 @@ impl ShoclawApp {
         };
 
         let body = column![
-            scrollable(list).height(Length::Fill),
+            mouse_area(scrollable(list).height(Length::Fill))
+                .on_right_press(Message::OpenChromeMenu(ChromeContextMenu::SidebarEmpty)),
             container(footer_tools).center_x(Length::Fill),
         ]
         .spacing(8)
@@ -5769,6 +6368,9 @@ impl ShoclawApp {
         if let Some(web_menu) = self.view_web_context_menu_overlay() {
             layers = layers.push(web_menu);
         }
+        if let Some(chrome_menu) = self.view_chrome_context_menu_overlay() {
+            layers = layers.push(chrome_menu);
+        }
         if let Some(sc_menu) = self.view_shortcut_menu_overlay() {
             layers = layers.push(sc_menu);
         }
@@ -5777,6 +6379,9 @@ impl ShoclawApp {
         }
         if let Some(ext_modal) = self.view_external_protocol_modal() {
             layers = layers.push(ext_modal);
+        }
+        if let Some(cont_modal) = self.view_container_modal_overlay() {
+            layers = layers.push(cont_modal);
         }
 
         layers.into()

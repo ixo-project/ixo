@@ -636,6 +636,143 @@ impl ShoclawApp {
                 self.config.tabs.show_tab_hover_preview,
                 Message::SettingTabHoverPreview,
             ),
+            Space::with_height(12),
+            {
+                let mut cont_list = column![].spacing(0);
+                for (idx, cp) in self.config.tabs.containers.iter().enumerate() {
+                    let cid_edit = cp.id.clone();
+                    let cid_del = cp.id.clone();
+                    let ico = crate::ui::icons::icon_handle_colored(
+                        crate::ui::icons::container_icon_svg(&cp.icon),
+                        &cp.color_hex,
+                        16,
+                    );
+                    if idx > 0 {
+                        cont_list = cont_list.push(
+                            container(Space::new(Length::Fill, Length::Fixed(1.0))).style(|_| {
+                                container::Style {
+                                    background: Some(Background::Color(Color::from_rgb8(
+                                        0x26, 0x2a, 0x36,
+                                    ))),
+                                    ..container::Style::default()
+                                }
+                            }),
+                        );
+                    }
+                    let row_el = row![
+                        iced::widget::image(ico)
+                            .width(Length::Fixed(16.0))
+                            .height(Length::Fixed(16.0)),
+                        text(cp.name.clone()).size(13).color(TEXT_PRIMARY),
+                        Space::with_width(Length::Fill),
+                        button(text("Edit").size(11.5).color(TEXT_PRIMARY))
+                            .on_press(Message::OpenEditContainerModal(cid_edit))
+                            .padding([4, 10])
+                            .style(|_, status| button::Style {
+                                background: Some(Background::Color(if matches!(
+                                    status,
+                                    button::Status::Hovered
+                                ) {
+                                    ACCENT_SOFT
+                                } else {
+                                    Color::from_rgb8(0x22, 0x26, 0x33)
+                                })),
+                                border: Border {
+                                    color: BORDER_SUBTLE,
+                                    width: 1.0,
+                                    radius: 999.0.into(),
+                                },
+                                ..button::Style::default()
+                            }),
+                        button(text("Delete").size(11.5).color(Color::from_rgb8(0xf8, 0x71, 0x71)))
+                            .on_press(Message::DeleteContainer(cid_del))
+                            .padding([4, 10])
+                            .style(|_, status| button::Style {
+                                background: Some(Background::Color(if matches!(
+                                    status,
+                                    button::Status::Hovered
+                                ) {
+                                    Color::from_rgba(0.937, 0.267, 0.267, 0.16)
+                                } else {
+                                    Color::from_rgb8(0x22, 0x26, 0x33)
+                                })),
+                                border: Border {
+                                    color: BORDER_SUBTLE,
+                                    width: 1.0,
+                                    radius: 999.0.into(),
+                                },
+                                ..button::Style::default()
+                            }),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center)
+                    .padding([10, 12]);
+                    cont_list = cont_list.push(row_el);
+                }
+
+                let list_box = container(cont_list).style(|_| container::Style {
+                    background: Some(Background::Color(Color::from_rgb8(0x16, 0x19, 0x22))),
+                    border: Border {
+                        color: Color::from_rgb8(0x26, 0x2a, 0x36),
+                        width: 1.0,
+                        radius: 10.0.into(),
+                    },
+                    ..container::Style::default()
+                });
+
+                container(
+                    column![
+                        text("Containers").size(16).color(TEXT_PRIMARY),
+                        text("Separate contexts by container so you can organize Personal, Work, Banking, and Shopping tabs.")
+                            .size(12)
+                            .color(TEXT_MUTED),
+                        button(text("Add new container").size(12).color(TEXT_PRIMARY))
+                            .on_press(Message::OpenAddContainerModal)
+                            .padding([6, 14])
+                            .style(|_, status| button::Style {
+                                background: Some(Background::Color(if matches!(
+                                    status,
+                                    button::Status::Hovered
+                                ) {
+                                    ACCENT_SOFT
+                                } else {
+                                    Color::from_rgb8(0x22, 0x26, 0x33)
+                                })),
+                                border: Border {
+                                    color: BORDER_SUBTLE,
+                                    width: 1.0,
+                                    radius: 999.0.into(),
+                                },
+                                ..button::Style::default()
+                            }),
+                        list_box,
+                        iced::widget::checkbox(
+                            "Select a container for each new tab",
+                            self.config.tabs.select_container_on_new_tab,
+                        )
+                        .on_toggle(Message::SettingSelectContainerOnNewTab)
+                        .size(16),
+                        iced::widget::checkbox(
+                            "Don't use containers for links opened from external apps",
+                            self.config.tabs.exclude_external_links_from_containers,
+                        )
+                        .on_toggle(Message::SettingExcludeExternalContainers)
+                        .size(16),
+                    ]
+                    .spacing(10)
+                    .padding(16),
+                )
+                .width(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(Background::Color(BG_SURFACE)),
+                    border: Border {
+                        color: BORDER_SUBTLE,
+                        width: 1.0,
+                        radius: 12.0.into(),
+                    },
+                    ..container::Style::default()
+                })
+            },
         ]
         .spacing(10)
         .into()

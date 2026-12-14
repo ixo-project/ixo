@@ -8,8 +8,8 @@ use iced::{Alignment, Background, Border, Color, Element, Length};
 
 use crate::storage::{format_bytes, DownloadEntry, DownloadStatus};
 use crate::ui::app::{
-    ActiveDrawer, Message, ShoclawApp, ACCENT, ACCENT_SOFT, BG_CARD, BG_MENU, BG_SURFACE,
-    BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
+    ActiveDrawer, ChromeContextMenu, Message, ShoclawApp, ACCENT, ACCENT_SOFT, BG_CARD, BG_MENU,
+    BG_SURFACE, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
 };
 use crate::ui::loading::PopoverArrow;
 
@@ -660,7 +660,14 @@ impl ShoclawApp {
 
     /// Firefox-style Downloads Popover anchored top-right.
     pub(super) fn view_downloads_popover_overlay(&self) -> Option<Element<'_, Message>> {
-        if !self.downloads_popover_open {
+        let p = if self.dl_pop_anim.is_some() {
+            self.dl_pop_progress.clamp(0.0, 1.0)
+        } else if self.downloads_popover_open {
+            1.0
+        } else {
+            return None;
+        };
+        if p <= 0.01 && !self.downloads_popover_open {
             return None;
         }
         let mut list = column![].spacing(6);
@@ -674,8 +681,8 @@ impl ShoclawApp {
             }
         }
 
-        let pop_bg = Color::from_rgb8(0x18, 0x1a, 0x22);
-        let pop_border = Color::from_rgb8(0x2c, 0x30, 0x3e);
+        let pop_bg = Color::from_rgba(0x18 as f32 / 255.0, 0x1a as f32 / 255.0, 0x22 as f32 / 255.0, p);
+        let pop_border = Color::from_rgba(0x2c as f32 / 255.0, 0x30 as f32 / 255.0, 0x3e as f32 / 255.0, p);
 
         let card = container(
             column![
@@ -742,7 +749,7 @@ impl ShoclawApp {
             mouse_area(
                 container(popover_with_arrow)
                     .padding(iced::Padding {
-                        top: 38.0,
+                        top: 28.0 + 10.0 * p,
                         right: 16.0,
                         bottom: 16.0,
                         left: 16.0,
@@ -1299,6 +1306,222 @@ impl ShoclawApp {
         )
     }
 
+    /// Right-click context menus for URL bar, Topbar, Download button, Sidebar empty area, and '+' New Tab button.
+    pub(super) fn view_chrome_context_menu_overlay(&self) -> Option<Element<'_, Message>> {
+        let (kind, mx, my) = self.chrome_ctx_menu?;
+        let divider = || {
+            container(
+                container(Space::new(Length::Fill, Length::Fixed(1.0))).style(|_| container::Style {
+                    background: Some(Background::Color(Color::from_rgb8(0x26, 0x2a, 0x36))),
+                    ..container::Style::default()
+                }),
+            )
+            .padding([4, 6])
+        };
+        let item = |label: &'static str, msg: Message, enabled: bool| -> Element<'_, Message> {
+            let txt_col = if enabled {
+                Color::from_rgb8(0xe4, 0xe4, 0xe7)
+            } else {
+                Color::from_rgb8(0x6b, 0x70, 0x80)
+            };
+            let mut b = button(text(label).size(12.5).color(txt_col))
+                .padding([7, 12])
+                .width(Length::Fill)
+                .style(move |_, status| button::Style {
+                    background: if enabled && matches!(status, button::Status::Hovered) {
+                        Some(Background::Color(Color::from_rgb8(0x24, 0x28, 0x34)))
+                    } else {
+                        None
+                    },
+                    border: Border {
+                        radius: 6.0.into(),
+                        ..Border::default()
+                    },
+                    ..button::Style::default()
+                });
+            if enabled {
+                b = b.on_press(msg);
+            }
+            b.into()
+        };
+
+        let check_item = |label: &'static str, checked: bool, msg: Message| -> Element<'_, Message> {
+            let icon_slot: Element<'_, Message> = if checked {
+                image(self.icons.check.clone())
+                    .width(Length::Fixed(13.0))
+                    .height(Length::Fixed(13.0))
+                    .into()
+            } else {
+                Space::with_width(Length::Fixed(13.0)).into()
+            };
+            button(
+                row![
+                    icon_slot,
+                    text(label).size(12.5).color(Color::from_rgb8(0xe4, 0xe4, 0xe7)),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .on_press(msg)
+            .padding([7, 12])
+            .width(Length::Fill)
+            .style(|_, status| button::Style {
+                background: if matches!(status, button::Status::Hovered) {
+                    Some(Background::Color(Color::from_rgb8(0x24, 0x28, 0x34)))
+                } else {
+                    None
+                },
+                border: Border {
+                    radius: 6.0.into(),
+                    ..Border::default()
+                },
+                ..button::Style::default()
+            })
+            .into()
+        };
+
+        let is_vert = self.config.tabs.tab_layout == crate::config::TabLayout::Vertical;
+        let has_url_text = !self.url_input.is_empty();
+        let bm_checked = self.config.general.show_bookmarks_bar;
+
+        let mut col = column![].spacing(2).padding(6).width(Length::Fixed(220.0));
+        match kind {
+            ChromeContextMenu::UrlBar => {
+                col = col
+                    .push(item("Cut", Message::UrlBarCut, has_url_text))
+                    .push(item("Copy", Message::UrlBarCopy, has_url_text))
+                    .push(item("Paste", Message::UrlBarPaste, true))
+                    .push(item("Paste & Go", Message::UrlBarPasteAndGo, true))
+                    .push(divider())
+                    .push(item("Delete", Message::UrlBarDelete, has_url_text))
+                    .push(item("Select All", Message::UrlBarSelectAll, has_url_text));
+            }
+            ChromeContextMenu::Topbar => {
+                col = col
+                    .push(check_item("Bookmarks Toolbar", bm_checked, Message::ToggleBookmarksToolbar))
+                    .push(divider())
+                    .push(item("Customize Sidebar", Message::ToggleCustomizeDrawer, true))
+                    .push(item(
+                        if is_vert {
+                            "Turn off Vertical Tabs"
+                        } else {
+                            "Turn on Vertical Tabs"
+                        },
+                        Message::ToggleTabLayout,
+                        true,
+                    ));
+            }
+            ChromeContextMenu::DownloadBtn => {
+                col = col
+                    .push(item(
+                        "Show All Downloads",
+                        Message::OpenInternalPage("shoclaw://downloads".to_string()),
+                        true,
+                    ))
+                    .push(item("Open Downloads Folder", Message::OpenDownloadsFolder, true))
+                    .push(item(
+                        "Clear Completed",
+                        Message::ClearCompletedDownloads,
+                        !self.downloads.entries.is_empty(),
+                    ))
+                    .push(divider())
+                    .push(check_item("Bookmarks Toolbar", bm_checked, Message::ToggleBookmarksToolbar))
+                    .push(item("Customize Sidebar", Message::ToggleCustomizeDrawer, true));
+            }
+            ChromeContextMenu::SidebarEmpty => {
+                col = col
+                    .push(item("New Tab", Message::NewTab, true))
+                    .push(divider())
+                    .push(item("Reload Active Tab", Message::StopOrReload, true))
+                    .push(item("Bookmark Active Tab", Message::ToggleBookmarkPopover, true))
+                    .push(item("Reopen Closed Tab", Message::ReopenClosedTab, true))
+                    .push(divider())
+                    .push(item("Customize Sidebar", Message::ToggleCustomizeDrawer, true))
+                    .push(item(
+                        if is_vert {
+                            "Turn off Vertical Tabs"
+                        } else {
+                            "Turn on Vertical Tabs"
+                        },
+                        Message::ToggleTabLayout,
+                        true,
+                    ));
+            }
+            ChromeContextMenu::NewTabBtn => {
+                col = col
+                    .push(item("New Tab", Message::NewTab, true))
+                    .push(divider());
+                for cp in &self.config.tabs.containers {
+                    let cid = cp.id.clone();
+                    let ico = crate::ui::icons::icon_handle_colored(
+                        crate::ui::icons::container_icon_svg(&cp.icon),
+                        &cp.color_hex,
+                        15,
+                    );
+                    let crow = button(
+                        row![
+                            image(ico).width(Length::Fixed(15.0)).height(Length::Fixed(15.0)),
+                            text(cp.name.clone())
+                                .size(12.5)
+                                .color(Color::from_rgb8(0xe4, 0xe4, 0xe7)),
+                        ]
+                        .spacing(9)
+                        .align_y(Alignment::Center),
+                    )
+                    .on_press(Message::NewTabInContainer(cid))
+                    .padding([7, 12])
+                    .width(Length::Fill)
+                    .style(|_, status| button::Style {
+                        background: if matches!(status, button::Status::Hovered) {
+                            Some(Background::Color(Color::from_rgb8(0x24, 0x28, 0x34)))
+                        } else {
+                            None
+                        },
+                        border: Border {
+                            radius: 6.0.into(),
+                            ..Border::default()
+                        },
+                        ..button::Style::default()
+                    });
+                    col = col.push(crow);
+                }
+                col = col
+                    .push(divider())
+                    .push(item("Add new container", Message::OpenAddContainerModal, true))
+                    .push(item("Manage containers", Message::OpenManageContainers, true));
+            }
+        }
+
+        let card = container(col).style(|_| container::Style {
+            background: Some(Background::Color(Color::from_rgb8(0x18, 0x1a, 0x22))),
+            border: Border {
+                color: Color::from_rgb8(0x2c, 0x30, 0x3e),
+                width: 1.0,
+                radius: 11.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+        let pad_left = mx.clamp(8.0, 980.0);
+        let pad_top = my.clamp(38.0, 560.0);
+
+        Some(
+            mouse_area(
+                container(card)
+                    .padding(iced::Padding {
+                        top: pad_top,
+                        left: pad_left,
+                        right: 0.0,
+                        bottom: 0.0,
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            )
+            .on_press(Message::CloseOverlays)
+            .into(),
+        )
+    }
+
     /// Save / Update Password prompt overlay.
     pub(super) fn view_password_offer_overlay(&self) -> Option<Element<'_, Message>> {
         let offer = self.pending_password_offer.as_ref()?;
@@ -1453,6 +1676,203 @@ impl ShoclawApp {
                     }),
             )
             .on_press(Message::DismissExternalProtocol)
+            .into(),
+        )
+    }
+
+    /// Add / Edit Container Modal matching Firefox's Container dialog.
+    pub(super) fn view_container_modal_overlay(&self) -> Option<Element<'_, Message>> {
+        if !self.container_modal_open {
+            return None;
+        }
+        const COLORS: &[&str] = &[
+            "#e4e4e7", "#f59e0b", "#f97316", "#f43f5e", "#d946ef",
+            "#a855f7", "#6366f1", "#3b82f6", "#06b6d4", "#10b981",
+        ];
+        const ICONS: &[&str] = &[
+            "fingerprint", "briefcase", "dollar", "cart", "plane", "gift",
+            "food", "fruit", "pet", "tree", "chill", "circle", "fence",
+        ];
+
+        let mut color_row = row![].spacing(10).align_y(Alignment::Center);
+        for &hex in COLORS {
+            let selected = self.container_color_input.eq_ignore_ascii_case(hex);
+            let col = crate::ui::icons::parse_hex_color(hex);
+            let h_str = hex.to_string();
+            let swatch = button(Space::new(Length::Fixed(18.0), Length::Fixed(18.0)))
+                .on_press(Message::ContainerColorSelected(h_str))
+                .padding(3)
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(col)),
+                    border: Border {
+                        color: if selected {
+                            Color::from_rgb8(0x93, 0xb8, 0xf8)
+                        } else if matches!(status, button::Status::Hovered) {
+                            Color::WHITE
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                        width: if selected { 2.5 } else { 1.0 },
+                        radius: 999.0.into(),
+                    },
+                    ..button::Style::default()
+                });
+            color_row = color_row.push(swatch);
+        }
+
+        let mut icon_row = row![].spacing(8).align_y(Alignment::Center);
+        for &ic_name in ICONS {
+            let selected = self.container_icon_input == ic_name;
+            let handle = crate::ui::icons::icon_handle_colored(
+                crate::ui::icons::container_icon_svg(ic_name),
+                if selected { "#ffffff" } else { "#cbd5e1" },
+                15,
+            );
+            let ic_str = ic_name.to_string();
+            let ic_btn = button(
+                container(image(handle).width(Length::Fixed(15.0)).height(Length::Fixed(15.0)))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
+            )
+            .on_press(Message::ContainerIconSelected(ic_str))
+            .padding(0)
+            .width(Length::Fixed(28.0))
+            .height(Length::Fixed(28.0))
+            .style(move |_, status| button::Style {
+                background: if selected || matches!(status, button::Status::Hovered) {
+                    Some(Background::Color(Color::from_rgb8(0x28, 0x2c, 0x3a)))
+                } else {
+                    None
+                },
+                border: Border {
+                    color: if selected {
+                        Color::from_rgb8(0x93, 0xb8, 0xf8)
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                    width: if selected { 1.5 } else { 0.0 },
+                    radius: 999.0.into(),
+                },
+                ..button::Style::default()
+            });
+            icon_row = icon_row.push(ic_btn);
+        }
+
+        let can_done = !self.container_name_input.trim().is_empty();
+        let title_txt = if self.container_edit_id.is_some() {
+            "Edit Container"
+        } else {
+            "Add New Container"
+        };
+
+        let mut done_btn = button(text("Done").size(12.5).color(if can_done {
+            TEXT_PRIMARY
+        } else {
+            TEXT_MUTED
+        }))
+        .padding([7, 18])
+        .style(move |_, _| button::Style {
+            background: Some(Background::Color(if can_done {
+                ACCENT
+            } else {
+                Color::from_rgb8(0x2b, 0x2e, 0x3b)
+            })),
+            border: Border {
+                radius: 8.0.into(),
+                ..Border::default()
+            },
+            ..button::Style::default()
+        });
+        if can_done {
+            done_btn = done_btn.on_press(Message::ConfirmSaveContainer);
+        }
+
+        let card = container(
+            column![
+                container(text(title_txt).size(14.5).color(TEXT_PRIMARY)).center_x(Length::Fill),
+                container(Space::new(Length::Fill, Length::Fixed(1.0))).style(|_| {
+                    container::Style {
+                        background: Some(Background::Color(Color::from_rgb8(0x26, 0x2a, 0x36))),
+                        ..container::Style::default()
+                    }
+                }),
+                text("Name").size(12.5).color(TEXT_PRIMARY),
+                text_input("Add a name", &self.container_name_input)
+                    .on_input(Message::ContainerNameChanged)
+                    .on_submit(Message::ConfirmSaveContainer)
+                    .padding([8, 12])
+                    .size(13)
+                    .style(|_, status| text_input::Style {
+                        background: Background::Color(Color::from_rgb8(0x13, 0x16, 0x1f)),
+                        border: Border {
+                            color: if matches!(status, text_input::Status::Focused) {
+                                Color::from_rgb8(0x93, 0xb8, 0xf8)
+                            } else {
+                                Color::from_rgb8(0x2a, 0x2e, 0x3b)
+                            },
+                            width: 1.4,
+                            radius: 999.0.into(),
+                        },
+                        icon: TEXT_MUTED,
+                        placeholder: TEXT_MUTED,
+                        value: TEXT_PRIMARY,
+                        selection: ACCENT_SOFT,
+                    }),
+                text("Color").size(12.5).color(TEXT_PRIMARY),
+                color_row,
+                text("Icon").size(12.5).color(TEXT_PRIMARY),
+                icon_row,
+                row![
+                    Space::with_width(Length::Fill),
+                    button(text("Cancel").size(12.5).color(TEXT_PRIMARY))
+                        .on_press(Message::CloseContainerModal)
+                        .padding([7, 16])
+                        .style(|_, status| button::Style {
+                            background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                                Color::from_rgb8(0x28, 0x2c, 0x3a)
+                            } else {
+                                Color::from_rgb8(0x1e, 0x21, 0x2b)
+                            })),
+                            border: Border {
+                                color: Color::from_rgb8(0x3a, 0x3f, 0x4e),
+                                width: 1.0,
+                                radius: 8.0.into(),
+                            },
+                            ..button::Style::default()
+                        }),
+                    done_btn,
+                ]
+                .spacing(8),
+            ]
+            .spacing(12)
+            .padding(20),
+        )
+        .width(Length::Fixed(480.0))
+        .style(|_| container::Style {
+            background: Some(Background::Color(Color::from_rgb8(0x1a, 0x1c, 0x24))),
+            border: Border {
+                color: Color::from_rgb8(0x2c, 0x30, 0x3e),
+                width: 1.0,
+                radius: 14.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+        Some(
+            mouse_area(
+                container(card)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .style(|_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.55))),
+                        ..container::Style::default()
+                    }),
+            )
+            .on_press(Message::CloseContainerModal)
             .into(),
         )
     }

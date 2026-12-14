@@ -419,6 +419,43 @@ pub enum TabLayout {
     Horizontal,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ContainerProfile {
+    pub id: String,
+    pub name: String,
+    pub color_hex: String,
+    pub icon: String,
+}
+
+pub fn default_containers() -> Vec<ContainerProfile> {
+    vec![
+        ContainerProfile {
+            id: "personal".to_string(),
+            name: "Personal".to_string(),
+            color_hex: "#3b82f6".to_string(),
+            icon: "fingerprint".to_string(),
+        },
+        ContainerProfile {
+            id: "work".to_string(),
+            name: "Work".to_string(),
+            color_hex: "#f97316".to_string(),
+            icon: "briefcase".to_string(),
+        },
+        ContainerProfile {
+            id: "banking".to_string(),
+            name: "Banking".to_string(),
+            color_hex: "#10b981".to_string(),
+            icon: "dollar".to_string(),
+        },
+        ContainerProfile {
+            id: "shopping".to_string(),
+            name: "Shopping".to_string(),
+            color_hex: "#d946ef".to_string(),
+            icon: "cart".to_string(),
+        },
+    ]
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TabsConfig {
     #[serde(default)]
@@ -439,6 +476,12 @@ pub struct TabsConfig {
     pub confirm_quit: bool,
     #[serde(default)]
     pub mute_inactive_tabs: bool,
+    #[serde(default = "default_containers")]
+    pub containers: Vec<ContainerProfile>,
+    #[serde(default)]
+    pub select_container_on_new_tab: bool,
+    #[serde(default)]
+    pub exclude_external_links_from_containers: bool,
 }
 
 impl Default for TabsConfig {
@@ -453,6 +496,9 @@ impl Default for TabsConfig {
             confirm_close_multiple: false,
             confirm_quit: false,
             mute_inactive_tabs: false,
+            containers: default_containers(),
+            select_container_on_new_tab: false,
+            exclude_external_links_from_containers: false,
         }
     }
 }
