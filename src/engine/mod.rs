@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::os::raw::c_int;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
 use cef::{
@@ -21,8 +21,8 @@ use cef::{
     KeyEvent, KeyEventType, LifeSpanHandler, LoadHandler, LogSeverity, MediaAccessCallback,
     MenuModel, MouseButtonType, MouseEvent, PaintElementType, PermissionHandler,
     PermissionPromptCallback, PermissionRequestResult, PopupFeatures, Rect, RenderHandler,
-    Request,
-    RequestHandler, ResourceRequestHandler, ReturnValue, RunContextMenuCallback, ScreenInfo,
+    Request, RequestHandler, ResourceRequestHandler, ResourceType, ReturnValue,
+    RunContextMenuCallback, ScreenInfo,
     Settings, WindowInfo, WindowOpenDisposition, WrapApp, WrapClient, WrapContextMenuHandler,
     WrapDisplayHandler, WrapDownloadHandler, WrapLifeSpanHandler, WrapLoadHandler,
     WrapPermissionHandler, WrapRenderHandler, WrapRequestHandler, WrapResourceRequestHandler,
@@ -103,6 +103,8 @@ pub struct FrameBuffer {
     pub edge_rgb: [f32; 3],
     pub dirty_y_min: u32,
     pub dirty_y_max: u32,
+    pub dirty_rects: Vec<(u32, u32, u32, u32)>,
+    pub full_dirty: bool,
     skipped_blanks: u8,
 }
 
@@ -116,6 +118,8 @@ impl Default for FrameBuffer {
             edge_rgb: [0.055, 0.067, 0.09],
             dirty_y_min: u32::MAX,
             dirty_y_max: 0,
+            dirty_rects: Vec::new(),
+            full_dirty: true,
             skipped_blanks: 0,
         }
     }
@@ -194,6 +198,8 @@ impl FrameBuffer {
             self.height = height as u32;
             self.dirty_y_min = 0;
             self.dirty_y_max = height as u32;
+            self.dirty_rects.clear();
+            self.full_dirty = true;
         }
 
         match dirty_rects {
@@ -208,6 +214,15 @@ impl FrameBuffer {
                     }
                     self.dirty_y_min = self.dirty_y_min.min(ry as u32);
                     self.dirty_y_max = self.dirty_y_max.max((ry + rh) as u32);
+                    if !self.full_dirty {
+                        if self.dirty_rects.len() < 12 {
+                            self.dirty_rects
+                                .push((rx as u32, ry as u32, rw as u32, rh as u32));
+                        } else {
+                            // Too many small rects accumulated before GPU read; fall back to band upload
+                            self.dirty_rects.clear();
+                        }
+                    }
                     if rx == 0 && rw == w {
                         let start = ry * stride;
                         let end = (ry + rh) * stride;
@@ -226,6 +241,8 @@ impl FrameBuffer {
                 self.bgra[..byte_len].copy_from_slice(src);
                 self.dirty_y_min = 0;
                 self.dirty_y_max = height as u32;
+                self.dirty_rects.clear();
+                self.full_dirty = true;
             }
         }
 
@@ -266,8 +283,11 @@ wrap_app! {
             command_line: Option<&mut CommandLine>,
         ) {
             if let Some(cmd) = command_line {
+                let cfg = crate::config::Config::load();
                 cmd.append_switch(Some(&CefString::from("enable-smooth-scrolling")));
-                cmd.append_switch(Some(&CefString::from("disable-gpu-sandbox")));
+                if cfg!(target_os = "linux") && !cef_sandbox_enabled() {
+                    cmd.append_switch(Some(&CefString::from("disable-gpu-sandbox")));
+                }
                 #[cfg(target_os = "linux")]
                 {
                     cmd.append_switch(Some(&CefString::from("disable-vulkan")));
@@ -275,10 +295,56 @@ wrap_app! {
                     cmd.append_switch_with_value(
                         Some(&CefString::from("disable-features")),
                         Some(&CefString::from(
-                            "VaapiVideoDecoder,VaapiVideoEncoder,VaapiIgnoreDriverChecks",
+                            "VaapiVideoDecoder,VaapiVideoEncoder,VaapiIgnoreDriverChecks,BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations",
                         )),
                     );
                 }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    cmd.append_switch_with_value(
+                        Some(&CefString::from("disable-features")),
+                        Some(&CefString::from(
+                            "BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations",
+                        )),
+                    );
+                }
+                cmd.append_switch(Some(&CefString::from("process-per-site")));
+                cmd.append_switch(Some(&CefString::from("enable-low-end-device-mode")));
+                cmd.append_switch_with_value(
+                    Some(&CefString::from("force-gpu-mem-available-mb")),
+                    Some(&CefString::from("128")),
+                );
+                cmd.append_switch(Some(&CefString::from("disable-gpu-shader-disk-cache")));
+                cmd.append_switch(Some(&CefString::from("disable-field-trial-config")));
+                cmd.append_switch_with_value(
+                    Some(&CefString::from("renderer-process-limit")),
+                    Some(&CefString::from("2")),
+                );
+                cmd.append_switch_with_value(
+                    Some(&CefString::from("disk-cache-size")),
+                    Some(&CefString::from("33554432")),
+                );
+                cmd.append_switch_with_value(
+                    Some(&CefString::from("media-cache-size")),
+                    Some(&CefString::from("16777216")),
+                );
+                cmd.append_switch_with_value(
+                    Some(&CefString::from("js-flags")),
+                    Some(&CefString::from("--max-old-space-size=256 --optimize-for-size")),
+                );
+                cmd.append_switch(Some(&CefString::from("disable-extensions")));
+                cmd.append_switch(Some(&CefString::from("disable-sync")));
+                cmd.append_switch(Some(&CefString::from("disable-translate")));
+                cmd.append_switch(Some(&CefString::from("disable-default-apps")));
+                cmd.append_switch(Some(&CefString::from("disable-client-side-phishing-detection")));
+                cmd.append_switch(Some(&CefString::from("disable-speech-api")));
+                cmd.append_switch(Some(&CefString::from("disable-speech-synthesis-api")));
+                cmd.append_switch(Some(&CefString::from("no-pings")));
+                cmd.append_switch(Some(&CefString::from("metrics-recording-only")));
+                cmd.append_switch(Some(&CefString::from("disable-background-networking")));
+                cmd.append_switch(Some(&CefString::from("disable-component-update")));
+                cmd.append_switch(Some(&CefString::from("disable-domain-reliability")));
+                cmd.append_switch(Some(&CefString::from("disable-breakpad")));
                 if std::env::var_os("SHOCLAW_SOFTWARE_RENDER").is_some() {
                     cmd.append_switch_with_value(
                         Some(&CefString::from("use-gl")),
@@ -292,12 +358,16 @@ wrap_app! {
                 }
                 let cdp_str = cdp_port().to_string();
                 cmd.append_switch_with_value(
+                    Some(&CefString::from("remote-debugging-address")),
+                    Some(&CefString::from("127.0.0.1")),
+                );
+                cmd.append_switch_with_value(
                     Some(&CefString::from("remote-debugging-port")),
                     Some(&CefString::from(cdp_str.as_str())),
                 );
                 cmd.append_switch_with_value(
                     Some(&CefString::from("remote-allow-origins")),
-                    Some(&CefString::from("*")),
+                    Some(&CefString::from("devtools://devtools")),
                 );
                 cmd.append_switch_with_value(
                     Some(&CefString::from("password-store")),
@@ -305,7 +375,6 @@ wrap_app! {
                 );
                 cmd.append_switch(Some(&CefString::from("use-mock-keychain")));
 
-                let cfg = crate::config::Config::load();
                 if !cfg.performance.hardware_acceleration {
                     cmd.append_switch(Some(&CefString::from("disable-gpu")));
                     cmd.append_switch(Some(&CefString::from("disable-gpu-compositing")));
@@ -318,9 +387,12 @@ wrap_app! {
                 if !cfg.downloads.open_pdf_internally {
                     cmd.append_switch(Some(&CefString::from("disable-pdf-extension")));
                 }
+                cmd.append_switch(Some(&CefString::from("enable-overlay-scrollbar")));
                 cmd.append_switch_with_value(
                     Some(&CefString::from("enable-features")),
-                    Some(&CefString::from("AsyncDns,DnsOverHttps")),
+                    Some(&CefString::from(
+                        "AsyncDns,DnsOverHttps,OverlayScrollbar,OverlayScrollbarFlashAfterAnyScrollUpdate,OverlayScrollbarFlashWhenMouseEnter,IntensiveWakeUpThrottling",
+                    )),
                 );
                 let doh_template = match cfg.privacy.doh_mode.as_str() {
                     "cloudflare" => Some("https://chrome.cloudflare-dns.com/dns-query"),
@@ -347,9 +419,97 @@ wrap_app! {
 }
 
 static MIN_FONT_SIZE: AtomicI32 = AtomicI32::new(12);
+static WEBSITE_COLOR_SCHEME: AtomicU8 = AtomicU8::new(0); // 0=system, 1=light, 2=dark
+static TARGET_FRAME_RATE: AtomicI32 = AtomicI32::new(60);
+
+pub fn set_target_frame_rate(fps: i32) {
+    TARGET_FRAME_RATE.store(fps.clamp(15, 240), Ordering::Relaxed);
+}
+
+pub fn target_frame_rate() -> i32 {
+    TARGET_FRAME_RATE.load(Ordering::Relaxed)
+}
+
+pub fn detect_display_refresh_rate() -> i32 {
+    static DETECTED_HZ: OnceLock<i32> = OnceLock::new();
+    *DETECTED_HZ.get_or_init(|| {
+        if let Ok(val) = std::env::var("SHOCLAW_MAX_FPS") {
+            if let Ok(parsed) = val.trim().parse::<i32>() {
+                return parsed.clamp(30, 240);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(out) = std::process::Command::new("xrandr")
+                .arg("--current")
+                .output()
+            {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let mut best = 0i32;
+                for line in text.lines() {
+                    for tok in line.split_whitespace() {
+                        if tok.contains('*') {
+                            let clean: String = tok
+                                .chars()
+                                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                                .collect();
+                            if let Ok(hz) = clean.parse::<f32>() {
+                                best = best.max((hz.round() as i32).clamp(60, 144));
+                            }
+                        }
+                    }
+                }
+                if best >= 60 {
+                    return best;
+                }
+            }
+        }
+        60
+    })
+}
+
+pub fn is_on_battery_power() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if name.to_string_lossy().starts_with("BAT") {
+                    if let Ok(status) = std::fs::read_to_string(entry.path().join("status")) {
+                        if status.trim().eq_ignore_ascii_case("Discharging") {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
 
 pub fn set_min_font_size(size: i32) {
     MIN_FONT_SIZE.store(size.clamp(6, 32), Ordering::Relaxed);
+}
+
+pub fn set_website_color_scheme(mode: &str) {
+    let val = if mode.eq_ignore_ascii_case("light") {
+        1
+    } else if mode.eq_ignore_ascii_case("dark") {
+        2
+    } else {
+        0
+    };
+    WEBSITE_COLOR_SCHEME.store(val, Ordering::Relaxed);
+}
+
+fn color_scheme_js(mode: &str) -> &'static str {
+    if mode.eq_ignore_ascii_case("light") {
+        "(function(){var r=document.documentElement;if(r)r.style.colorScheme='light';var m=document.querySelector('meta[name=\"color-scheme\"]');if(!m&&document.head){m=document.createElement('meta');m.name='color-scheme';document.head.appendChild(m);}if(m)m.content='light';})();"
+    } else if mode.eq_ignore_ascii_case("dark") {
+        "(function(){var r=document.documentElement;if(r)r.style.colorScheme='dark';var m=document.querySelector('meta[name=\"color-scheme\"]');if(!m&&document.head){m=document.createElement('meta');m.name='color-scheme';document.head.appendChild(m);}if(m)m.content='dark';})();"
+    } else {
+        "(function(){var r=document.documentElement;if(r)r.style.colorScheme='';var m=document.querySelector('meta[name=\"color-scheme\"]');if(m)m.content='normal';})();"
+    }
 }
 
 pub fn execute_subprocess() -> Option<i32> {
@@ -522,16 +682,58 @@ pub fn cdp_port() -> u16 {
 }
 
 fn select_free_cdp_port() -> u16 {
-    if let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:9222") {
-        drop(listener);
-        return 9222;
-    }
     if let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") {
         if let Ok(addr) = listener.local_addr() {
             return addr.port();
         }
     }
     0
+}
+
+fn cef_sandbox_enabled() -> bool {
+    static SANDBOX_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SANDBOX_ENABLED.get_or_init(|| {
+        if std::env::var_os("SHOCLAW_NO_SANDBOX").is_some() {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let userns_ok = std::fs::read_to_string("/proc/sys/user/max_user_namespaces")
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .map(|v| v > 0)
+                .unwrap_or(false)
+                && std::fs::read_to_string("/proc/sys/kernel/unprivileged_userns_clone")
+                    .map(|s| s.trim() != "0")
+                    .unwrap_or(true)
+                && std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+                    .map(|s| s.trim() != "1")
+                    .unwrap_or(true);
+
+            let setuid_ok = resolve_cef_runtime_dir()
+                .map(|dir| {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::metadata(dir.join("chrome-sandbox"))
+                        .map(|m| (m.permissions().mode() & 0o4000) != 0)
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false);
+
+            if userns_ok || setuid_ok {
+                return true;
+            }
+            eprintln!(
+                "[Security] Linux userns/setuid sandbox unavailable; falling back to no_sandbox (set SHOCLAW_NO_SANDBOX=1 to silence)"
+            );
+            return false;
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            // cef-rs 158 passes sandbox_info = null_mut() (cef_sandbox static lib not linked);
+            // keep no_sandbox = 1 for process launch compatibility while retaining GPU sandbox.
+            false
+        }
+    })
 }
 
 pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
@@ -546,7 +748,11 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
     let profile_str = profile_dir.to_string_lossy().to_string();
 
     let mut settings = Settings::default();
-    settings.no_sandbox = 1;
+    let sandbox_on = cef_sandbox_enabled();
+    settings.no_sandbox = if sandbox_on { 0 } else { 1 };
+    if sandbox_on {
+        println!("[Security] Chromium OS sandbox enabled");
+    }
     settings.multi_threaded_message_loop = 0;
     settings.external_message_pump = 0;
     settings.windowless_rendering_enabled = 1;
@@ -1227,6 +1433,17 @@ wrap_load_handler! {
             );
             let empty = CefString::from("");
             f.execute_java_script(Some(&observer_js), Some(&empty), 0);
+            let scrollbar_js = CefString::from(
+                r#"(function(){
+                    if (!document.getElementById('__shoclaw_scrollbar')) {
+                        var st = document.createElement('style');
+                        st.id = '__shoclaw_scrollbar';
+                        st.textContent = 'html,body{scrollbar-width:thin!important;scrollbar-gutter:auto!important;}';
+                        (document.head || document.documentElement).appendChild(st);
+                    }
+                })();"#,
+            );
+            f.execute_java_script(Some(&scrollbar_js), Some(&empty), 0);
             if let Some(host) = crate::filter::extract_host_lower(&url) {
                 if crate::filter::is_global_shield_enabled()
                     && crate::filter::is_shield_enabled_for_host(&host)
@@ -1234,6 +1451,17 @@ wrap_load_handler! {
                     let css_js = CefString::from(crate::filter::COSMETIC_AD_HIDE_JS);
                     f.execute_java_script(Some(&css_js), Some(&empty), 0);
                 }
+            }
+            match WEBSITE_COLOR_SCHEME.load(Ordering::Relaxed) {
+                1 => {
+                    let cs_js = CefString::from(color_scheme_js("light"));
+                    f.execute_java_script(Some(&cs_js), Some(&empty), 0);
+                }
+                2 => {
+                    let cs_js = CefString::from(color_scheme_js("dark"));
+                    f.execute_java_script(Some(&cs_js), Some(&empty), 0);
+                }
+                _ => {}
             }
         }
     }
@@ -1261,8 +1489,8 @@ wrap_resource_request_handler! {
                 .and_then(|b| b.main_frame())
                 .map(|f| CefString::from(&f.url()).to_string())
                 .unwrap_or_default();
-            let page_host = crate::filter::extract_host_lower(&page_url);
-            if crate::filter::should_block_request(&req_url, page_host.as_deref()) {
+            let rtype = cef_resource_type_str(req.resource_type());
+            if crate::filter::should_block_request_typed(&req_url, &page_url, rtype) {
                 let c = crate::filter::record_blocked_for_tab(self.tab_id);
                 let _ = self.tx.send(EngineEvent::AdBlocked { tab_id: self.tab_id, count: c });
                 return ReturnValue::CANCEL;
@@ -1277,6 +1505,28 @@ wrap_resource_request_handler! {
             }
             ReturnValue::CONTINUE
         }
+    }
+}
+
+fn cef_resource_type_str(rt: ResourceType) -> &'static str {
+    if rt == ResourceType::MAIN_FRAME {
+        "main_frame"
+    } else if rt == ResourceType::SUB_FRAME {
+        "sub_frame"
+    } else if rt == ResourceType::STYLESHEET {
+        "stylesheet"
+    } else if rt == ResourceType::SCRIPT {
+        "script"
+    } else if rt == ResourceType::IMAGE {
+        "image"
+    } else if rt == ResourceType::FONT_RESOURCE {
+        "font"
+    } else if rt == ResourceType::MEDIA {
+        "media"
+    } else if rt == ResourceType::XHR {
+        "xmlhttprequest"
+    } else {
+        "other"
     }
 }
 
@@ -1640,6 +1890,12 @@ impl CefTabHandle {
         let frame = Arc::new(Mutex::new(FrameBuffer::default()));
         let frame_gen = Arc::new(AtomicU64::new(0));
 
+        #[cfg(target_os = "windows")]
+        let window_info =
+            WindowInfo::default().set_as_windowless(cef::sys::HWND(std::ptr::null_mut()));
+        #[cfg(target_os = "macos")]
+        let window_info = WindowInfo::default().set_as_windowless(std::ptr::null_mut());
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         let window_info = WindowInfo::default().set_as_windowless(0);
         let render_handler =
             ShoclawRenderHandler::new(size_slot.clone(), frame.clone(), frame_gen.clone());
@@ -1660,7 +1916,7 @@ impl CefTabHandle {
         );
 
         let mut bsettings = BrowserSettings::default();
-        bsettings.windowless_frame_rate = 120;
+        bsettings.windowless_frame_rate = target_frame_rate();
         bsettings.background_color = 0xFF0E1117;
         bsettings.minimum_font_size = MIN_FONT_SIZE.load(Ordering::Relaxed);
         let target = CefString::from(url);
@@ -1836,6 +2092,47 @@ impl CefTabHandle {
                 let code = CefString::from(js);
                 let empty = CefString::from("");
                 frame.execute_java_script(Some(&code), Some(&empty), 0);
+            }
+        }
+    }
+
+    pub fn apply_color_scheme(&self, mode: &str) {
+        self.execute_js(color_scheme_js(mode));
+    }
+
+    pub fn frame_generation(&self) -> u64 {
+        self.frame_gen.load(Ordering::Relaxed)
+    }
+
+    pub fn set_hidden(&self, hidden: bool) {
+        if let Some(b) = self.browser.borrow().as_ref() {
+            if let Some(host) = b.host() {
+                host.was_hidden(if hidden { 1 } else { 0 });
+                if !hidden {
+                    host.invalidate(PaintElementType::VIEW);
+                }
+            }
+        }
+    }
+
+    pub fn release_frame_buffer(&self) {
+        if let Ok(mut fb) = self.frame.lock() {
+            fb.bgra.clear();
+            fb.bgra.shrink_to_fit();
+            fb.width = 0;
+            fb.height = 0;
+            fb.dirty_y_min = 0;
+            fb.dirty_y_max = 0;
+            fb.dirty_rects.clear();
+            fb.dirty_rects.shrink_to_fit();
+            fb.full_dirty = true;
+        }
+    }
+
+    pub fn set_windowless_frame_rate(&self, fps: i32) {
+        if let Some(b) = self.browser.borrow().as_ref() {
+            if let Some(host) = b.host() {
+                host.set_windowless_frame_rate(fps.clamp(15, 240));
             }
         }
     }

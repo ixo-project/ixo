@@ -1,0 +1,1807 @@
+use iced::widget::{
+    button, column, container, horizontal_rule, image, mouse_area, pick_list, row, scrollable,
+    text, text_input, toggler, Space,
+};
+use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length};
+
+use crate::config::TabLayout;
+use crate::storage::{BookmarkStore, PermissionState, SitePermissionKind};
+use crate::ui::app::{Message, ShoclawApp, ACCENT};
+use crate::ui::loading::PopoverArrow;
+
+impl ShoclawApp {
+    pub(super) fn view_suggest_dropdown(&self) -> Option<Element<'_, Message>> {
+        let items = self.build_suggestions();
+        if items.is_empty() {
+            return None;
+        }
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let mut col = column![].spacing(2).padding(8);
+        let mut local_header_shown = false;
+
+        for (idx, item) in items.iter().enumerate() {
+            if item.is_local && !local_header_shown {
+                local_header_shown = true;
+                col = col.push(
+                    container(text("Shoclaw Suggest").size(11).color(p.text_muted)).padding([6, 8]),
+                );
+            }
+            let is_sel = idx == self.suggest_selected;
+            let icon: Element<'_, Message> = if let Some(ref u) = item.url_for_icon {
+                self.tab_visual(u, false, 14.0)
+            } else {
+                image(self.icons.search.clone())
+                    .width(Length::Fixed(14.0))
+                    .height(Length::Fixed(14.0))
+                    .into()
+            };
+
+            let lbl = if item.label.chars().count() > 42 {
+                format!("{}…", item.label.chars().take(41).collect::<String>())
+            } else {
+                item.label.clone()
+            };
+            let sub_txt = if item.sub.chars().count() > 34 {
+                format!("{}…", item.sub.chars().take(33).collect::<String>())
+            } else {
+                item.sub.clone()
+            };
+
+            let mut r = row![
+                icon,
+                text(lbl)
+                    .size(13)
+                    .color(p.text)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if let Some(ref b) = item.badge {
+                r = r.push(
+                    container(
+                        text(b.clone())
+                            .size(10.5)
+                            .color(accent)
+                            .wrapping(text::Wrapping::None),
+                    )
+                    .padding([2, 7])
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba(
+                            accent.r, accent.g, accent.b, 0.16,
+                        ))),
+                        border: Border {
+                            radius: 6.0.into(),
+                            ..Border::default()
+                        },
+                        ..container::Style::default()
+                    }),
+                );
+            }
+            if !sub_txt.is_empty() {
+                r = r.push(Space::with_width(Length::Fill)).push(
+                    text(sub_txt)
+                        .size(11.5)
+                        .color(p.text_muted)
+                        .wrapping(text::Wrapping::None),
+                );
+            }
+
+            let btn = button(r)
+                .on_press(Message::ActivateSuggestion(idx))
+                .padding([8, 12])
+                .width(Length::Fill)
+                .style(move |_, status| button::Style {
+                    background: if is_sel {
+                        Some(Background::Color(Color::from_rgba(
+                            accent.r, accent.g, accent.b, 0.15,
+                        )))
+                    } else if matches!(status, button::Status::Hovered) {
+                        Some(Background::Color(p.surface_hover))
+                    } else {
+                        None
+                    },
+                    border: Border {
+                        color: if is_sel { accent } else { Color::TRANSPARENT },
+                        width: if is_sel { 1.0 } else { 0.0 },
+                        radius: 8.0.into(),
+                    },
+                    ..button::Style::default()
+                });
+            col = col.push(btn);
+        }
+
+        let card = container(col)
+            .width(Length::Fixed(560.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.menu)),
+                border: Border {
+                    color: p.border,
+                    width: 1.0,
+                    radius: 12.0.into(),
+                },
+                ..container::Style::default()
+            });
+
+        Some(
+            container(card)
+                .padding([46, 0])
+                .center_x(Length::Fill)
+                .into(),
+        )
+    }
+
+    pub(super) fn view_engine_picker_overlay(&self) -> Option<Element<'_, Message>> {
+        if !self.engine_picker_open {
+            return None;
+        }
+        let p = self.palette();
+        let sep = || -> Element<'_, Message> {
+            container(
+                container(Space::new(Length::Fill, Length::Fixed(1.0))).style(move |_| {
+                    container::Style {
+                        background: Some(Background::Color(p.divider)),
+                        ..container::Style::default()
+                    }
+                }),
+            )
+            .padding([4, 6])
+            .into()
+        };
+
+        let mut col = column![container(text("Search with:").size(12).color(p.text_muted)).padding([2, 6])]
+            .spacing(2)
+            .padding(8);
+
+        for eng in self.config.search.engines.iter().filter(|e| e.enabled) {
+            let active = eng.url_template == self.config.general.search_engine;
+            let tmpl = eng.url_template.clone();
+            let ico = self.engine_visual(&eng.url_template, 16.0);
+            let mut r = row![ico, text(eng.name.clone()).size(13).color(p.text)]
+                .spacing(10)
+                .align_y(Alignment::Center);
+            if active {
+                r = r.push(Space::with_width(Length::Fill)).push(
+                    image(self.icons.check.clone())
+                        .width(Length::Fixed(14.0))
+                        .height(Length::Fixed(14.0)),
+                );
+            }
+            let btn = button(r)
+                .on_press(Message::SelectSearchEngine(tmpl))
+                .padding([0, 10])
+                .width(Length::Fill)
+                .height(Length::Fixed(32.0))
+                .style(move |_, status| button::Style {
+                    background: if matches!(status, button::Status::Hovered) {
+                        Some(Background::Color(p.surface_hover))
+                    } else {
+                        None
+                    },
+                    border: Border {
+                        radius: 8.0.into(),
+                        ..Border::default()
+                    },
+                    ..button::Style::default()
+                });
+            col = col.push(btn);
+        }
+
+        let quick_row = |ico: image::Handle,
+                         label: &'static str,
+                         hint: Option<&'static str>,
+                         msg: Message|
+         -> Element<'_, Message> {
+            let mut r = row![
+                image(ico).width(Length::Fixed(14.0)).height(Length::Fixed(14.0)),
+                text(label).size(13).color(p.text),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center);
+            if let Some(h) = hint {
+                r = r
+                    .push(Space::with_width(Length::Fill))
+                    .push(text(h).size(11).color(p.text_muted));
+            }
+            button(r)
+                .on_press(msg)
+                .padding([0, 10])
+                .width(Length::Fill)
+                .height(Length::Fixed(32.0))
+                .style(move |_, status| button::Style {
+                    background: if matches!(status, button::Status::Hovered) {
+                        Some(Background::Color(p.surface_hover))
+                    } else {
+                        None
+                    },
+                    border: Border {
+                        radius: 8.0.into(),
+                        ..Border::default()
+                    },
+                    ..button::Style::default()
+                })
+                .into()
+        };
+
+        col = col
+            .push(sep())
+            .push(quick_row(
+                self.icons.star_muted.clone(),
+                "Bookmarks",
+                None,
+                Message::ToggleBookmarksDrawer,
+            ))
+            .push(quick_row(
+                self.icons.folder_muted.clone(),
+                "Tabs",
+                Some("Ctrl+Shift+A"),
+                Message::ToggleSidebar,
+            ))
+            .push(quick_row(
+                self.icons.history_muted.clone(),
+                "History",
+                None,
+                Message::ToggleHistoryDrawer,
+            ))
+            .push(quick_row(
+                self.icons.bolt_muted.clone(),
+                "Actions",
+                None,
+                Message::CloseOverlays,
+            ))
+            .push(sep())
+            .push(quick_row(
+                self.icons.settings_muted.clone(),
+                "Settings",
+                None,
+                Message::OpenInternalPage("shoclaw://settings".to_string()),
+            ));
+
+        let card = container(col)
+            .width(Length::Fixed(248.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.menu)),
+                border: Border {
+                    color: p.border,
+                    width: 1.0,
+                    radius: 12.0.into(),
+                },
+                ..container::Style::default()
+            });
+
+        let arrow = container(PopoverArrow::up(p.menu, p.border))
+            .padding(iced::Padding {
+                top: 0.0,
+                left: 20.0,
+                right: 0.0,
+                bottom: 0.0,
+            });
+
+        let pop = column![arrow, card].spacing(0);
+        let slide = self.popover_slide_offset();
+
+        let aligned = row![
+            Space::with_width(Length::Fixed(148.0)),
+            Space::with_width(Length::FillPortion(1)),
+            container(pop).width(Length::FillPortion(3)),
+            Space::with_width(Length::FillPortion(1)),
+            Space::with_width(Length::Fixed(132.0)),
+        ]
+        .width(Length::Fill);
+
+        Some(
+            mouse_area(
+                container(aligned)
+                    .padding(iced::Padding {
+                        top: 38.0 + slide,
+                        left: 0.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            )
+            .on_press(Message::CloseOverlays)
+            .into(),
+        )
+    }
+
+    pub(super) fn view_bookmark_popover_overlay(&self) -> Option<Element<'_, Message>> {
+        if !self.bookmark_popover_open {
+            return None;
+        }
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let active_url = self
+            .tabs
+            .active_tab()
+            .map(|t| t.url.clone())
+            .unwrap_or_default();
+        let exists = self.bookmarks.is_bookmarked(&active_url);
+
+        let pop_bg = p.menu;
+        let pop_border = p.border;
+        let selected_label = BookmarkStore::folder_display_name(&self.bookmark_folder_input);
+
+        let mut header_col = column![
+            container(
+                text(if exists { "Edit bookmark" } else { "Add bookmark" })
+                    .size(13.5)
+                    .color(p.text),
+            )
+            .center_x(Length::Fill),
+            container(Space::new(Length::Fill, Length::Fixed(1.0))).style(move |_| container::Style {
+                background: Some(Background::Color(p.divider)),
+                ..container::Style::default()
+            }),
+            text("Name").size(12).color(p.text),
+            text_input("Bookmark name", &self.bookmark_title_input)
+                .on_input(Message::BookmarkTitleChanged)
+                .padding([7, 10])
+                .size(12.5)
+                .style(move |_, status| text_input::Style {
+                    background: Background::Color(p.input_bg),
+                    border: Border {
+                        color: if matches!(status, text_input::Status::Focused) {
+                            accent
+                        } else {
+                            p.border
+                        },
+                        width: 1.3,
+                        radius: 8.0.into(),
+                    },
+                    icon: p.text_muted,
+                    placeholder: p.text_muted,
+                    value: p.text,
+                    selection: Color::from_rgba(accent.r, accent.g, accent.b, 0.25),
+                }),
+            text("Location").size(12).color(p.text),
+            row![
+                button(
+                    row![
+                        image(self.icons.folder.clone())
+                            .width(Length::Fixed(14.0))
+                            .height(Length::Fixed(14.0)),
+                        text(selected_label).size(12.5).color(p.text),
+                        Space::with_width(Length::Fill),
+                        image(self.icons.chevron_down.clone())
+                            .width(Length::Fixed(10.0))
+                            .height(Length::Fixed(10.0)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::ToggleBookmarkFolderTree)
+                .padding([7, 10])
+                .width(Length::Fill)
+                .style(move |_, _| button::Style {
+                    background: Some(Background::Color(p.input_bg)),
+                    border: Border {
+                        color: p.border,
+                        width: 1.0,
+                        radius: 8.0.into(),
+                    },
+                    ..button::Style::default()
+                }),
+                button(
+                    container(
+                        image(if self.bookmark_folder_tree_open {
+                            self.icons.chevron_up.clone()
+                        } else {
+                            self.icons.chevron_down.clone()
+                        })
+                        .width(Length::Fixed(10.0))
+                        .height(Length::Fixed(10.0)),
+                    )
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
+                )
+                .on_press(Message::ToggleBookmarkFolderTree)
+                .width(Length::Fixed(34.0))
+                .height(Length::Fixed(32.0))
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(if matches!(
+                        status,
+                        button::Status::Hovered
+                    ) {
+                        p.card_hover
+                    } else {
+                        p.pill_bg
+                    })),
+                    border: Border {
+                        color: p.border,
+                        width: 1.0,
+                        radius: 8.0.into(),
+                    },
+                    ..button::Style::default()
+                }),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(8);
+
+        if self.bookmark_folder_tree_open {
+            let mut folders_col = column![].spacing(3);
+            for f in self.bookmarks.all_folders() {
+                let selected = f == self.bookmark_folder_input;
+                let f_clone = f.clone();
+                let label = BookmarkStore::folder_display_name(&f).to_string();
+                let ico = if f == "Bookmarks Toolbar" {
+                    self.icons.star.clone()
+                } else if f == "Bookmarks Menu" {
+                    self.icons.menu.clone()
+                } else {
+                    self.icons.folder.clone()
+                };
+                let btn = button(
+                    row![
+                        image(ico).width(Length::Fixed(14.0)).height(Length::Fixed(14.0)),
+                        text(label).size(12.5).color(p.text),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::BookmarkFolderSelected(f_clone))
+                .padding([7, 10])
+                .width(Length::Fill)
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(if selected {
+                        Color::from_rgba(accent.r, accent.g, accent.b, 0.16)
+                    } else if matches!(status, button::Status::Hovered) {
+                        p.surface_hover
+                    } else {
+                        p.surface
+                    })),
+                    border: Border {
+                        color: if selected { accent } else { p.border },
+                        width: 1.0,
+                        radius: 7.0.into(),
+                    },
+                    ..button::Style::default()
+                });
+                folders_col = folders_col.push(btn);
+            }
+            header_col = header_col.push(
+                container(
+                    scrollable(folders_col)
+                        .direction(Self::slim_scrollbar_dir())
+                        .style(Self::slim_scrollbar_style(p.is_light))
+                        .height(Length::Fixed(118.0)),
+                )
+                .padding(6)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(p.input_bg)),
+                    border: Border {
+                        color: p.border,
+                        width: 1.0,
+                        radius: 9.0.into(),
+                    },
+                    ..container::Style::default()
+                }),
+            );
+        }
+
+        header_col = header_col.push(
+            button(
+                row![
+                    image(self.icons.folder.clone())
+                        .width(Length::Fixed(14.0))
+                        .height(Length::Fixed(14.0)),
+                    text("New Folder").size(12).color(p.text),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::ToggleBookmarkAddFolder)
+            .padding([6, 12])
+            .style(move |_, status| button::Style {
+                background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                    p.card_hover
+                } else {
+                    p.pill_bg
+                })),
+                border: Border {
+                    color: p.border,
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..button::Style::default()
+            }),
+        );
+
+        if self.bookmark_adding_folder {
+            header_col = header_col.push(
+                row![
+                    text_input("Folder name...", &self.new_folder_input)
+                        .on_input(Message::NewFolderNameChanged)
+                        .on_submit(Message::CreateBookmarkFolder)
+                        .padding([6, 8])
+                        .size(12)
+                        .width(Length::Fill),
+                    button(text("Create").size(11.5).color(Color::BLACK))
+                        .on_press(Message::CreateBookmarkFolder)
+                        .padding([6, 12])
+                        .style(move |_, status| Self::themed_accent_btn_style(accent, status, 7.0)),
+                ]
+                .spacing(6),
+            );
+        }
+
+        header_col = header_col
+            .push(text("Tags").size(12).color(p.text))
+            .push(
+                text_input("Separate tags with commas", &self.bookmark_tags_input)
+                    .on_input(Message::BookmarkTagsChanged)
+                    .padding([7, 10])
+                    .size(12.5)
+                    .style(move |_, status| text_input::Style {
+                        background: Background::Color(p.input_bg),
+                        border: Border {
+                            color: if matches!(status, text_input::Status::Focused) {
+                                accent
+                            } else {
+                                p.border
+                            },
+                            width: 1.0,
+                            radius: 8.0.into(),
+                        },
+                        icon: p.text_muted,
+                        placeholder: p.text_muted,
+                        value: p.text,
+                        selection: Color::from_rgba(accent.r, accent.g, accent.b, 0.25),
+                    }),
+            );
+
+        let mut actions = row![].spacing(8).align_y(Alignment::Center);
+        if exists {
+            actions = actions.push(
+                button(text("Remove").size(12).color(p.text))
+                    .on_press(Message::RemoveBookmark(active_url))
+                    .padding([6, 14])
+                    .style(move |_, status| button::Style {
+                        background: Some(Background::Color(if matches!(
+                            status,
+                            button::Status::Hovered
+                        ) {
+                            p.card_hover
+                        } else {
+                            p.pill_bg
+                        })),
+                        border: Border {
+                            color: p.border,
+                            width: 1.0,
+                            radius: 8.0.into(),
+                        },
+                        ..button::Style::default()
+                    }),
+            );
+        }
+        actions = actions
+            .push(Space::with_width(Length::Fill))
+            .push(
+                button(text("Cancel").size(12).color(p.text))
+                    .on_press(Message::CloseOverlays)
+                    .padding([6, 14])
+                    .style(move |_, status| button::Style {
+                        background: Some(Background::Color(if matches!(
+                            status,
+                            button::Status::Hovered
+                        ) {
+                            p.card_hover
+                        } else {
+                            p.pill_bg
+                        })),
+                        border: Border {
+                            color: p.border,
+                            width: 1.0,
+                            radius: 8.0.into(),
+                        },
+                        ..button::Style::default()
+                    }),
+            )
+            .push(
+                button(text("Save").size(12).color(Color::BLACK))
+                    .on_press(Message::SaveBookmark)
+                    .padding([6, 16])
+                    .style(move |_, status| Self::themed_accent_btn_style(accent, status, 8.0)),
+            );
+
+        header_col = header_col.push(Space::with_height(2)).push(actions);
+
+        let card = container(header_col.padding(14).width(Length::Fixed(310.0))).style(move |_| {
+            container::Style {
+                background: Some(Background::Color(pop_bg)),
+                border: Border {
+                    color: pop_border,
+                    width: 1.0,
+                    radius: 12.0.into(),
+                },
+                ..container::Style::default()
+            }
+        });
+
+        let (card_left, arrow_left) =
+            self.popover_horizontal_placement(310.0, (self.window_width - 235.0).max(200.0));
+        let top_y = self.popover_top_y();
+        let pop_with_arrow = column![
+            container(PopoverArrow::up(pop_bg, pop_border))
+                .width(Length::Fixed(310.0))
+                .padding(iced::Padding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: arrow_left,
+                }),
+            card,
+        ]
+        .spacing(0);
+
+        Some(
+            mouse_area(
+                container(pop_with_arrow)
+                    .padding(iced::Padding {
+                        top: top_y,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: card_left,
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            )
+            .on_press(Message::CloseOverlays)
+            .into(),
+        )
+    }
+
+    pub(super) fn view_folder_dropdown_overlay(&self) -> Option<Element<'_, Message>> {
+        let folder = self.open_folder_menu.as_ref()?;
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let accent_soft = self.ui_accent_soft();
+        let mut col = column![].spacing(3).padding(8);
+        for bm in self
+            .bookmarks
+            .entries
+            .iter()
+            .filter(|b| &b.folder == folder && !b.is_separator())
+        {
+            let u = bm.url.clone();
+            let btn = button(
+                row![
+                    self.tab_visual(&bm.url, false, 14.0),
+                    text(bm.title.clone()).size(12.5).color(p.text),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::OpenShortcut(u))
+            .padding([6, 10])
+            .width(Length::Fill)
+            .style(move |_, status| button::Style {
+                background: if matches!(status, button::Status::Hovered) {
+                    Some(Background::Color(accent_soft))
+                } else {
+                    None
+                },
+                border: Border {
+                    radius: 6.0.into(),
+                    ..Border::default()
+                },
+                ..button::Style::default()
+            });
+            col = col.push(btn);
+        }
+        col = col.push(horizontal_rule(1)).push(
+            button(text("Open All in Tabs").size(12).color(accent))
+                .on_press(Message::OpenBookmarkFolderInTabs(folder.clone()))
+                .padding([6, 10])
+                .width(Length::Fill)
+                .style(move |_, status| button::Style {
+                    background: if matches!(status, button::Status::Hovered) {
+                        Some(Background::Color(accent_soft))
+                    } else {
+                        None
+                    },
+                    border: Border {
+                        radius: 6.0.into(),
+                        ..Border::default()
+                    },
+                    ..button::Style::default()
+                }),
+        );
+
+        let card = container(col)
+            .width(Length::Fixed(240.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.menu)),
+                border: Border {
+                    color: p.border,
+                    width: 1.0,
+                    radius: 10.0.into(),
+                },
+                ..container::Style::default()
+            });
+
+        Some(
+            mouse_area(
+                container(card)
+                    .padding([76, 20])
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            )
+            .on_press(Message::CloseOverlays)
+            .into(),
+        )
+    }
+
+    pub(super) fn view_site_controls_overlays(&self) -> Option<Element<'_, Message>> {
+        let active_url = self
+            .tabs
+            .active_tab()
+            .map(|t| t.url.as_str())
+            .unwrap_or("");
+        let host = crate::ui::favicon_cache::extract_host(active_url).unwrap_or_default();
+        if host.is_empty() {
+            return None;
+        }
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let slide = self.popover_slide_offset();
+
+        let pop_bg = p.menu;
+        let pop_border = p.border;
+
+        if self.site_shield_open {
+            let on = self.config.privacy.adblock_enabled && self.site_prefs.shield_enabled(&host);
+            let blocked_n = self
+                .tabs
+                .active_tab()
+                .map(|t| crate::filter::tab_blocked_count(t.id))
+                .unwrap_or(0);
+            let is_https = active_url.starts_with("https://");
+            let conn_label = if is_https {
+                "Connection secure"
+            } else {
+                "Connection not secure"
+            };
+            let status_box = container(
+                column![
+                    text(if on {
+                        "Shoclaw Shield is on"
+                    } else {
+                        "Shoclaw Shield is off"
+                    })
+                    .size(13)
+                    .color(p.text),
+                    text(format!("{} ads & trackers blocked on this tab", blocked_n))
+                        .size(11.5)
+                        .color(p.text_muted),
+                ]
+                .spacing(4),
+            )
+            .padding([10, 12])
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(if on {
+                    Color::from_rgba(accent.r, accent.g, accent.b, 0.14)
+                } else {
+                    p.card
+                })),
+                border: Border {
+                    color: if on { accent } else { p.border },
+                    width: 1.0,
+                    radius: 10.0.into(),
+                },
+                ..container::Style::default()
+            });
+
+            let card = container(
+                column![
+                    row![
+                        text(host.clone()).size(12.5).color(p.text),
+                        Space::with_width(Length::Fill),
+                        text(conn_label).size(11.5).color(p.text_muted),
+                    ]
+                    .align_y(Alignment::Center),
+                    status_box,
+                    row![
+                        text("Ad & Tracker Blocking").size(12.5).color(p.text),
+                        Space::with_width(Length::Fill),
+                        toggler(on)
+                            .on_toggle(|_| Message::ToggleSiteShieldForActive)
+                            .style(Self::themed_toggler_style(accent, p.is_light)),
+                    ]
+                    .align_y(Alignment::Center),
+                    container(Space::new(Length::Fill, Length::Fixed(1.0))).style(move |_| {
+                        container::Style {
+                            background: Some(Background::Color(p.divider)),
+                            ..container::Style::default()
+                        }
+                    }),
+                    button(
+                        container(text("Clear cookies & site data").size(12).color(p.text))
+                            .center_x(Length::Fill),
+                    )
+                    .on_press(Message::ClearActiveSiteCookies)
+                    .padding([6, 10])
+                    .width(Length::Fill)
+                    .style(move |_, status| button::Style {
+                        background: if matches!(status, button::Status::Hovered) {
+                            Some(Background::Color(p.surface_hover))
+                        } else {
+                            None
+                        },
+                        border: Border {
+                            radius: 7.0.into(),
+                            ..Border::default()
+                        },
+                        ..button::Style::default()
+                    }),
+                    button(
+                        container(text("Privacy Settings").size(12).color(p.text))
+                            .center_x(Length::Fill),
+                    )
+                    .on_press(Message::OpenPrivacySettings)
+                    .padding([6, 10])
+                    .width(Length::Fill)
+                    .style(move |_, status| button::Style {
+                        background: if matches!(status, button::Status::Hovered) {
+                            Some(Background::Color(p.surface_hover))
+                        } else {
+                            None
+                        },
+                        border: Border {
+                            radius: 7.0.into(),
+                            ..Border::default()
+                        },
+                        ..button::Style::default()
+                    }),
+                ]
+                .spacing(10)
+                .padding(14),
+            )
+            .width(Length::Fixed(310.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(pop_bg)),
+                border: Border {
+                    color: pop_border,
+                    width: 1.0,
+                    radius: 12.0.into(),
+                },
+                ..container::Style::default()
+            });
+
+            let (card_left, arrow_left) =
+                self.popover_horizontal_placement(310.0, (self.window_width * 0.34).max(160.0));
+            let top_y = self.popover_top_y() + slide;
+            let pop = column![
+                container(PopoverArrow::up(pop_bg, pop_border))
+                    .width(Length::Fixed(310.0))
+                    .padding(iced::Padding {
+                        top: 0.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: arrow_left,
+                    }),
+                card,
+            ]
+            .spacing(0);
+
+            return Some(
+                mouse_area(
+                    container(pop)
+                        .padding(iced::Padding {
+                            top: top_y,
+                            left: card_left,
+                            right: 0.0,
+                            bottom: 0.0,
+                        })
+                        .width(Length::Fill)
+                        .height(Length::Fill),
+                )
+                .on_press(Message::CloseOverlays)
+                .into(),
+            );
+        }
+
+        if self.site_perms_open {
+            let perm_row = |label: &'static str, kind: SitePermissionKind| -> Element<'_, Message> {
+                let cur = self.site_prefs.permission(&host, kind);
+                let next = match cur {
+                    PermissionState::Ask => PermissionState::Allow,
+                    PermissionState::Allow => PermissionState::Block,
+                    PermissionState::Block => PermissionState::Ask,
+                };
+                let pill_txt = match cur {
+                    PermissionState::Ask => "Ask",
+                    PermissionState::Allow => "Allow",
+                    PermissionState::Block => "Block",
+                };
+                let pill_color = match cur {
+                    PermissionState::Allow => accent,
+                    PermissionState::Block => Color::from_rgb8(0xf8, 0x71, 0x71),
+                    PermissionState::Ask => p.text,
+                };
+                row![
+                    text(label).size(12.5).color(p.text),
+                    Space::with_width(Length::Fill),
+                    button(text(pill_txt).size(11.5).color(pill_color))
+                        .on_press(Message::SetSitePermission(kind, next))
+                        .padding([4, 12])
+                        .style(move |_, status| button::Style {
+                            background: Some(Background::Color(if matches!(
+                                status,
+                                button::Status::Hovered
+                            ) {
+                                p.card_hover
+                            } else {
+                                p.pill_bg
+                            })),
+                            border: Border {
+                                color: p.border_strong,
+                                width: 1.0,
+                                radius: 999.0.into(),
+                            },
+                            ..button::Style::default()
+                        }),
+                ]
+                .align_y(Alignment::Center)
+                .into()
+            };
+
+            let card = container(
+                column![
+                    text(format!("Permissions for {}", host))
+                        .size(12.5)
+                        .color(p.text_muted),
+                    container(Space::new(Length::Fill, Length::Fixed(1.0))).style(move |_| {
+                        container::Style {
+                            background: Some(Background::Color(p.divider)),
+                            ..container::Style::default()
+                        }
+                    }),
+                    perm_row("Send notifications", SitePermissionKind::Notifications),
+                    perm_row("Use the camera", SitePermissionKind::Camera),
+                    perm_row("Use the microphone", SitePermissionKind::Microphone),
+                    perm_row("Access your location", SitePermissionKind::Location),
+                    perm_row("Read & write clipboard", SitePermissionKind::Clipboard),
+                ]
+                .spacing(9)
+                .padding(14),
+            )
+            .width(Length::Fixed(310.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(pop_bg)),
+                border: Border {
+                    color: pop_border,
+                    width: 1.0,
+                    radius: 12.0.into(),
+                },
+                ..container::Style::default()
+            });
+
+            let (card_left, arrow_left) =
+                self.popover_horizontal_placement(310.0, (self.window_width * 0.37).max(180.0));
+            let top_y = self.popover_top_y() + slide;
+            let pop = column![
+                container(PopoverArrow::up(pop_bg, pop_border))
+                    .width(Length::Fixed(310.0))
+                    .padding(iced::Padding {
+                        top: 0.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: arrow_left,
+                    }),
+                card,
+            ]
+            .spacing(0);
+
+            return Some(
+                mouse_area(
+                    container(pop)
+                        .padding(iced::Padding {
+                            top: top_y,
+                            left: card_left,
+                            right: 0.0,
+                            bottom: 0.0,
+                        })
+                        .width(Length::Fill)
+                        .height(Length::Fill),
+                )
+                .on_press(Message::CloseOverlays)
+                .into(),
+            );
+        }
+
+        if self.translate_open {
+            const LANGS: &[&str] = &[
+                "Indonesian",
+                "English",
+                "Japanese",
+                "Korean",
+                "Spanish",
+                "French",
+                "German",
+                "Chinese (Simplified)",
+                "Arabic",
+                "Russian",
+            ];
+            let picker = pick_list(LANGS, Some(self.translate_target_lang.as_str()), |s| {
+                Message::TranslateLangSelected(s.to_string())
+            })
+            .width(Length::Fill)
+            .padding([7, 10])
+            .text_size(12.5);
+
+            let card = container(
+                column![
+                    text("Translate Page").size(13).color(p.text_muted),
+                    picker,
+                    row![
+                        button(
+                            container(text("Translate").size(12.5).color(Color::BLACK))
+                                .center_x(Length::Fill),
+                        )
+                        .on_press(Message::ConfirmTranslatePage)
+                        .padding([8, 12])
+                        .width(Length::Fill)
+                        .style(move |_, status| Self::themed_accent_btn_style(accent, status, 8.0)),
+                        button(
+                            container(text("Original").size(12.5).color(p.text))
+                                .center_x(Length::Fill),
+                        )
+                        .on_press(Message::RestoreOriginalPage)
+                        .padding([8, 12])
+                        .width(Length::Fill)
+                        .style(move |_, status| button::Style {
+                            background: Some(Background::Color(if matches!(
+                                status,
+                                button::Status::Hovered
+                            ) {
+                                p.card_hover
+                            } else {
+                                p.pill_bg
+                            })),
+                            border: Border {
+                                color: p.border_strong,
+                                width: 1.0,
+                                radius: 8.0.into(),
+                            },
+                            ..button::Style::default()
+                        }),
+                    ]
+                    .spacing(8),
+                ]
+                .spacing(10)
+                .padding(14),
+            )
+            .width(Length::Fixed(260.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(pop_bg)),
+                border: Border {
+                    color: pop_border,
+                    width: 1.0,
+                    radius: 12.0.into(),
+                },
+                ..container::Style::default()
+            });
+
+            let (card_left, arrow_left) =
+                self.popover_horizontal_placement(260.0, (self.window_width - 280.0).max(180.0));
+            let top_y = self.popover_top_y() + slide;
+            let pop = column![
+                container(PopoverArrow::up(pop_bg, pop_border))
+                    .width(Length::Fixed(260.0))
+                    .padding(iced::Padding {
+                        top: 0.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: arrow_left,
+                    }),
+                card,
+            ]
+            .spacing(0);
+
+            return Some(
+                mouse_area(
+                    container(pop)
+                        .padding(iced::Padding {
+                            top: top_y,
+                            left: card_left,
+                            right: 0.0,
+                            bottom: 0.0,
+                        })
+                        .width(Length::Fill)
+                        .height(Length::Fill),
+                )
+                .on_press(Message::CloseOverlays)
+                .into(),
+            );
+        }
+
+        None
+    }
+
+    pub(super) fn view_tab_hover_preview(&self) -> Option<Element<'_, Message>> {
+        if !self.config.tabs.show_tab_hover_preview
+            || self.tab_menu_id.is_some()
+            || self.drag_active
+        {
+            return None;
+        }
+        let since = self.hovered_tab_since?;
+        let elapsed_ms = since.elapsed().as_millis();
+        if elapsed_ms < 380 {
+            return None;
+        }
+        let tid = self.hovered_tab?;
+        let tab = self.tabs.get_tab(tid)?;
+        let p = self.palette();
+        let title = if tab.title.chars().count() > 30 {
+            format!("{}…", tab.title.chars().take(29).collect::<String>())
+        } else {
+            tab.title.clone()
+        };
+        let host = crate::ui::favicon_cache::extract_host(&tab.url)
+            .unwrap_or_else(|| tab.url.clone());
+
+        let mut col = column![
+            text(title).size(12.5).color(p.text),
+            text(host).size(11).color(p.text_muted),
+        ]
+        .spacing(2);
+
+        if !self.effective_eco_mode() {
+            if let Some((thumb_id, ref handle)) = self.hovered_tab_thumb {
+                if thumb_id == tid {
+                    col = col.push(Space::with_height(6)).push(
+                        container(
+                            image(handle.clone())
+                                .width(Length::Fixed(240.0))
+                                .height(Length::Fixed(140.0))
+                                .content_fit(ContentFit::Cover),
+                        )
+                        .clip(true)
+                        .style(move |_| container::Style {
+                            border: Border {
+                                color: p.border,
+                                width: 1.0,
+                                radius: 8.0.into(),
+                            },
+                            ..container::Style::default()
+                        }),
+                    );
+                }
+            }
+        }
+
+        let card = container(col.padding(10))
+            .width(Length::Fixed(262.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.menu)),
+                border: Border {
+                    color: p.border,
+                    width: 1.0,
+                    radius: 12.0.into(),
+                },
+                ..container::Style::default()
+            });
+
+        let t = (((elapsed_ms - 380) as f32) / 140.0).clamp(0.0, 1.0);
+        let slide = (1.0 - (1.0 - t).powi(3)) * 0.0 + (1.0 - t).powi(3) * 8.0;
+
+        if self.config.tabs.tab_layout == TabLayout::Horizontal {
+            let tab_cx = self.horiz_tab_center_x(tid);
+            let card_left = (tab_cx - 131.0).clamp(8.0, (self.window_width - 270.0).max(8.0));
+            let arrow_left = (tab_cx - card_left - 8.0).clamp(16.0, 230.0);
+            let pop = column![
+                container(PopoverArrow::up(p.menu, p.border))
+                .width(Length::Fixed(262.0))
+                .padding(iced::Padding {
+                    top: 0.0,
+                    left: arrow_left,
+                    right: 0.0,
+                    bottom: 0.0,
+                }),
+                card,
+            ]
+            .spacing(0);
+            return Some(
+                container(pop)
+                    .padding(iced::Padding {
+                        top: 34.0 + slide,
+                        left: card_left,
+                        right: 0.0,
+                        bottom: 0.0,
+                    })
+                    .into(),
+            );
+        }
+
+        let arrow = container(PopoverArrow::left(p.menu, p.border))
+        .padding(iced::Padding {
+            top: 16.0,
+            left: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+        });
+
+        let pop = row![arrow, card].spacing(0).align_y(Alignment::Start);
+        let top = (self.tab_row_top(tid) - 4.0).max(42.0);
+
+        Some(
+            container(pop)
+                .padding(iced::Padding {
+                    top,
+                    left: self.sidebar_width + 2.0 + slide,
+                    right: 0.0,
+                    bottom: 0.0,
+                })
+                .into(),
+        )
+    }
+
+    pub(super) fn view_tab_menu(&self, tid: u64) -> Option<Element<'_, Message>> {
+        let tab = self.tabs.get_tab(tid)?;
+        let p = self.palette();
+        let sep = || -> Element<'_, Message> {
+            container(
+                container(Space::new(Length::Fill, Length::Fixed(1.0))).style(move |_| {
+                    container::Style {
+                        background: Some(Background::Color(p.divider)),
+                        ..container::Style::default()
+                    }
+                }),
+            )
+            .padding([4, 8])
+            .into()
+        };
+        let menu_item = |label: &'static str, danger: bool, msg: Message| -> Element<'_, Message> {
+            let txt_col = if danger {
+                Color::from_rgb8(0xf8, 0x71, 0x71)
+            } else {
+                p.text
+            };
+            button(text(label).size(13).color(txt_col))
+                .on_press(msg)
+                .padding([8, 12])
+                .width(Length::Fill)
+                .style(move |_, status| button::Style {
+                    background: if matches!(status, button::Status::Hovered) {
+                        Some(Background::Color(p.surface_hover))
+                    } else {
+                        None
+                    },
+                    text_color: txt_col,
+                    border: Border {
+                        radius: 8.0.into(),
+                        ..Border::default()
+                    },
+                    ..button::Style::default()
+                })
+                .into()
+        };
+
+        let items = column![
+            menu_item("New Tab", false, Message::NewTab),
+            sep(),
+            menu_item("Reload Tab", false, Message::ReloadTab(tid)),
+            menu_item(
+                if tab.is_pinned { "Unpin Tab" } else { "Pin Tab" },
+                false,
+                Message::TogglePinTab(tid),
+            ),
+            menu_item(
+                if tab.is_muted { "Unmute Tab" } else { "Mute Tab" },
+                false,
+                Message::ToggleMuteTab(tid),
+            ),
+            menu_item(
+                "Split View with This Tab",
+                false,
+                Message::OpenInSplitView(tid),
+            ),
+            menu_item("Unload Tab (Sleep)", false, Message::SleepTab(tid)),
+            menu_item("Duplicate Tab", false, Message::DuplicateTab(tid)),
+            sep(),
+            menu_item("Close Tab", true, Message::CloseTab(tid)),
+            menu_item("Close Other Tabs", false, Message::CloseOtherTabs(tid)),
+        ]
+        .spacing(2)
+        .padding(8)
+        .width(Length::Fixed(224.0));
+
+        let card = container(items).style(move |_| container::Style {
+            background: Some(Background::Color(p.menu)),
+            border: Border {
+                color: p.border,
+                width: 1.0,
+                radius: 12.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+        let arrow = container(PopoverArrow::left(p.menu, p.border))
+        .padding(iced::Padding {
+            top: 16.0,
+            left: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+        });
+        let pop = row![arrow, card].spacing(0).align_y(Alignment::Start);
+        let top = (self.tab_row_top(tid) - 4.0).max(42.0);
+        let slide = self.popover_slide_offset();
+
+        let backdrop = mouse_area(
+            container(pop)
+                .padding(iced::Padding {
+                    top,
+                    left: self.sidebar_width + 2.0 + slide,
+                    right: 0.0,
+                    bottom: 0.0,
+                })
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .on_press(Message::CloseOverlays);
+
+        Some(backdrop.into())
+    }
+
+
+    pub(super) fn view_confirm_dialog_overlay(&self) -> Option<Element<'_, Message>> {
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let (title, body, cancel_msg, ok_label, ok_msg) = if self.pending_confirm_quit {
+            (
+                format!("Quit Shoclaw Browser?"),
+                format!(
+                    "You have {} open tabs. Are you sure you want to quit?",
+                    self.tabs.tab_count()
+                ),
+                Message::DismissConfirmQuit,
+                "Quit",
+                Message::ConfirmQuitNow,
+            )
+        } else if let Some(keep_id) = self.pending_confirm_close_others {
+            let count = self
+                .tabs
+                .tabs
+                .iter()
+                .filter(|t| t.id != keep_id && !t.is_pinned)
+                .count();
+            (
+                "Close multiple tabs?".to_string(),
+                format!("Close {} other unpinned tabs?", count),
+                Message::DismissConfirmCloseOthers,
+                "Close Tabs",
+                Message::ConfirmCloseOthersNow(keep_id),
+            )
+        } else {
+            return None;
+        };
+
+        let card = container(
+            column![
+                text(title).size(15).color(p.text),
+                text(body).size(12.5).color(p.text_muted),
+                row![
+                    Space::with_width(Length::Fill),
+                    button(text("Cancel").size(12.5).color(p.text))
+                        .on_press(cancel_msg.clone())
+                        .padding([7, 16])
+                        .style(move |_, status| button::Style {
+                            background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                                p.card_hover
+                            } else {
+                                p.pill_bg
+                            })),
+                            border: Border {
+                                color: p.border_strong,
+                                width: 1.0,
+                                radius: 999.0.into(),
+                            },
+                            ..button::Style::default()
+                        }),
+                    button(text(ok_label).size(12.5).color(Color::BLACK))
+                        .on_press(ok_msg)
+                        .padding([7, 18])
+                        .style(move |_, status| Self::themed_accent_btn_style(accent, status, 999.0)),
+                ]
+                .spacing(8),
+            ]
+            .spacing(12)
+            .padding(20),
+        )
+        .width(Length::Fixed(380.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.menu)),
+            border: Border {
+                color: p.border,
+                width: 1.0,
+                radius: 14.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+        Some(
+            mouse_area(
+                container(card)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .style(|_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.55))),
+                        ..container::Style::default()
+                    }),
+            )
+            .on_press(cancel_msg)
+            .into(),
+        )
+    }
+
+    pub(super) fn view_drag_split_zone_overlay(&self) -> Option<Element<'_, Message>> {
+        if !self.drag_active || !self.drag_split_target {
+            return None;
+        }
+        let sb_w = self.sidebar_width;
+        let top_min = self.popover_top_y() + 2.0;
+        let vp_left = if sb_w >= 1.0
+            && self.config.tabs.tab_layout != TabLayout::Horizontal
+            && !self.config.sidebar.position_right
+        {
+            sb_w
+        } else {
+            0.0
+        };
+        let vp_w = (self.window_width - sb_w).max(200.0);
+        let zone_left = vp_left + vp_w * 0.50;
+        let zone_w = (vp_w * 0.50 - 10.0).max(120.0);
+
+        let zone = container(
+            container(
+                text("Drop here for Split View")
+                    .size(15)
+                    .color(ACCENT),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .style(|_| container::Style {
+                background: Some(Background::Color(Color::from_rgba(0.976, 0.451, 0.086, 0.14))),
+                border: Border {
+                    color: ACCENT,
+                    width: 2.0,
+                    radius: 14.0.into(),
+                },
+                ..container::Style::default()
+            }),
+        )
+        .width(Length::Fixed(zone_w))
+        .height(Length::Fill);
+
+        Some(
+            container(zone)
+                .padding(iced::Padding {
+                    top: top_min,
+                    left: zone_left,
+                    right: 8.0,
+                    bottom: 8.0,
+                })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+        )
+    }
+
+    pub(super) fn view_drag_lifted_tab_overlay(&self) -> Option<Element<'_, Message>> {
+        if !self.drag_active {
+            return None;
+        }
+        let (drag_tid, _, _) = self.dragging_tab?;
+        let tab = self.tabs.get_tab(drag_tid)?;
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let is_horizontal = self.config.tabs.tab_layout == TabLayout::Horizontal;
+        let (cx, cy) = self.cursor_pos;
+
+        if is_horizontal {
+            let (pin_x, pin_stride, reg_x, reg_stride) = self.horiz_tab_metrics();
+            let reg_w = self.horiz_regular_tab_width();
+            let pill_w = if tab.is_pinned { 34.0 } else { reg_w };
+
+            let group_len = self
+                .tabs
+                .tabs
+                .iter()
+                .filter(|t| t.is_pinned == tab.is_pinned)
+                .count();
+            let (min_x, max_x) = if tab.is_pinned {
+                let end = pin_x + (group_len.saturating_sub(1) as f32) * pin_stride;
+                (pin_x, end.max(pin_x))
+            } else {
+                let end = reg_x + (group_len.saturating_sub(1) as f32) * reg_stride;
+                (reg_x, end.max(reg_x))
+            };
+            let left = (cx - pill_w * 0.5).clamp(min_x, max_x);
+
+            let content: Element<'_, Message> = if tab.is_pinned {
+                container(self.tab_visual(&tab.url, tab.is_loading, 16.0))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .into()
+            } else {
+                let max_chars = ((reg_w - 40.0) / 6.8).floor().clamp(6.0, 20.0) as usize;
+                let short = if tab.title.chars().count() > max_chars {
+                    format!(
+                        "{}…",
+                        tab.title
+                            .chars()
+                            .take(max_chars.saturating_sub(1))
+                            .collect::<String>()
+                    )
+                } else {
+                    tab.title.clone()
+                };
+                row![
+                    self.tab_visual(&tab.url, tab.is_loading, 15.0),
+                    text(short)
+                        .size(12)
+                        .color(p.text)
+                        .wrapping(text::Wrapping::None),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .padding([0, 8])
+                .into()
+            };
+
+            let lifted = container(content)
+                .width(Length::Fixed(pill_w))
+                .height(Length::Fixed(30.0))
+                .center_y(Length::Fixed(30.0))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(p.card)),
+                    border: Border {
+                        color: accent,
+                        width: 1.5,
+                        radius: 8.0.into(),
+                    },
+                    ..container::Style::default()
+                });
+
+            return Some(
+                container(lifted)
+                    .padding(iced::Padding {
+                        top: 4.0,
+                        left,
+                        right: 0.0,
+                        bottom: 0.0,
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into(),
+            );
+        }
+
+        let sb_w = self.sidebar_width;
+        if sb_w < 1.0 {
+            return None;
+        }
+        let is_compact = sb_w < 110.0;
+        let (reg_y, row_h, row_stride, pin_y) = self.vertical_tab_metrics();
+        let group_len = self
+            .tabs
+            .tabs
+            .iter()
+            .filter(|t| t.is_pinned == tab.is_pinned)
+            .count();
+
+        let (pill_w, pill_h, left, top) = if tab.is_pinned && !is_compact {
+            let pin_start_x = if self.config.sidebar.position_right {
+                self.window_width - sb_w + 8.0
+            } else {
+                8.0
+            };
+            let w = ((sb_w - 16.0 - 6.0 * (group_len.saturating_sub(1) as f32))
+                / (group_len.max(1) as f32))
+                .max(24.0);
+            let max_x = pin_start_x + (group_len.saturating_sub(1) as f32) * (w + 6.0);
+            (
+                w,
+                34.0,
+                (cx - w * 0.5).clamp(pin_start_x, max_x.max(pin_start_x)),
+                pin_y,
+            )
+        } else {
+            let w = (sb_w - 16.0).max(34.0);
+            let x = if self.config.sidebar.position_right {
+                self.window_width - sb_w + 8.0
+            } else {
+                8.0
+            };
+            let (min_y, max_y, h) = if tab.is_pinned {
+                let end = pin_y + (group_len.saturating_sub(1) as f32) * 38.0;
+                (pin_y, end.max(pin_y), 34.0)
+            } else {
+                let end = reg_y + (group_len.saturating_sub(1) as f32) * row_stride;
+                (reg_y, end.max(reg_y), row_h)
+            };
+            (w, h, x, (cy - h * 0.5).clamp(min_y, max_y))
+        };
+
+        let is_logo_tab =
+            tab.url.is_empty() || tab.url == "about:blank" || tab.url == "shoclaw://start";
+        let ico = if tab.is_pinned {
+            self.tab_visual(&tab.url, tab.is_loading, if is_logo_tab { 22.0 } else { 16.0 })
+        } else if is_logo_tab {
+            self.tab_visual(&tab.url, tab.is_loading, if is_compact { 26.0 } else { 20.0 })
+        } else {
+            self.tab_visual(&tab.url, tab.is_loading, 16.0)
+        };
+
+        let content: Element<'_, Message> = if is_compact || tab.is_pinned {
+            container(ico)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .into()
+        } else {
+            let short = if tab.title.chars().count() > 17 {
+                format!("{}…", tab.title.chars().take(16).collect::<String>())
+            } else {
+                tab.title.clone()
+            };
+            row![
+                ico,
+                text(short)
+                    .size(12.5)
+                    .color(p.text)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .padding([0, 10])
+            .into()
+        };
+
+        let lifted = container(content)
+            .width(Length::Fixed(pill_w))
+            .height(Length::Fixed(pill_h))
+            .center_y(Length::Fixed(pill_h))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.card)),
+                border: Border {
+                    color: accent,
+                    width: 1.5,
+                    radius: if is_compact || tab.is_pinned {
+                        10.0.into()
+                    } else {
+                        8.0.into()
+                    },
+                },
+                ..container::Style::default()
+            });
+
+        Some(
+            container(lifted)
+                .padding(iced::Padding {
+                    top,
+                    left,
+                    right: 0.0,
+                    bottom: 0.0,
+                })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+        )
+    }
+
+    pub(super) fn view_drag_preview_overlay(&self) -> Option<Element<'_, Message>> {
+        if !self.drag_active {
+            return None;
+        }
+        let (cx, cy) = self.cursor_pos;
+        let is_horizontal = self.config.tabs.tab_layout == TabLayout::Horizontal;
+        let sb_w = self.sidebar_width;
+        let in_bar = if is_horizontal {
+            cy <= 54.0
+        } else if sb_w >= 1.0 {
+            if self.config.sidebar.position_right {
+                cx >= self.window_width - sb_w - 18.0
+            } else {
+                cx <= sb_w + 18.0
+            }
+        } else {
+            false
+        };
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let (drag_tid, _, _) = self.dragging_tab?;
+        let tab = self.tabs.get_tab(drag_tid)?;
+        let title = if tab.title.chars().count() > 24 {
+            format!("{}…", tab.title.chars().take(23).collect::<String>())
+        } else {
+            tab.title.clone()
+        };
+
+        let mut col = column![
+            row![
+                self.tab_visual(&tab.url, false, 14.0),
+                text(title).size(12).color(p.text),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(6);
+
+        if let Some(ref handle) = self.drag_thumb {
+            col = col.push(
+                container(
+                    image(handle.clone())
+                        .width(Length::Fixed(186.0))
+                        .height(Length::Fixed(104.0))
+                        .content_fit(ContentFit::Cover),
+                )
+                .clip(true)
+                .style(move |_| container::Style {
+                    border: Border {
+                        color: p.border,
+                        width: 1.0,
+                        radius: 6.0.into(),
+                    },
+                    ..container::Style::default()
+                }),
+            );
+        }
+
+        let card = container(col.padding(8))
+            .width(Length::Fixed(204.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.menu)),
+                border: Border {
+                    color: accent,
+                    width: 1.5,
+                    radius: 10.0.into(),
+                },
+                ..container::Style::default()
+            });
+
+        let (left, top) = if in_bar && !is_horizontal {
+            let l = if self.config.sidebar.position_right {
+                (self.window_width - sb_w - 214.0).max(8.0)
+            } else {
+                (sb_w + 10.0).min((self.window_width - 216.0).max(8.0))
+            };
+            let t = (cy - 24.0).clamp(42.0, (self.window_height - 156.0).max(42.0));
+            (l, t)
+        } else if in_bar && is_horizontal {
+            let l = (cx - 102.0).clamp(8.0, (self.window_width - 216.0).max(8.0));
+            (l, 42.0)
+        } else {
+            (
+                (cx + 18.0).clamp(8.0, (self.window_width - 216.0).max(8.0)),
+                (cy - 16.0).clamp(40.0, (self.window_height - 148.0).max(40.0)),
+            )
+        };
+
+        Some(
+            container(card)
+                .padding(iced::Padding {
+                    top,
+                    left,
+                    right: 0.0,
+                    bottom: 0.0,
+                })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+        )
+    }
+}

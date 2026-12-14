@@ -222,6 +222,8 @@ struct ShieldRuntime {
 }
 
 static SHIELD_RUNTIME: OnceLock<RwLock<ShieldRuntime>> = OnceLock::new();
+static ADBLOCK_ENGINE: OnceLock<RwLock<adblock::Engine>> = OnceLock::new();
+static FILTER_SYNC_STARTED: AtomicBool = AtomicBool::new(false);
 static GLOBAL_SHIELD_ENABLED: AtomicBool = AtomicBool::new(true);
 static STRICT_MODE: AtomicBool = AtomicBool::new(false);
 static SEND_DNT_GPC: AtomicBool = AtomicBool::new(true);
@@ -342,10 +344,164 @@ fn host_matches_suffix(host: &str, suffix: &str) -> bool {
 
 /// Evaluates whether a subresource request URL should be blocked for a given page host.
 pub fn should_block_request(request_url: &str, page_host: Option<&str>) -> bool {
-    if !is_global_shield_enabled() {
+    let page_url = page_host
+        .map(|h| format!("https://{}/", h))
+        .unwrap_or_default();
+    should_block_request_typed(request_url, &page_url, "other")
+}
+
+const CURATED_ABP_RULES: &[&str] = &[
+    "||doubleclick.net^",
+    "||googlesyndication.com^",
+    "||googleadservices.com^",
+    "||googletagmanager.com^",
+    "||google-analytics.com^",
+    "||adservice.google.com^",
+    "||youtube.com/api/stats/ads",
+    "||youtube.com/pagead/",
+    "||youtube.com/ptracking",
+    "||youtube.com/get_midroll_info",
+    "/pagead/js/adsbygoogle.js$script",
+    "/gtag/js?$script",
+    "/gtm.js?$script",
+    "/fbevents.js$script",
+    "/prebid.js$script",
+    "/popunder$subdocument,script",
+    "/interstitial$subdocument,script",
+    "/adserver/$subdocument,script,xmlhttprequest",
+    "||taboola.com^$third-party",
+    "||outbrain.com^$third-party",
+    "||criteo.com^$third-party",
+    "||criteo.net^$third-party",
+    "||pubmatic.com^$third-party",
+    "||rubiconproject.com^$third-party",
+    "||adnxs.com^$third-party",
+    "||openx.net^$third-party",
+    "||casalemedia.com^$third-party",
+    "||adsterra.com^$third-party",
+    "||juicyads.com^$third-party",
+    "||hilltopads.net^$third-party",
+    "||monetag.com^$third-party",
+    "||clickadu.com^$third-party",
+    "||exoclick.com^$third-party",
+    "||propellerads.com^$third-party",
+    "||trafficjunky.net^$third-party",
+    "||trafficstars.com^$third-party",
+    "||mgid.com^$third-party",
+    "||revcontent.com^$third-party",
+    "||adskeeper.com^$third-party",
+    "||popads.net^$third-party",
+    "||popcash.net^$third-party",
+    "||adcash.com^$third-party",
+    "||hotjar.com^$third-party",
+    "||mixpanel.com^$third-party",
+    "||segment.io^$third-party",
+    "||segment.com^$third-party",
+    "||amplitude.com^$third-party",
+    "||fullstory.com^$third-party",
+    "||clarity.ms^$third-party",
+    "||scorecardresearch.com^$third-party",
+    "||quantserve.com^$third-party",
+    "||moatads.com^$third-party",
+    "||doubleverify.com^$third-party",
+    "||adsafeprotected.com^$third-party",
+];
+
+fn build_adblock_engine() -> adblock::Engine {
+    let mut filter_set = adblock::lists::FilterSet::new(false);
+    let mut rules_buf = String::with_capacity(8192);
+    for &suffix in BLOCKED_HOST_SUFFIXES {
+        rules_buf.push_str("||");
+        rules_buf.push_str(suffix);
+        rules_buf.push_str("^$third-party\n");
+    }
+    for &pat in BLOCKED_URL_PATTERNS {
+        rules_buf.push_str(pat);
+        rules_buf.push('\n');
+    }
+    for &rule in CURATED_ABP_RULES {
+        rules_buf.push_str(rule);
+        rules_buf.push('\n');
+    }
+    filter_set.add_filter_list(rules_buf, adblock::lists::ParseOptions::default());
+
+    let filters_dir = crate::storage::data_dir().join("filters");
+    for fname in ["easylist.txt", "easyprivacy.txt", "custom.txt"] {
+        let fpath = filters_dir.join(fname);
+        if let Ok(text) = std::fs::read_to_string(&fpath) {
+            filter_set.add_filter_list(text, adblock::lists::ParseOptions::default());
+        }
+    }
+    adblock::Engine::new_with_filter_set(filter_set)
+}
+
+fn adblock_engine() -> &'static RwLock<adblock::Engine> {
+    ADBLOCK_ENGINE.get_or_init(|| RwLock::new(build_adblock_engine()))
+}
+
+/// Spawns a one-time background sync of full EasyList + EasyPrivacy lists when missing or >7 days old,
+/// then hot-reloads the native `adblock::Engine` without blocking startup or UI.
+pub fn start_filter_list_sync() {
+    if FILTER_SYNC_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let filters_dir = crate::storage::data_dir().join("filters");
+        let _ = std::fs::create_dir_all(&filters_dir);
+        let max_age = std::time::Duration::from_secs(7 * 86_400);
+        let sources = [
+            ("easylist.txt", "https://easylist.to/easylist/easylist.txt"),
+            ("easyprivacy.txt", "https://easylist.to/easylist/easyprivacy.txt"),
+        ];
+        let mut updated = false;
+        for (fname, url) in sources {
+            let dest = filters_dir.join(fname);
+            let needs_fetch = std::fs::metadata(&dest)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .map(|age| age > max_age)
+                .unwrap_or(true);
+            if !needs_fetch {
+                continue;
+            }
+            let tmp = filters_dir.join(format!("{}.tmp", fname));
+            let ok = std::process::Command::new("curl")
+                .args(["-fsSL", "--max-time", "25", "-o"])
+                .arg(&tmp)
+                .arg(url)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if ok {
+                let len = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
+                if len > 10_240 && std::fs::rename(&tmp, &dest).is_ok() {
+                    updated = true;
+                    continue;
+                }
+            }
+            let _ = std::fs::remove_file(&tmp);
+        }
+        if updated {
+            let fresh = build_adblock_engine();
+            if let Ok(mut guard) = adblock_engine().write() {
+                *guard = fresh;
+                println!("[Shield] Hot-reloaded EasyList + EasyPrivacy filter engine");
+            }
+        }
+    });
+}
+
+pub fn should_block_request_typed(
+    request_url: &str,
+    page_url: &str,
+    resource_type: &str,
+) -> bool {
+    if resource_type == "main_frame" || !is_global_shield_enabled() {
         return false;
     }
-    if let Some(ph) = page_host {
+    let page_host = extract_host_lower(page_url);
+    if let Some(ref ph) = page_host {
         if !is_shield_enabled_for_host(ph) {
             return false;
         }
@@ -353,8 +509,17 @@ pub fn should_block_request(request_url: &str, page_host: Option<&str>) -> bool 
     let Some(req_host) = extract_host_lower(request_url) else {
         return false;
     };
-    // Never block first-party main host directly unless a specific ad path matches
+
+    if let Ok(req) = adblock::request::Request::new(request_url, page_url, resource_type, "GET") {
+        if let Ok(engine) = adblock_engine().read() {
+            if engine.check_network_request(&req).should_block() {
+                return true;
+            }
+        }
+    }
+
     let is_same_site = page_host
+        .as_deref()
         .map(|ph| {
             let ph_l = ph.to_lowercase();
             req_host == ph_l || host_matches_suffix(&req_host, &ph_l)
@@ -431,6 +596,30 @@ mod tests {
         assert!(should_block_request(
             "https://doubleclick.net/ad.js",
             Some("shield-test.example")
+        ));
+    }
+
+    #[test]
+    fn test_adblock_engine_typed_subframe_and_script_blocking() {
+        assert!(should_block_request_typed(
+            "https://securepubads.g.doubleclick.net/tag/js/gpt.js",
+            "https://news.example.com/",
+            "script"
+        ));
+        assert!(should_block_request_typed(
+            "https://cdn.taboola.com/libtrc/unip.html",
+            "https://blog.example.com/",
+            "sub_frame"
+        ));
+        assert!(!should_block_request_typed(
+            "https://doubleclick.net/",
+            "https://example.com/",
+            "main_frame"
+        ));
+        assert!(!should_block_request_typed(
+            "https://cdn.example.com/assets/main.js",
+            "https://example.com/",
+            "script"
         ));
     }
 }

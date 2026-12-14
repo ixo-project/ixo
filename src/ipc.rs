@@ -93,13 +93,19 @@ pub fn open_path_in_os(path: &str) {
 }
 
 pub fn reveal_file_in_folder(path: &str) {
-    let p = std::path::Path::new(path);
-    let folder = p
-        .parent()
-        .map(|d| d.to_string_lossy().to_string())
-        .unwrap_or_else(|| crate::storage::effective_downloads_dir().to_string_lossy().to_string());
     #[cfg(target_os = "linux")]
-    let _ = std::process::Command::new("xdg-open").arg(&folder).spawn();
+    {
+        let p = std::path::Path::new(path);
+        let folder = p
+            .parent()
+            .map(|d| d.to_string_lossy().to_string())
+            .unwrap_or_else(|| {
+                crate::storage::effective_downloads_dir()
+                    .to_string_lossy()
+                    .to_string()
+            });
+        let _ = std::process::Command::new("xdg-open").arg(&folder).spawn();
+    }
     #[cfg(target_os = "windows")]
     let _ = std::process::Command::new("explorer")
         .args(["/select,", path])

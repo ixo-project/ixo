@@ -11,3 +11,17 @@ result
 session.md
 AGENTS.md
 agents.md
+
+# Local packaging outputs & user data safety guard
+/dist/
+/.cef-sdk/
+*.AppImage
+*.deb
+*.rpm
+*.dmg
+SHA256SUMS.txt
+*.db
+*.db-wal
+*.db-shm
+passwords.vault.json
+vault.key
