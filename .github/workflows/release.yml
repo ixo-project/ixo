@@ -123,15 +123,17 @@ jobs:
           path: release-artifacts
           merge-multiple: true
 
-      - name: Generate SHA256SUMS.txt
-        working-directory: release-artifacts
+      - name: Flatten artifacts & generate SHA256SUMS.txt
         run: |
+          mkdir -p release-flat
+          find release-artifacts -type f -exec cp -v {} release-flat/ \;
+          cd release-flat
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: release-artifacts/*
+          files: release-flat/*
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, 'beta') || contains(github.ref_name, 'alpha') }}
