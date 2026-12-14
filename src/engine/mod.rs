@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::os::raw::c_int;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
 use cef::{
@@ -20,7 +20,8 @@ use cef::{
     ImplRequestHandler, ImplResourceRequestHandler, ImplRunContextMenuCallback, ImplValue,
     KeyEvent, KeyEventType, LifeSpanHandler, LoadHandler, LogSeverity, MediaAccessCallback,
     MenuModel, MouseButtonType, MouseEvent, PaintElementType, PermissionHandler,
-    PermissionPromptCallback, PermissionRequestResult, PopupFeatures, Rect, RenderHandler, Request,
+    PermissionPromptCallback, PermissionRequestResult, PopupFeatures, Rect, RenderHandler,
+    Request,
     RequestHandler, ResourceRequestHandler, ReturnValue, RunContextMenuCallback, ScreenInfo,
     Settings, WindowInfo, WindowOpenDisposition, WrapApp, WrapClient, WrapContextMenuHandler,
     WrapDisplayHandler, WrapDownloadHandler, WrapLifeSpanHandler, WrapLoadHandler,
@@ -68,6 +69,16 @@ pub enum EngineEvent {
         url: String,
         origin: String,
     },
+    RequestSitePermission {
+        prompt_id: u64,
+        host: String,
+        kind: SitePermissionKind,
+        media_mask: u32,
+    },
+    AdBlocked {
+        tab_id: u64,
+        count: u32,
+    },
     ContextMenu {
         tab_id: u64,
         x: i32,
@@ -90,6 +101,8 @@ pub struct FrameBuffer {
     pub bgra: Vec<u8>,
     pub generation: u64,
     pub edge_rgb: [f32; 3],
+    pub dirty_y_min: u32,
+    pub dirty_y_max: u32,
     skipped_blanks: u8,
 }
 
@@ -101,6 +114,8 @@ impl Default for FrameBuffer {
             bgra: Vec::new(),
             generation: 0,
             edge_rgb: [0.055, 0.067, 0.09],
+            dirty_y_min: u32::MAX,
+            dirty_y_max: 0,
             skipped_blanks: 0,
         }
     }
@@ -177,6 +192,8 @@ impl FrameBuffer {
             self.bgra.resize(byte_len, 255);
             self.width = width as u32;
             self.height = height as u32;
+            self.dirty_y_min = 0;
+            self.dirty_y_max = height as u32;
         }
 
         match dirty_rects {
@@ -189,6 +206,8 @@ impl FrameBuffer {
                     if rw == 0 || rh == 0 {
                         continue;
                     }
+                    self.dirty_y_min = self.dirty_y_min.min(ry as u32);
+                    self.dirty_y_max = self.dirty_y_max.max((ry + rh) as u32);
                     if rx == 0 && rw == w {
                         let start = ry * stride;
                         let end = (ry + rh) * stride;
@@ -205,6 +224,8 @@ impl FrameBuffer {
             }
             _ => {
                 self.bgra[..byte_len].copy_from_slice(src);
+                self.dirty_y_min = 0;
+                self.dirty_y_max = height as u32;
             }
         }
 
@@ -269,9 +290,10 @@ wrap_app! {
                     );
                     cmd.append_switch(Some(&CefString::from("enable-unsafe-swiftshader")));
                 }
+                let cdp_str = cdp_port().to_string();
                 cmd.append_switch_with_value(
                     Some(&CefString::from("remote-debugging-port")),
-                    Some(&CefString::from("9222")),
+                    Some(&CefString::from(cdp_str.as_str())),
                 );
                 cmd.append_switch_with_value(
                     Some(&CefString::from("remote-allow-origins")),
@@ -493,8 +515,30 @@ fn sync_chromium_doh_local_state(profile_dir: &std::path::Path) {
     }
 }
 
+static CDP_PORT: AtomicU16 = AtomicU16::new(9222);
+
+pub fn cdp_port() -> u16 {
+    CDP_PORT.load(Ordering::Relaxed)
+}
+
+fn select_free_cdp_port() -> u16 {
+    if let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:9222") {
+        drop(listener);
+        return 9222;
+    }
+    if let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") {
+        if let Ok(addr) = listener.local_addr() {
+            return addr.port();
+        }
+    }
+    0
+}
+
 pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
     let _ = cef::api_hash(cef::sys::CEF_API_VERSION_LAST, 0);
+
+    let cdp = select_free_cdp_port();
+    CDP_PORT.store(cdp, Ordering::Relaxed);
 
     let profile_dir = crate::storage::data_dir().join("cef_profile");
     let _ = std::fs::create_dir_all(&profile_dir);
@@ -507,7 +551,7 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
     settings.external_message_pump = 0;
     settings.windowless_rendering_enabled = 1;
     settings.persist_session_cookies = 1;
-    settings.remote_debugging_port = 9222;
+    settings.remote_debugging_port = cdp as i32;
     settings.background_color = 0xFF0E1117;
     settings.log_severity = LogSeverity::WARNING;
     settings.root_cache_path = CefString::from(profile_str.as_str());
@@ -553,16 +597,16 @@ pub fn pump_cef_once() {
     });
 }
 
-/// Runs a short bounded burst of CEF message-loop ticks (max 2ms budget) so multi-stage
-/// scroll/compositor tasks finish within a single frame instead of waiting 3-4 timer ticks.
+/// Runs a bounded burst of CEF message-loop ticks (max 2.5ms budget) so heavy
+/// scrolling/compositor tasks finish within a single VSync interval without dropping FPS.
 pub fn pump_cef_burst() {
     CEF_PUMP_BUSY.with(|busy| {
         if !busy.get() {
             busy.set(true);
             let start = std::time::Instant::now();
-            for _ in 0..3 {
+            for _ in 0..6 {
                 cef::do_message_loop_work();
-                if start.elapsed().as_micros() >= 2000 {
+                if start.elapsed().as_micros() >= 2500 {
                     break;
                 }
             }
@@ -993,13 +1037,35 @@ wrap_life_span_handler! {
                 let s = u.to_string();
                 if s.is_empty() || s == "about:blank" {
                     if shield_on {
-                        crate::filter::record_blocked_for_tab(self.tab_id);
+                        let c = crate::filter::record_blocked_for_tab(self.tab_id);
+                        let _ = self.tx.send(EngineEvent::AdBlocked { tab_id: self.tab_id, count: c });
                         return 1;
                     }
                     return 0;
                 }
+                if let Some((raw_scheme, _)) = s.split_once(':') {
+                    let scheme = raw_scheme.trim().to_ascii_lowercase();
+                    if !scheme.is_empty()
+                        && scheme
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.')
+                        && !is_internal_or_web_scheme(&scheme)
+                    {
+                        let _ = self.tx.send(EngineEvent::ConfirmExternalProtocol {
+                            scheme,
+                            url: s,
+                            origin: if page_host.is_empty() {
+                                "This website".to_string()
+                            } else {
+                                page_host
+                            },
+                        });
+                        return 1;
+                    }
+                }
                 if crate::filter::should_block_request(&s, Some(&page_host)) {
-                    crate::filter::record_blocked_for_tab(self.tab_id);
+                    let c = crate::filter::record_blocked_for_tab(self.tab_id);
+                    let _ = self.tx.send(EngineEvent::AdBlocked { tab_id: self.tab_id, count: c });
                     return 1;
                 }
                 if shield_on {
@@ -1009,7 +1075,8 @@ wrap_life_span_handler! {
                             || target_host.ends_with(&format!(".{}", page_host))
                             || page_host.ends_with(&format!(".{}", target_host)));
                     if user_gesture == 0 && !same_site {
-                        crate::filter::record_blocked_for_tab(self.tab_id);
+                        let c = crate::filter::record_blocked_for_tab(self.tab_id);
+                        let _ = self.tx.send(EngineEvent::AdBlocked { tab_id: self.tab_id, count: c });
                         return 1;
                     }
                     if target_disposition == WindowOpenDisposition::NEW_POPUP
@@ -1020,7 +1087,8 @@ wrap_life_span_handler! {
                         && !target_host.contains("apple.com")
                         && !target_host.contains("discord.com")
                     {
-                        crate::filter::record_blocked_for_tab(self.tab_id);
+                        let c = crate::filter::record_blocked_for_tab(self.tab_id);
+                        let _ = self.tx.send(EngineEvent::AdBlocked { tab_id: self.tab_id, count: c });
                         return 1;
                     }
                 }
@@ -1159,6 +1227,14 @@ wrap_load_handler! {
             );
             let empty = CefString::from("");
             f.execute_java_script(Some(&observer_js), Some(&empty), 0);
+            if let Some(host) = crate::filter::extract_host_lower(&url) {
+                if crate::filter::is_global_shield_enabled()
+                    && crate::filter::is_shield_enabled_for_host(&host)
+                {
+                    let css_js = CefString::from(crate::filter::COSMETIC_AD_HIDE_JS);
+                    f.execute_java_script(Some(&css_js), Some(&empty), 0);
+                }
+            }
         }
     }
 }
@@ -1166,6 +1242,7 @@ wrap_load_handler! {
 wrap_resource_request_handler! {
     struct ShoclawResourceRequestHandler {
         tab_id: u64,
+        tx: mpsc::Sender<EngineEvent>,
     }
 
     impl ResourceRequestHandler {
@@ -1186,7 +1263,8 @@ wrap_resource_request_handler! {
                 .unwrap_or_default();
             let page_host = crate::filter::extract_host_lower(&page_url);
             if crate::filter::should_block_request(&req_url, page_host.as_deref()) {
-                crate::filter::record_blocked_for_tab(self.tab_id);
+                let c = crate::filter::record_blocked_for_tab(self.tab_id);
+                let _ = self.tx.send(EngineEvent::AdBlocked { tab_id: self.tab_id, count: c });
                 return ReturnValue::CANCEL;
             }
             if crate::filter::should_send_dnt_gpc() {
@@ -1305,8 +1383,44 @@ fn cef_permission_bits_to_kind(bits: u32) -> Option<SitePermissionKind> {
     }
 }
 
+enum PendingCefPermission {
+    Media(MediaAccessCallback, u32),
+    Prompt(PermissionPromptCallback),
+}
+
+static NEXT_PERM_PROMPT_ID: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    static PENDING_PERMS: RefCell<std::collections::HashMap<u64, PendingCefPermission>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+pub fn respond_site_permission(prompt_id: u64, allow: bool) {
+    let entry = PENDING_PERMS.with(|m| m.borrow_mut().remove(&prompt_id));
+    if let Some(perm) = entry {
+        match perm {
+            PendingCefPermission::Media(cb, mask) => {
+                if allow {
+                    cb.cont(mask);
+                } else {
+                    cb.cancel();
+                }
+            }
+            PendingCefPermission::Prompt(cb) => {
+                cb.cont(if allow {
+                    PermissionRequestResult::ACCEPT
+                } else {
+                    PermissionRequestResult::DENY
+                });
+            }
+        }
+    }
+}
+
 wrap_permission_handler! {
-    struct ShoclawPermissionHandler;
+    struct ShoclawPermissionHandler {
+        tx: mpsc::Sender<EngineEvent>,
+    }
 
     impl PermissionHandler {
         fn on_request_media_access_permission(
@@ -1322,19 +1436,42 @@ wrap_permission_handler! {
             let Some(host) = crate::filter::extract_host_lower(&origin) else { return 0; };
             let prefs = SitePrefsStore::load();
             let mut allowed: u32 = 0;
+            let mut needs_ask = false;
             if requested_permissions & 1 != 0 {
                 match prefs.permission(&host, SitePermissionKind::Microphone) {
                     PermissionState::Allow => allowed |= 1,
                     PermissionState::Block => {}
-                    PermissionState::Ask => return 0,
+                    PermissionState::Ask => needs_ask = true,
                 }
             }
             if requested_permissions & 2 != 0 {
                 match prefs.permission(&host, SitePermissionKind::Camera) {
                     PermissionState::Allow => allowed |= 2,
                     PermissionState::Block => {}
-                    PermissionState::Ask => return 0,
+                    PermissionState::Ask => needs_ask = true,
                 }
+            }
+            if needs_ask {
+                let prompt_id = NEXT_PERM_PROMPT_ID.fetch_add(1, Ordering::Relaxed);
+                let kind = if requested_permissions & 2 != 0 {
+                    SitePermissionKind::Camera
+                } else {
+                    SitePermissionKind::Microphone
+                };
+                let cb_owned = cb.clone();
+                PENDING_PERMS.with(|m| {
+                    m.borrow_mut().insert(
+                        prompt_id,
+                        PendingCefPermission::Media(cb_owned, requested_permissions),
+                    );
+                });
+                let _ = self.tx.send(EngineEvent::RequestSitePermission {
+                    prompt_id,
+                    host,
+                    kind,
+                    media_mask: requested_permissions,
+                });
+                return 1;
             }
             if allowed > 0 {
                 cb.cont(allowed);
@@ -1368,7 +1505,21 @@ wrap_permission_handler! {
                     cb.cont(PermissionRequestResult::DENY);
                     1
                 }
-                PermissionState::Ask => 0,
+                PermissionState::Ask => {
+                    let pid = NEXT_PERM_PROMPT_ID.fetch_add(1, Ordering::Relaxed);
+                    let cb_owned = cb.clone();
+                    PENDING_PERMS.with(|m| {
+                        m.borrow_mut()
+                            .insert(pid, PendingCefPermission::Prompt(cb_owned));
+                    });
+                    let _ = self.tx.send(EngineEvent::RequestSitePermission {
+                        prompt_id: pid,
+                        host,
+                        kind,
+                        media_mask: 0,
+                    });
+                    1
+                }
             }
         }
     }
@@ -1493,9 +1644,9 @@ impl CefTabHandle {
         let render_handler =
             ShoclawRenderHandler::new(size_slot.clone(), frame.clone(), frame_gen.clone());
         let context_menu_handler = ShoclawContextMenuHandler::new(tab_id, tx.clone());
-        let resource_handler = ShoclawResourceRequestHandler::new(tab_id);
+        let resource_handler = ShoclawResourceRequestHandler::new(tab_id, tx.clone());
         let request_handler = ShoclawRequestHandler::new(tab_id, resource_handler, tx.clone());
-        let permission_handler = ShoclawPermissionHandler::new();
+        let permission_handler = ShoclawPermissionHandler::new(tx.clone());
 
         let mut client = ShoclawCefClient::new(
             ShoclawDisplayHandler::new(tab_id, tx.clone()),
@@ -1529,6 +1680,15 @@ impl CefTabHandle {
             frame,
             frame_gen,
         })
+    }
+
+    pub fn current_url(&self) -> Option<String> {
+        self.browser
+            .borrow()
+            .as_ref()
+            .and_then(|b| b.main_frame())
+            .map(|f| CefString::from(&f.url()).to_string())
+            .filter(|u| !u.is_empty())
     }
 
     pub fn frame_buffer(&self) -> Arc<Mutex<FrameBuffer>> {
@@ -1676,6 +1836,31 @@ impl CefTabHandle {
                 let code = CefString::from(js);
                 let empty = CefString::from("");
                 frame.execute_java_script(Some(&code), Some(&empty), 0);
+            }
+        }
+    }
+
+    pub fn find_in_page(&self, query: &str, forward: bool, find_next: bool) {
+        if let Some(b) = self.browser.borrow().as_ref() {
+            if let Some(host) = b.host() {
+                if query.is_empty() {
+                    host.stop_finding(1);
+                } else {
+                    host.find(
+                        Some(&CefString::from(query)),
+                        if forward { 1 } else { 0 },
+                        0,
+                        if find_next { 1 } else { 0 },
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn stop_finding(&self) {
+        if let Some(b) = self.browser.borrow().as_ref() {
+            if let Some(host) = b.host() {
+                host.stop_finding(1);
             }
         }
     }

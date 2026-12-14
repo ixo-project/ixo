@@ -96,6 +96,8 @@ struct TabGpuEntry {
     tex_size: (u32, u32),
     last_gen: u64,
     edge_rgb: [f32; 3],
+    last_vp_size: (f32, f32),
+    last_edge_rgb: [f32; 3],
 }
 
 struct CefGpuPipeline {
@@ -204,7 +206,7 @@ impl CefGpuPipeline {
         vp_size: (f32, f32),
         fb_arc: &Arc<Mutex<FrameBuffer>>,
     ) {
-        let Ok(fb) = fb_arc.lock() else {
+        let Ok(mut fb) = fb_arc.lock() else {
             return;
         };
         if fb.width == 0 || fb.height == 0 || fb.bgra.is_empty() {
@@ -270,57 +272,85 @@ impl CefGpuPipeline {
                     tex_size: (fb.width, fb.height),
                     last_gen: 0,
                     edge_rgb: fb.edge_rgb,
+                    last_vp_size: (0.0, 0.0),
+                    last_edge_rgb: [-1.0, -1.0, -1.0],
                 },
             );
         }
 
         if let Some(entry) = self.tabs.get_mut(&tab_id) {
             if entry.last_gen != fb.generation || needs_create {
+                let stride = (fb.width * 4) as usize;
+                let (y0, rows, data) = if !needs_create
+                    && fb.dirty_y_min < fb.dirty_y_max
+                    && fb.dirty_y_max <= fb.height
+                {
+                    let y0 = fb.dirty_y_min;
+                    let y1 = fb.dirty_y_max;
+                    let off = (y0 as usize) * stride;
+                    let end = (y1 as usize) * stride;
+                    if end <= fb.bgra.len() {
+                        (y0, y1 - y0, &fb.bgra[off..end])
+                    } else {
+                        (0, fb.height, fb.bgra.as_slice())
+                    }
+                } else {
+                    (0, fb.height, fb.bgra.as_slice())
+                };
                 queue.write_texture(
                     wgpu::ImageCopyTexture {
                         texture: &entry.texture,
                         mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
+                        origin: wgpu::Origin3d { x: 0, y: y0, z: 0 },
                         aspect: wgpu::TextureAspect::All,
                     },
-                    &fb.bgra,
+                    data,
                     wgpu::ImageDataLayout {
                         offset: 0,
                         bytes_per_row: Some(fb.width * 4),
-                        rows_per_image: Some(fb.height),
+                        rows_per_image: Some(rows),
                     },
                     wgpu::Extent3d {
                         width: fb.width,
-                        height: fb.height,
+                        height: rows,
                         depth_or_array_layers: 1,
                     },
                 );
                 entry.last_gen = fb.generation;
                 entry.edge_rgb = fb.edge_rgb;
+                fb.dirty_y_min = u32::MAX;
+                fb.dirty_y_max = 0;
             }
-            let edge = if self.tex_format.is_srgb() {
-                fn srgb_to_linear(c: f32) -> f32 {
-                    if c <= 0.04045 {
-                        c / 12.92
-                    } else {
-                        ((c + 0.055) / 1.055).powf(2.4)
+            if needs_create
+                || entry.last_vp_size != vp_size
+                || entry.last_edge_rgb != entry.edge_rgb
+            {
+                let edge = if self.tex_format.is_srgb() {
+                    fn srgb_to_linear(c: f32) -> f32 {
+                        if c <= 0.04045 {
+                            c / 12.92
+                        } else {
+                            ((c + 0.055) / 1.055).powf(2.4)
+                        }
                     }
-                }
-                [
-                    srgb_to_linear(entry.edge_rgb[0]),
-                    srgb_to_linear(entry.edge_rgb[1]),
-                    srgb_to_linear(entry.edge_rgb[2]),
-                    1.0,
-                ]
-            } else {
-                [entry.edge_rgb[0], entry.edge_rgb[1], entry.edge_rgb[2], 1.0]
-            };
-            let u = UniformBytes {
-                vp_size: [vp_size.0.max(1.0), vp_size.1.max(1.0)],
-                tex_size: [entry.tex_size.0 as f32, entry.tex_size.1 as f32],
-                edge_rgb: edge,
-            };
-            queue.write_buffer(&entry.uniform_buf, 0, u.as_bytes());
+                    [
+                        srgb_to_linear(entry.edge_rgb[0]),
+                        srgb_to_linear(entry.edge_rgb[1]),
+                        srgb_to_linear(entry.edge_rgb[2]),
+                        1.0,
+                    ]
+                } else {
+                    [entry.edge_rgb[0], entry.edge_rgb[1], entry.edge_rgb[2], 1.0]
+                };
+                let u = UniformBytes {
+                    vp_size: [vp_size.0.max(1.0), vp_size.1.max(1.0)],
+                    tex_size: [entry.tex_size.0 as f32, entry.tex_size.1 as f32],
+                    edge_rgb: edge,
+                };
+                queue.write_buffer(&entry.uniform_buf, 0, u.as_bytes());
+                entry.last_vp_size = vp_size;
+                entry.last_edge_rgb = entry.edge_rgb;
+            }
         }
     }
 }

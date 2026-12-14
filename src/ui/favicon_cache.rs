@@ -136,6 +136,13 @@ fn decode_or_rasterize_favicon(bytes: &[u8]) -> Option<Vec<u8>> {
 }
 
 impl FaviconCache {
+    pub fn has_handle(&self, url: &str) -> bool {
+        let Some(host) = extract_host(url) else {
+            return false;
+        };
+        self.handles.contains_key(&host)
+    }
+
     pub fn get_cached_handle(&self, url: &str) -> Option<image::Handle> {
         let host = extract_host(url)?;
         self.handles.get(&host).map(|(_, h)| h.clone())

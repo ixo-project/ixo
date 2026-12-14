@@ -109,9 +109,13 @@ impl ShoclawApp {
         let is_vert = self.config.tabs.tab_layout == crate::config::TabLayout::Vertical;
         let is_hidden = self.layout.mode == crate::config::SidebarMode::Hidden;
 
+        let accent = self.ui_accent();
         let tool_row = |ico: image::Handle, label: &'static str, val: bool, msg: fn(bool) -> Message| {
             row![
-                checkbox("", val).on_toggle(msg).size(16),
+                checkbox("", val)
+                    .on_toggle(msg)
+                    .size(16)
+                    .style(Self::themed_checkbox_style(accent)),
                 image(ico).width(Length::Fixed(16.0)).height(Length::Fixed(16.0)),
                 text(label).size(13).color(TEXT_PRIMARY),
             ]
@@ -140,17 +144,20 @@ impl ShoclawApp {
                     )
                 })
                 .size(16)
-                .text_size(13),
+                .text_size(13)
+                .style(Self::themed_checkbox_style(accent)),
             container(
                 column![
                     checkbox("Expand sidebar on hover", self.config.sidebar.expand_on_hover)
                         .on_toggle(Message::SettingSidebarHoverExpand)
                         .size(16)
-                        .text_size(13),
+                        .text_size(13)
+                        .style(Self::themed_checkbox_style(accent)),
                     checkbox("Hide tabs and sidebar", is_hidden)
                         .on_toggle(Message::SettingSidebarHide)
                         .size(16)
-                        .text_size(13),
+                        .text_size(13)
+                        .style(Self::themed_checkbox_style(accent)),
                 ]
                 .spacing(10),
             )
@@ -163,7 +170,8 @@ impl ShoclawApp {
             checkbox("Move sidebar to the right", self.config.sidebar.position_right)
                 .on_toggle(Message::SettingSidebarRight)
                 .size(16)
-                .text_size(13),
+                .text_size(13)
+                .style(Self::themed_checkbox_style(accent)),
             Space::with_height(10),
             text("Tools").size(12.5).color(TEXT_MUTED),
             tool_row(
@@ -249,6 +257,7 @@ impl ShoclawApp {
                 selection: ACCENT_SOFT,
             });
 
+        let cdp_host = format!("127.0.0.1:{}", crate::engine::cdp_port());
         let mut list = column![].spacing(2);
         let filtered: Vec<_> = self
             .history
@@ -256,7 +265,7 @@ impl ShoclawApp {
             .iter()
             .filter(|h| {
                 !h.url.contains("chrome-devtools-frontend")
-                    && !h.url.contains("127.0.0.1:9222")
+                    && !h.url.contains(&cdp_host)
                     && !h.url.starts_with("view-source:")
                     && (q.is_empty()
                         || h.title.to_lowercase().contains(&q)
@@ -391,14 +400,7 @@ impl ShoclawApp {
                     .on_press(Message::UnlockVault)
                     .padding([8, 12])
                     .width(Length::Fill)
-                    .style(|_, _| button::Style {
-                        background: Some(Background::Color(ACCENT)),
-                        border: Border {
-                            radius: 8.0.into(),
-                            ..Border::default()
-                        },
-                        ..button::Style::default()
-                    }),
+                    .style(|_, status| Self::accent_btn_style(status, 8.0)),
             ]
             .spacing(10)
             .padding(14)
@@ -581,14 +583,7 @@ impl ShoclawApp {
                         .on_press(Message::ConfirmAddPassword)
                         .padding([6, 10])
                         .width(Length::Fill)
-                        .style(|_, _| button::Style {
-                            background: Some(Background::Color(ACCENT)),
-                            border: Border {
-                                radius: 7.0.into(),
-                                ..Border::default()
-                            },
-                            ..button::Style::default()
-                        }),
+                        .style(|_, status| Self::accent_btn_style(status, 7.0)),
                 ]
                 .spacing(6),
             )
@@ -731,15 +726,17 @@ impl ShoclawApp {
             ..container::Style::default()
         });
 
+        let (card_left, arrow_left) =
+            self.popover_horizontal_placement(340.0, (self.window_width - 170.0).max(200.0));
+        let top_y = (self.popover_top_y() - 10.0) + 10.0 * p;
         let popover_with_arrow = column![
             container(PopoverArrow::up(pop_bg, pop_border))
                 .width(Length::Fixed(340.0))
-                .align_x(iced::alignment::Horizontal::Right)
                 .padding(iced::Padding {
                     top: 0.0,
-                    right: 158.0,
+                    right: 0.0,
                     bottom: 0.0,
-                    left: 0.0,
+                    left: arrow_left,
                 }),
             card,
         ]
@@ -749,14 +746,13 @@ impl ShoclawApp {
             mouse_area(
                 container(popover_with_arrow)
                     .padding(iced::Padding {
-                        top: 28.0 + 10.0 * p,
-                        right: 16.0,
+                        top: top_y,
+                        right: 0.0,
                         bottom: 16.0,
-                        left: 16.0,
+                        left: card_left,
                     })
                     .width(Length::Fill)
-                    .height(Length::Fill)
-                    .align_x(iced::alignment::Horizontal::Right),
+                    .height(Length::Fill),
             )
             .on_press(Message::CloseOverlays)
             .into(),
@@ -1274,7 +1270,7 @@ impl ShoclawApp {
                 Message::OpenShortcut(format!("view-source:{}", ctx.page_url)),
             ));
         }
-        col = col.push(item("Inspect", Message::ToggleDevTools));
+        col = col.push(item("Inspect", Message::InspectElementAt(ctx.x, ctx.y)));
 
         let card = container(col).style(|_| container::Style {
             background: Some(Background::Color(Color::from_rgb8(0x18, 0x1a, 0x22))),
@@ -1436,7 +1432,6 @@ impl ShoclawApp {
                     .push(item("Bookmark Active Tab", Message::ToggleBookmarkPopover, true))
                     .push(item("Reopen Closed Tab", Message::ReopenClosedTab, true))
                     .push(divider())
-                    .push(item("Customize Sidebar", Message::ToggleCustomizeDrawer, true))
                     .push(item(
                         if is_vert {
                             "Turn off Vertical Tabs"
@@ -1445,7 +1440,10 @@ impl ShoclawApp {
                         },
                         Message::ToggleTabLayout,
                         true,
-                    ));
+                    ))
+                    .push(divider())
+                    .push(check_item("Bookmarks Toolbar", bm_checked, Message::ToggleBookmarksToolbar))
+                    .push(item("Customize Sidebar", Message::ToggleCustomizeDrawer, true));
             }
             ChromeContextMenu::NewTabBtn => {
                 col = col
@@ -1541,8 +1539,15 @@ impl ShoclawApp {
                     button(text("Not Now").size(12).color(TEXT_MUTED))
                         .on_press(Message::DismissPasswordOffer)
                         .padding([6, 12])
-                        .style(|_, _| button::Style {
-                            background: Some(Background::Color(BG_SURFACE)),
+                        .style(|_, status| button::Style {
+                            background: Some(Background::Color(if matches!(
+                                status,
+                                button::Status::Hovered
+                            ) {
+                                Color::from_rgb8(0x28, 0x2c, 0x3a)
+                            } else {
+                                BG_SURFACE
+                            })),
                             border: Border {
                                 radius: 8.0.into(),
                                 ..Border::default()
@@ -1550,17 +1555,10 @@ impl ShoclawApp {
                             ..button::Style::default()
                         }),
                     Space::with_width(Length::Fill),
-                    button(text("Save").size(12).color(TEXT_PRIMARY))
+                    button(text("Save").size(12).color(Color::BLACK))
                         .on_press(Message::AcceptPasswordOffer)
                         .padding([6, 16])
-                        .style(|_, _| button::Style {
-                            background: Some(Background::Color(ACCENT)),
-                            border: Border {
-                                radius: 8.0.into(),
-                                ..Border::default()
-                            },
-                            ..button::Style::default()
-                        }),
+                        .style(|_, status| Self::accent_btn_style(status, 8.0)),
                 ]
                 .spacing(8),
             ]
@@ -1590,73 +1588,65 @@ impl ShoclawApp {
     /// External Protocol Permission Modal (`vscode://`, `antigravity://`, `mailto:`, etc.).
     pub(super) fn view_external_protocol_modal(&self) -> Option<Element<'_, Message>> {
         let req = self.pending_external_protocol.as_ref()?;
-        let short_url = if req.url.chars().count() > 64 {
-            format!("{}…", req.url.chars().take(63).collect::<String>())
+        let origin_disp = if req.origin.is_empty() {
+            "this website".to_string()
+        } else if req.origin.starts_with("http://") || req.origin.starts_with("https://") {
+            req.origin.clone()
         } else {
-            req.url.clone()
+            format!("https://{}", req.origin)
         };
 
         let card = container(
             column![
-                text(format!("Open {} application?", req.scheme))
-                    .size(16)
-                    .color(TEXT_PRIMARY),
                 text(format!(
-                    "{} wants to open an external application:",
-                    if req.origin.is_empty() {
-                        "This page"
-                    } else {
-                        &req.origin
-                    }
+                    "Allow {} to open the {} link?",
+                    origin_disp, req.scheme
                 ))
-                .size(12.5)
-                .color(TEXT_MUTED),
-                container(text(short_url).size(11.5).color(ACCENT))
-                    .padding([8, 10])
-                    .width(Length::Fill)
-                    .style(|_| container::Style {
-                        background: Some(Background::Color(BG_SURFACE)),
-                        border: Border {
-                            radius: 8.0.into(),
-                            ..Border::default()
-                        },
-                        ..container::Style::default()
-                    }),
+                .size(14.5)
+                .color(TEXT_PRIMARY),
+                checkbox(
+                    format!("Always allow {} to open {} links", origin_disp, req.scheme),
+                    self.external_proto_always_allow,
+                )
+                .on_toggle(Message::ToggleExternalProtoAlwaysAllow)
+                .size(16)
+                .style(Self::themed_checkbox_style(self.ui_accent())),
                 row![
                     Space::with_width(Length::Fill),
-                    button(text("Cancel").size(12.5).color(TEXT_MUTED))
+                    button(text("Cancel").size(12.5).color(TEXT_PRIMARY))
                         .on_press(Message::DismissExternalProtocol)
-                        .padding([7, 14])
-                        .style(|_, _| button::Style {
-                            background: Some(Background::Color(BG_SURFACE)),
-                            border: Border {
-                                radius: 8.0.into(),
-                                ..Border::default()
-                            },
-                            ..button::Style::default()
-                        }),
-                    button(text(format!("Open {}", req.scheme)).size(12.5).color(TEXT_PRIMARY))
-                        .on_press(Message::ConfirmExternalProtocol)
                         .padding([7, 16])
-                        .style(|_, _| button::Style {
-                            background: Some(Background::Color(ACCENT)),
+                        .style(|_, status| button::Style {
+                            background: Some(Background::Color(if matches!(
+                                status,
+                                button::Status::Hovered
+                            ) {
+                                Color::from_rgb8(0x28, 0x2c, 0x3a)
+                            } else {
+                                Color::from_rgb8(0x1f, 0x22, 0x2d)
+                            })),
                             border: Border {
-                                radius: 8.0.into(),
-                                ..Border::default()
+                                color: Color::from_rgb8(0x52, 0x56, 0x6a),
+                                width: 1.0,
+                                radius: 999.0.into(),
                             },
                             ..button::Style::default()
                         }),
+                    button(text("Open Link").size(12.5).color(Color::BLACK))
+                        .on_press(Message::ConfirmExternalProtocol)
+                        .padding([7, 18])
+                        .style(|_, status| Self::accent_btn_style(status, 999.0)),
                 ]
                 .spacing(8),
             ]
-            .spacing(12)
+            .spacing(14)
             .padding(20),
         )
-        .width(Length::Fixed(420.0))
+        .width(Length::Fixed(460.0))
         .style(|_| container::Style {
-            background: Some(Background::Color(BG_MENU)),
+            background: Some(Background::Color(Color::from_rgb8(0x18, 0x1a, 0x22))),
             border: Border {
-                color: BORDER_SUBTLE,
+                color: Color::from_rgb8(0x2c, 0x30, 0x3e),
                 width: 1.0,
                 radius: 14.0.into(),
             },
@@ -1677,6 +1667,294 @@ impl ShoclawApp {
             )
             .on_press(Message::DismissExternalProtocol)
             .into(),
+        )
+    }
+
+    /// Live Site Permission Prompt Modal (Camera, Microphone, Notifications, Location, Clipboard).
+    pub(super) fn view_site_permission_modal(&self) -> Option<Element<'_, Message>> {
+        let req = self.pending_site_permission.as_ref()?;
+        let action_desc = if req.media_mask == 3 {
+            "use your camera and microphone"
+        } else {
+            match req.kind {
+                crate::storage::SitePermissionKind::Camera => "use your camera",
+                crate::storage::SitePermissionKind::Microphone => "use your microphone",
+                crate::storage::SitePermissionKind::Notifications => "send notifications",
+                crate::storage::SitePermissionKind::Location => "access your location",
+                crate::storage::SitePermissionKind::Clipboard => "read & write clipboard",
+            }
+        };
+
+        let card = container(
+            column![
+                text(format!("Allow {} to {}?", req.host, action_desc))
+                    .size(14.5)
+                    .color(TEXT_PRIMARY),
+                checkbox("Remember this decision", req.remember)
+                    .on_toggle(Message::TogglePermissionRemember)
+                    .size(16)
+                    .style(Self::themed_checkbox_style(self.ui_accent())),
+                row![
+                    Space::with_width(Length::Fill),
+                    button(text("Block").size(12.5).color(TEXT_PRIMARY))
+                        .on_press(Message::ResolveSitePermission(false))
+                        .padding([7, 16])
+                        .style(|_, status| button::Style {
+                            background: Some(Background::Color(if matches!(
+                                status,
+                                button::Status::Hovered
+                            ) {
+                                Color::from_rgb8(0x28, 0x2c, 0x3a)
+                            } else {
+                                Color::from_rgb8(0x20, 0x23, 0x2e)
+                            })),
+                            border: Border {
+                                color: Color::from_rgb8(0x3a, 0x3f, 0x4e),
+                                width: 1.0,
+                                radius: 999.0.into(),
+                            },
+                            ..button::Style::default()
+                        }),
+                    button(text("Allow").size(12.5).color(Color::BLACK))
+                        .on_press(Message::ResolveSitePermission(true))
+                        .padding([7, 18])
+                        .style(|_, status| Self::accent_btn_style(status, 999.0)),
+                ]
+                .spacing(8),
+            ]
+            .spacing(12)
+            .padding(18),
+        )
+        .width(Length::Fixed(390.0))
+        .style(|_| container::Style {
+            background: Some(Background::Color(Color::from_rgb8(0x18, 0x1a, 0x22))),
+            border: Border {
+                color: Color::from_rgb8(0x2c, 0x30, 0x3e),
+                width: 1.0,
+                radius: 12.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+        Some(
+            container(card)
+                .padding(iced::Padding {
+                    top: 46.0,
+                    left: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                })
+                .width(Length::Fill)
+                .center_x(Length::Fill)
+                .into(),
+        )
+    }
+
+    /// Hamburger (≡) App Menu Popover matching v0.9.0.
+    pub(super) fn view_app_menu_overlay(&self) -> Option<Element<'_, Message>> {
+        if !self.app_menu_open {
+            return None;
+        }
+        let pop_bg = Color::from_rgb8(0x18, 0x1a, 0x22);
+        let pop_border = Color::from_rgb8(0x2c, 0x30, 0x3e);
+        let divider = || {
+            container(
+                container(Space::new(Length::Fill, Length::Fixed(1.0))).style(|_| container::Style {
+                    background: Some(Background::Color(Color::from_rgb8(0x26, 0x2a, 0x36))),
+                    ..container::Style::default()
+                }),
+            )
+            .padding([4, 6])
+        };
+        let row_btn = |label: &'static str, hint: &'static str, msg: Message| -> Element<'_, Message> {
+            button(
+                row![
+                    text(label).size(12.5).color(Color::from_rgb8(0xe4, 0xe4, 0xe7)),
+                    Space::with_width(Length::Fill),
+                    text(hint).size(11).color(TEXT_MUTED),
+                ]
+                .align_y(Alignment::Center),
+            )
+            .on_press(msg)
+            .padding([7, 12])
+            .width(Length::Fill)
+            .style(|_, status| button::Style {
+                background: if matches!(status, button::Status::Hovered) {
+                    Some(Background::Color(Color::from_rgb8(0x24, 0x28, 0x34)))
+                } else {
+                    None
+                },
+                border: Border {
+                    radius: 6.0.into(),
+                    ..Border::default()
+                },
+                ..button::Style::default()
+            })
+            .into()
+        };
+
+        let zoom_pct = (1.2_f64.powf(self.zoom_level) * 100.0).round() as i32;
+        let zoom_row = row![
+            text("Zoom").size(12.5).color(Color::from_rgb8(0xe4, 0xe4, 0xe7)),
+            Space::with_width(Length::Fill),
+            button(text("−").size(13).color(TEXT_MUTED))
+                .on_press(Message::ZoomOut)
+                .padding([3, 8])
+                .style(|_, status| button::Style {
+                    background: if matches!(status, button::Status::Hovered) {
+                        Some(Background::Color(Color::from_rgb8(0x24, 0x28, 0x34)))
+                    } else {
+                        None
+                    },
+                    border: Border {
+                        radius: 6.0.into(),
+                        ..Border::default()
+                    },
+                    ..button::Style::default()
+                }),
+            button(text(format!("{}%", zoom_pct)).size(12).color(TEXT_MUTED))
+                .on_press(Message::ZoomReset)
+                .padding([3, 8])
+                .style(|_, status| button::Style {
+                    background: if matches!(status, button::Status::Hovered) {
+                        Some(Background::Color(Color::from_rgb8(0x24, 0x28, 0x34)))
+                    } else {
+                        None
+                    },
+                    border: Border {
+                        radius: 6.0.into(),
+                        ..Border::default()
+                    },
+                    ..button::Style::default()
+                }),
+            button(text("+").size(13).color(TEXT_MUTED))
+                .on_press(Message::ZoomIn)
+                .padding([3, 8])
+                .style(|_, status| button::Style {
+                    background: if matches!(status, button::Status::Hovered) {
+                        Some(Background::Color(Color::from_rgb8(0x24, 0x28, 0x34)))
+                    } else {
+                        None
+                    },
+                    border: Border {
+                        radius: 6.0.into(),
+                        ..Border::default()
+                    },
+                    ..button::Style::default()
+                }),
+        ]
+        .padding([4, 12])
+        .align_y(Alignment::Center);
+
+        let col = column![
+            row_btn("New Tab", "Ctrl+T", Message::NewTab),
+            row_btn("Split View", "Ctrl+Shift+S", Message::ToggleSplitView),
+            divider(),
+            row_btn("History", "Ctrl+H", Message::ToggleHistoryDrawer),
+            row_btn("Bookmarks", "Ctrl+Shift+O", Message::ToggleBookmarksDrawer),
+            row_btn("Downloads", "Ctrl+J", Message::OpenInternalPage("shoclaw://downloads".to_string())),
+            row_btn("Passwords", "", Message::TogglePasswordsDrawer),
+            divider(),
+            row_btn("Find in Page...", "Ctrl+F", Message::OpenFindBar),
+            row_btn("Translate Page...", "", Message::ToggleTranslatePopover),
+            zoom_row,
+            divider(),
+            row_btn("Developer Tools", "F12", Message::ToggleDevTools),
+            row_btn("Responsive Mode", "Ctrl+Shift+M", Message::ToggleResponsiveMode),
+            divider(),
+            row_btn("Settings", "Ctrl+,", Message::OpenInternalPage("shoclaw://settings".to_string())),
+            row_btn("Quit", "Ctrl+Q", Message::CloseWindow),
+        ]
+        .spacing(2)
+        .padding(8)
+        .width(Length::Fixed(260.0));
+
+        let card = container(col).style(move |_| container::Style {
+            background: Some(Background::Color(pop_bg)),
+            border: Border {
+                color: pop_border,
+                width: 1.0,
+                radius: 12.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+        let (card_left, arrow_left) =
+            self.popover_horizontal_placement(260.0, (self.window_width - 135.0).max(200.0));
+        let top_y = self.popover_top_y();
+        let pop = column![
+            container(PopoverArrow::up(pop_bg, pop_border))
+                .width(Length::Fixed(260.0))
+                .padding(iced::Padding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: arrow_left,
+                }),
+            card,
+        ]
+        .spacing(0);
+
+        Some(
+            mouse_area(
+                container(pop)
+                    .padding(iced::Padding {
+                        top: top_y,
+                        right: 0.0,
+                        bottom: 16.0,
+                        left: card_left,
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            )
+            .on_press(Message::CloseOverlays)
+            .into(),
+        )
+    }
+
+    /// Floating Find-in-Page Bar (`Ctrl+F` or Menu).
+    pub(super) fn view_find_bar_overlay(&self) -> Option<Element<'_, Message>> {
+        if !self.find_bar_open {
+            return None;
+        }
+        let bar = container(
+            row![
+                text_input("Find in page...", &self.find_query)
+                    .id(self.find_input_id.clone())
+                    .on_input(Message::FindQueryChanged)
+                    .on_submit(Message::FindNext(true))
+                    .padding([5, 10])
+                    .size(12.5)
+                    .width(Length::Fixed(200.0)),
+                Self::svg_btn(self.icons.chevron_up.clone(), 11.0, Message::FindNext(false), true),
+                Self::svg_btn(self.icons.chevron_down.clone(), 11.0, Message::FindNext(true), true),
+                Self::svg_btn(self.icons.close.clone(), 11.0, Message::CloseFindBar, true),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .padding(6),
+        )
+        .style(|_| container::Style {
+            background: Some(Background::Color(Color::from_rgb8(0x18, 0x1a, 0x22))),
+            border: Border {
+                color: Color::from_rgb8(0x2c, 0x30, 0x3e),
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+        Some(
+            container(bar)
+                .padding(iced::Padding {
+                    top: 46.0,
+                    right: 20.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+                .width(Length::Fill)
+                .align_x(iced::alignment::Horizontal::Right)
+                .into(),
         )
     }
 
@@ -2005,20 +2283,33 @@ impl ShoclawApp {
                 .on_press(Message::ConfirmAddShortcut)
                 .padding([9, 16])
                 .width(Length::Fill)
-                .style(|_, status| button::Style {
-                    background: Some(Background::Color(if matches!(
-                        status,
-                        button::Status::Hovered
-                    ) {
-                        Color::from_rgb8(0xfb, 0x92, 0x3c)
-                    } else {
-                        ACCENT
-                    })),
-                    border: Border {
-                        radius: 9.0.into(),
-                        ..Border::default()
+                .style(|_, status| match status {
+                    button::Status::Hovered => button::Style {
+                        background: Some(Background::Color(Color::from_rgb8(0xff, 0x8c, 0x2b))),
+                        border: Border {
+                            color: Color::from_rgb8(0xfd, 0xba, 0x74),
+                            width: 1.0,
+                            radius: 9.0.into(),
+                        },
+                        ..button::Style::default()
                     },
-                    ..button::Style::default()
+                    button::Status::Pressed => button::Style {
+                        background: Some(Background::Color(Color::from_rgb8(0xea, 0x58, 0x0c))),
+                        border: Border {
+                            color: Color::from_rgb8(0xc2, 0x41, 0x0c),
+                            width: 1.0,
+                            radius: 9.0.into(),
+                        },
+                        ..button::Style::default()
+                    },
+                    _ => button::Style {
+                        background: Some(Background::Color(ACCENT)),
+                        border: Border {
+                            radius: 9.0.into(),
+                            ..Border::default()
+                        },
+                        ..button::Style::default()
+                    },
                 }),
             ]
             .spacing(10)

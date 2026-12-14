@@ -39,6 +39,20 @@ pub struct GeneralConfig {
     pub bookmarks_bar_mode: String,
     #[serde(default = "default_true")]
     pub show_other_bookmarks: bool,
+    #[serde(default)]
+    pub devtools_bottom: bool,
+    #[serde(default = "default_devtools_width")]
+    pub devtools_width: f32,
+    #[serde(default = "default_devtools_height")]
+    pub devtools_height: f32,
+}
+
+fn default_devtools_width() -> f32 {
+    460.0
+}
+
+fn default_devtools_height() -> f32 {
+    310.0
 }
 
 fn default_bookmarks_bar_mode() -> String {
@@ -64,8 +78,15 @@ impl Default for GeneralConfig {
             show_bookmarks_bar: true,
             bookmarks_bar_mode: default_bookmarks_bar_mode(),
             show_other_bookmarks: true,
+            devtools_bottom: false,
+            devtools_width: default_devtools_width(),
+            devtools_height: default_devtools_height(),
         }
     }
+}
+
+fn default_sidebar_expanded_width() -> f32 {
+    224.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +97,8 @@ pub struct SidebarConfig {
     pub position_right: bool,
     #[serde(default)]
     pub horizontal_rail_open: bool,
+    #[serde(default = "default_sidebar_expanded_width")]
+    pub expanded_width: f32,
     #[serde(default = "default_true")]
     pub show_bookmarks: bool,
     #[serde(default = "default_true")]
@@ -92,6 +115,7 @@ impl Default for SidebarConfig {
             expand_on_hover: false,
             position_right: false,
             horizontal_rail_open: false,
+            expanded_width: default_sidebar_expanded_width(),
             show_bookmarks: true,
             show_history: true,
             show_passwords: true,
@@ -158,6 +182,8 @@ fn default_two() -> usize {
 pub struct StartpageConfig {
     #[serde(default = "default_wallpaper")]
     pub wallpaper: String,
+    #[serde(default)]
+    pub custom_wallpapers: Vec<String>,
     #[serde(default = "default_true")]
     pub show_logo: bool,
     #[serde(default = "default_true")]
@@ -184,6 +210,7 @@ impl Default for StartpageConfig {
     fn default() -> Self {
         Self {
             wallpaper: default_wallpaper(),
+            custom_wallpapers: Vec::new(),
             show_logo: true,
             show_search: true,
             show_shortcuts: true,

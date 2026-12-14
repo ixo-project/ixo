@@ -135,11 +135,31 @@ fn parse_hex_rgb(hex: &str) -> Option<(u8, u8, u8)> {
 /// is `None`, which double-premultiplies antialiased edges (dark halo + jagged strokes).
 /// Pre-rasterizing once into `image::Handle::from_rgba` gives true straight alpha
 /// and GPU `FilterMethod::Linear` downsampling from 2x -> 1x (4x supersampled AA).
+fn icon_cache() -> &'static std::sync::Mutex<
+    std::collections::HashMap<(String, Option<(u8, u8, u8)>, u32), iced::widget::image::Handle>,
+> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<
+            std::collections::HashMap<
+                (String, Option<(u8, u8, u8)>, u32),
+                iced::widget::image::Handle,
+            >,
+        >,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
 fn rasterize_svg_to_image(
     svg_src: &str,
     display_px: u32,
     mono_rgb: Option<(u8, u8, u8)>,
 ) -> iced::widget::image::Handle {
+    let key = (svg_src.to_string(), mono_rgb, display_px);
+    if let Ok(guard) = icon_cache().lock() {
+        if let Some(cached) = guard.get(&key) {
+            return cached.clone();
+        }
+    }
     let ss = (display_px * 2).max(24);
     let opts = resvg::usvg::Options::default();
     let Ok(tree) = resvg::usvg::Tree::from_str(svg_src, &opts) else {
@@ -215,7 +235,11 @@ fn rasterize_svg_to_image(
         }
     }
 
-    iced::widget::image::Handle::from_rgba(ss, ss, rgba)
+    let handle = iced::widget::image::Handle::from_rgba(ss, ss, rgba);
+    if let Ok(mut guard) = icon_cache().lock() {
+        guard.insert(key, handle.clone());
+    }
+    handle
 }
 
 pub fn icon_handle(svg: &str, px: u32) -> iced::widget::image::Handle {
