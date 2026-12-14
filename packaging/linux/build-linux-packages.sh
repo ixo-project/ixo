@@ -159,11 +159,14 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     DEB_VER="$(echo "$VERSION" | sed 's/-/~/g')"
     DEB_ROOT="$OUT_DIR/deb_root"
     mkdir -p "$DEB_ROOT/DEBIAN" "$DEB_ROOT/opt/shoclaw" "$DEB_ROOT/usr/bin" \
-             "$DEB_ROOT/usr/share/applications" "$DEB_ROOT/usr/share/icons/hicolor/128x128/apps"
+             "$DEB_ROOT/usr/share/applications" "$DEB_ROOT/usr/share/icons/hicolor/128x128/apps" \
+             "$DEB_ROOT/usr/share/pixmaps"
     cp -a "$STAGE_DIR/." "$DEB_ROOT/opt/shoclaw/"
     ln -sf /opt/shoclaw/shoclaw "$DEB_ROOT/usr/bin/shoclaw"
-    cp "$ROOT_DIR/packaging/linux/shoclaw.desktop" "$DEB_ROOT/usr/share/applications/shoclaw.desktop"
+    sed 's|^Icon=shoclaw$|Icon=/usr/share/icons/hicolor/128x128/apps/shoclaw.png|' \
+        "$ROOT_DIR/packaging/linux/shoclaw.desktop" > "$DEB_ROOT/usr/share/applications/shoclaw.desktop"
     cp "$ROOT_DIR/assets/logo_128.png" "$DEB_ROOT/usr/share/icons/hicolor/128x128/apps/shoclaw.png"
+    cp "$ROOT_DIR/assets/logo_128.png" "$DEB_ROOT/usr/share/pixmaps/shoclaw.png"
 
     cat > "$DEB_ROOT/DEBIAN/control" << EOF
 Package: shoclaw
@@ -186,6 +189,7 @@ if [ -f /opt/shoclaw/chrome-sandbox ]; then
     chmod 4755 /opt/shoclaw/chrome-sandbox || true
 fi
 update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
 EOF
     chmod 755 "$DEB_ROOT/DEBIAN/postinst"
 

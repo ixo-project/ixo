@@ -54,8 +54,12 @@ Write-Host "[Package] CEF dir: $CefDir"
 if (Test-Path $OutDir) { Remove-Item -Recurse -Force $OutDir }
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 
-# 1. Stage clean binary + CEF runtime files ONLY
+# 1. Stage clean binary + icon + CEF runtime files ONLY
 Copy-Item $BinPath (Join-Path $StageDir "shoclaw.exe")
+$IconSrc = Join-Path $RootDir "assets\shoclaw.ico"
+if (Test-Path $IconSrc) {
+    Copy-Item $IconSrc (Join-Path $StageDir "shoclaw.ico")
+}
 
 $CefPatterns = @(
     "*.dll",
