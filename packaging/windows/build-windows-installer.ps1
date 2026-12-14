@@ -105,14 +105,20 @@ Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $ZipPath -Forc
 Write-Host "[OK] Built $ZipPath"
 
 # 4. Build Inno Setup wizard installer (.exe) when ISCC is available
-$Iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue
-if (-not $Iscc) {
+$IsccPath = $null
+$IsccCmd = Get-Command iscc.exe -ErrorAction SilentlyContinue
+if ($IsccCmd) {
+    $IsccPath = $IsccCmd.Source
+} else {
     $DefaultIscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-    if (Test-Path $DefaultIscc) { $Iscc = Get-Item $DefaultIscc }
+    if (Test-Path $DefaultIscc) { $IsccPath = $DefaultIscc }
 }
-if ($Iscc) {
+if ($IsccPath) {
     $IssPath = Join-Path $RootDir "packaging\windows\shoclaw.iss"
-    & $Iscc.FullName "/DAppVersion=$Version" "/DStageDir=$StageDir" "/DOutDir=$OutDir" $IssPath
+    & $IsccPath "/DAppVersion=$Version" "/DStageDir=$StageDir" "/DOutDir=$OutDir" $IssPath
+    if ($LASTEXITCODE -ne 0) {
+        throw "[Error] Inno Setup (ISCC) failed with exit code $LASTEXITCODE"
+    }
     $SetupExe = Join-Path $OutDir "Shoclaw-Setup-$Version-x64.exe"
     if ((Test-Path $SetupExe) -and $env:WINDOWS_SIGN_PFX -and $env:WINDOWS_SIGN_PASSWORD) {
         $SignTool = Get-Command signtool.exe -ErrorAction SilentlyContinue
