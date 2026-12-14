@@ -291,85 +291,42 @@ impl CefGpuPipeline {
             entry.last_used = self.use_counter;
             if entry.last_gen != fb.generation || needs_create {
                 let stride = (fb.width * 4) as usize;
-                let total_px = (fb.width as u64) * (fb.height as u64);
-                let dirty_px: u64 = fb
-                    .dirty_rects
-                    .iter()
-                    .map(|&(_, _, rw, rh)| (rw as u64) * (rh as u64))
-                    .sum();
-                let use_subrects = !needs_create
+                let (y0, rows, data) = if !needs_create
                     && !fb.full_dirty
-                    && !fb.dirty_rects.is_empty()
-                    && total_px > 0
-                    && dirty_px * 100 < total_px * 65;
-
-                if use_subrects {
-                    for &(rx, ry, rw, rh) in &fb.dirty_rects {
-                        if rw == 0 || rh == 0 || rx + rw > fb.width || ry + rh > fb.height {
-                            continue;
-                        }
-                        let start = (ry as usize) * stride + (rx as usize) * 4;
-                        let end = ((ry + rh - 1) as usize) * stride + ((rx + rw) as usize) * 4;
-                        if end <= fb.bgra.len() {
-                            queue.write_texture(
-                                wgpu::ImageCopyTexture {
-                                    texture: &entry.texture,
-                                    mip_level: 0,
-                                    origin: wgpu::Origin3d { x: rx, y: ry, z: 0 },
-                                    aspect: wgpu::TextureAspect::All,
-                                },
-                                &fb.bgra[start..end],
-                                wgpu::ImageDataLayout {
-                                    offset: 0,
-                                    bytes_per_row: Some(fb.width * 4),
-                                    rows_per_image: Some(rh),
-                                },
-                                wgpu::Extent3d {
-                                    width: rw,
-                                    height: rh,
-                                    depth_or_array_layers: 1,
-                                },
-                            );
-                        }
-                    }
-                } else {
-                    let (y0, rows, data) = if !needs_create
-                        && !fb.full_dirty
-                        && fb.dirty_y_min < fb.dirty_y_max
-                        && fb.dirty_y_max <= fb.height
-                    {
-                        let y0 = fb.dirty_y_min;
-                        let y1 = fb.dirty_y_max;
-                        let off = (y0 as usize) * stride;
-                        let end = (y1 as usize) * stride;
-                        if end <= fb.bgra.len() {
-                            (y0, y1 - y0, &fb.bgra[off..end])
-                        } else {
-                            (0, fb.height, fb.bgra.as_slice())
-                        }
+                    && fb.dirty_y_min < fb.dirty_y_max
+                    && fb.dirty_y_max <= fb.height
+                {
+                    let y0 = fb.dirty_y_min;
+                    let y1 = fb.dirty_y_max;
+                    let off = (y0 as usize) * stride;
+                    let end = (y1 as usize) * stride;
+                    if end <= fb.bgra.len() {
+                        (y0, y1 - y0, &fb.bgra[off..end])
                     } else {
                         (0, fb.height, fb.bgra.as_slice())
-                    };
-                    queue.write_texture(
-                        wgpu::ImageCopyTexture {
-                            texture: &entry.texture,
-                            mip_level: 0,
-                            origin: wgpu::Origin3d { x: 0, y: y0, z: 0 },
-                            aspect: wgpu::TextureAspect::All,
-                        },
-                        data,
-                        wgpu::ImageDataLayout {
-                            offset: 0,
-                            bytes_per_row: Some(fb.width * 4),
-                            rows_per_image: Some(rows),
-                        },
-                        wgpu::Extent3d {
-                            width: fb.width,
-                            height: rows,
-                            depth_or_array_layers: 1,
-                        },
-                    );
-                }
+                    }
+                } else {
+                    (0, fb.height, fb.bgra.as_slice())
+                };
+                queue.write_texture(
+                    wgpu::ImageCopyTexture {
+                        texture: &entry.texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x: 0, y: y0, z: 0 },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    data,
+                    wgpu::ImageDataLayout {
+                        offset: 0,
+                        bytes_per_row: Some(fb.width * 4),
+                        rows_per_image: Some(rows),
+                    },
+                    wgpu::Extent3d {
+                        width: fb.width,
+                        height: rows,
+                        depth_or_array_layers: 1,
+                    },
+                );
                 entry.last_gen = fb.generation;
                 entry.edge_rgb = fb.edge_rgb;
                 fb.dirty_y_min = u32::MAX;

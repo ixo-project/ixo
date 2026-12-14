@@ -262,6 +262,73 @@ impl FrameBuffer {
     }
 }
 
+fn show_desktop_notification(title: &str, body: &str) {
+    let title_s = title.trim().to_string();
+    let body_s = body.trim().to_string();
+    if title_s.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        #[cfg(target_os = "linux")]
+        {
+            let mut cmd = std::process::Command::new("notify-send");
+            cmd.args(["-a", "Shoclaw Browser", "-i", "shoclaw", "--", &title_s]);
+            if !body_s.is_empty() {
+                cmd.arg(&body_s);
+            }
+            let _ = cmd.output();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+            let script = format!(
+                "display notification \"{}\" with title \"{}\"",
+                esc(&body_s),
+                esc(&title_s)
+            );
+            let _ = std::process::Command::new("osascript")
+                .args(["-e", &script])
+                .output();
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let _ = (&title_s, &body_s);
+        }
+    });
+}
+
+pub fn read_os_clipboard_image_png() -> Option<Vec<u8>> {
+    #[cfg(target_os = "linux")]
+    {
+        const PNG_SIG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            if let Ok(out) = std::process::Command::new("wl-paste")
+                .args(["--no-newline", "--type", "image/png"])
+                .output()
+            {
+                if out.status.success() && out.stdout.starts_with(PNG_SIG) {
+                    return Some(out.stdout);
+                }
+            }
+        }
+        if std::env::var_os("DISPLAY").is_some() {
+            if let Ok(out) = std::process::Command::new("xclip")
+                .args(["-selection", "clipboard", "-t", "image/png", "-o"])
+                .output()
+            {
+                if out.status.success() && out.stdout.starts_with(PNG_SIG) {
+                    return Some(out.stdout);
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
 pub fn init_platform_env() {
     #[cfg(target_os = "linux")]
     if std::env::var_os("__NV_DISABLE_EXPLICIT_SYNC").is_none() {
@@ -309,11 +376,6 @@ wrap_app! {
                     );
                 }
                 cmd.append_switch(Some(&CefString::from("process-per-site")));
-                cmd.append_switch(Some(&CefString::from("enable-low-end-device-mode")));
-                cmd.append_switch_with_value(
-                    Some(&CefString::from("force-gpu-mem-available-mb")),
-                    Some(&CefString::from("128")),
-                );
                 cmd.append_switch(Some(&CefString::from("disable-gpu-shader-disk-cache")));
                 cmd.append_switch(Some(&CefString::from("disable-field-trial-config")));
                 cmd.append_switch_with_value(
@@ -912,11 +974,11 @@ wrap_display_handler! {
             icon_urls: Option<&mut CefStringList>,
         ) {
             if let Some(list) = icon_urls {
-                if let Some(icon_url) = list
-                    .clone()
-                    .into_iter()
-                    .find(|u| u.starts_with("http://") || u.starts_with("https://"))
-                {
+                if let Some(icon_url) = list.clone().into_iter().find(|u| {
+                    u.starts_with("http://")
+                        || u.starts_with("https://")
+                        || u.starts_with("data:image/")
+                }) {
                     let _ = self.tx.send(EngineEvent::FaviconChanged {
                         tab_id: self.tab_id,
                         icon_url,
@@ -941,6 +1003,43 @@ wrap_display_handler! {
                     tab_id: self.tab_id,
                     playing,
                 });
+                return 1;
+            }
+            if let Some(host_raw) = text.strip_prefix("__SHOCLAW_NOTIF_REQ__:") {
+                let host = host_raw.trim().to_ascii_lowercase();
+                if !host.is_empty() {
+                    let prefs = SitePrefsStore::load();
+                    if prefs.permission(&host, SitePermissionKind::Notifications)
+                        == PermissionState::Ask
+                    {
+                        let pid = NEXT_PERM_PROMPT_ID.fetch_add(1, Ordering::Relaxed);
+                        let _ = self.tx.send(EngineEvent::RequestSitePermission {
+                            prompt_id: pid,
+                            host,
+                            kind: SitePermissionKind::Notifications,
+                            media_mask: 0,
+                        });
+                    }
+                }
+                return 1;
+            }
+            if let Some(notif_payload) = text.strip_prefix("__SHOCLAW_NOTIF_SHOW__:") {
+                #[derive(serde::Deserialize)]
+                struct WebNotif {
+                    host: String,
+                    title: String,
+                    #[serde(default)]
+                    body: String,
+                }
+                if let Ok(n) = serde_json::from_str::<WebNotif>(notif_payload) {
+                    let prefs = SitePrefsStore::load();
+                    if !n.title.is_empty()
+                        && prefs.permission(&n.host, SitePermissionKind::Notifications)
+                            == PermissionState::Allow
+                    {
+                        show_desktop_notification(&n.title, &n.body);
+                    }
+                }
                 return 1;
             }
             if let Some(pw_payload) = text.strip_prefix("__SHOCLAW_PW__:") {
@@ -1445,6 +1544,79 @@ wrap_load_handler! {
             );
             f.execute_java_script(Some(&scrollbar_js), Some(&empty), 0);
             if let Some(host) = crate::filter::extract_host_lower(&url) {
+                let init_perm = match SitePrefsStore::load()
+                    .permission(&host, SitePermissionKind::Notifications)
+                {
+                    PermissionState::Allow => "granted",
+                    PermissionState::Block => "denied",
+                    PermissionState::Ask => "default",
+                };
+                let notif_js_str = format!(
+                    r#"(function(){{
+                        if (window.__shoclawNotifHooked) {{
+                            if (window.__shoclawSetNotifPerm) window.__shoclawSetNotifPerm('{init_perm}');
+                            return;
+                        }}
+                        window.__shoclawNotifHooked = true;
+                        let perm = '{init_perm}';
+                        const resolvers = [];
+                        window.__shoclawSetNotifPerm = function(p) {{
+                            perm = p;
+                            while (resolvers.length) {{
+                                const r = resolvers.shift();
+                                try {{ r(p); }} catch (_) {{}}
+                            }}
+                        }};
+                        function ShoclawNotification(title, options) {{
+                            this.title = String(title || '');
+                            this.body = options && options.body ? String(options.body) : '';
+                            this.close = function() {{}};
+                            if (perm === 'granted') {{
+                                try {{
+                                    console.log('__SHOCLAW_NOTIF_SHOW__:' + JSON.stringify({{
+                                        host: location.hostname || '',
+                                        title: this.title,
+                                        body: this.body
+                                    }}));
+                                }} catch (_) {{}}
+                            }}
+                        }}
+                        Object.defineProperty(ShoclawNotification, 'permission', {{
+                            get: function() {{ return perm; }},
+                            configurable: true
+                        }});
+                        ShoclawNotification.requestPermission = function(cb) {{
+                            return new Promise(function(resolve) {{
+                                const done = function(p) {{
+                                    if (typeof cb === 'function') {{
+                                        try {{ cb(p); }} catch (_) {{}}
+                                    }}
+                                    resolve(p);
+                                }};
+                                if (perm !== 'default') {{
+                                    done(perm);
+                                    return;
+                                }}
+                                resolvers.push(done);
+                                try {{
+                                    console.log('__SHOCLAW_NOTIF_REQ__:' + (location.hostname || ''));
+                                }} catch (_) {{}}
+                            }});
+                        }};
+                        try {{
+                            Object.defineProperty(window, 'Notification', {{
+                                value: ShoclawNotification,
+                                configurable: true,
+                                writable: true
+                            }});
+                        }} catch (_) {{
+                            window.Notification = ShoclawNotification;
+                        }}
+                    }})();"#,
+                );
+                let notif_js = CefString::from(notif_js_str.as_str());
+                f.execute_java_script(Some(&notif_js), Some(&empty), 0);
+
                 if crate::filter::is_global_shield_enabled()
                     && crate::filter::is_shield_enabled_for_host(&host)
                 {
@@ -2022,6 +2194,55 @@ impl CefTabHandle {
                 ke.unmodified_character = ch;
                 ke.modifiers = modifiers;
                 host.send_key_event(Some(&ke));
+            }
+        }
+    }
+
+    pub fn paste_png_image(&self, png_bytes: &[u8]) {
+        use base64::Engine as _;
+        if png_bytes.is_empty() {
+            return;
+        }
+        let b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes);
+        let js = format!(
+            r#"(function(){{
+                try {{
+                    const raw = atob('{b64}');
+                    const arr = new Uint8Array(raw.length);
+                    for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+                    const file = new File([arr], 'screenshot.png', {{ type: 'image/png' }});
+                    const dt = new DataTransfer();
+                    dt.items.add(file);
+                    const ev = new ClipboardEvent('paste', {{
+                        bubbles: true,
+                        cancelable: true,
+                        clipboardData: dt
+                    }});
+                    const target = document.activeElement || document.body;
+                    if (target) target.dispatchEvent(ev);
+                }} catch (_) {{}}
+            }})();"#,
+        );
+        if let Some(b) = self.browser.borrow().as_ref() {
+            if let Some(frame) = b.main_frame() {
+                let code = CefString::from(js.as_str());
+                let empty = CefString::from("");
+                frame.execute_java_script(Some(&code), Some(&empty), 0);
+            }
+        }
+    }
+
+    pub fn resolve_notification_permission(&self, allowed: bool) {
+        let state = if allowed { "granted" } else { "denied" };
+        let js = format!(
+            "if (window.__shoclawSetNotifPerm) window.__shoclawSetNotifPerm('{}');",
+            state
+        );
+        if let Some(b) = self.browser.borrow().as_ref() {
+            if let Some(frame) = b.main_frame() {
+                let code = CefString::from(js.as_str());
+                let empty = CefString::from("");
+                frame.execute_java_script(Some(&code), Some(&empty), 0);
             }
         }
     }
