@@ -21,11 +21,16 @@ fi
 find_cef_dir() {
     local search_roots=()
     [[ -n "${CEF_PATH:-}" ]] && search_roots+=("$CEF_PATH")
-    search_roots+=("$HOME/.local/share/cef" "$ROOT_DIR/target/release")
+    search_roots+=(
+        "$ROOT_DIR/.cef-sdk"
+        "$HOME/.local/share/cef"
+        "$ROOT_DIR/target/release"
+        "$ROOT_DIR/target/release/build"
+    )
     for root in "${search_roots[@]}"; do
         [[ -d "$root" ]] || continue
         local found
-        found="$(find "$root" -maxdepth 3 -name 'libcef.so' -print -quit 2>/dev/null || true)"
+        found="$(find "$root" -maxdepth 5 -name 'libcef.so' -print -quit 2>/dev/null || true)"
         if [[ -n "$found" ]]; then
             dirname "$found"
             return 0

@@ -11,6 +11,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
   SHOCLAW_RELEASE_BUILD: "1"
+  CEF_PATH: ${{ github.workspace }}/.cef-sdk
 
 jobs:
   build-and-test:
@@ -55,7 +56,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-            ~/.local/share/cef
+            .cef-sdk
           key: ${{ runner.os }}-shoclaw-cef-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-shoclaw-cef-

@@ -27,11 +27,14 @@ if (-not (Test-Path $BinPath)) {
 if (-not $CefDir) {
     $SearchRoots = @()
     if ($env:CEF_PATH) { $SearchRoots += $env:CEF_PATH }
+    $SearchRoots += (Join-Path $RootDir ".cef-sdk")
     $SearchRoots += (Join-Path $RootDir "target\release")
+    $SearchRoots += (Join-Path $RootDir "target\release\build")
+    if ($env:LOCALAPPDATA) { $SearchRoots += (Join-Path $env:LOCALAPPDATA "cef") }
     $SearchRoots += (Join-Path $env:USERPROFILE ".local\share\cef")
     foreach ($Root in $SearchRoots) {
         if (Test-Path $Root) {
-            $Found = Get-ChildItem -Path $Root -Filter "libcef.dll" -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 1
+            $Found = Get-ChildItem -Path $Root -Filter "libcef.dll" -Recurse -Depth 5 -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($Found) {
                 $CefDir = $Found.DirectoryName
                 break

@@ -1892,7 +1892,7 @@ impl CefTabHandle {
 
         #[cfg(target_os = "windows")]
         let window_info =
-            WindowInfo::default().set_as_windowless(cef::cef_dll_sys::HWND(std::ptr::null_mut()));
+            WindowInfo::default().set_as_windowless(cef::sys::HWND(std::ptr::null_mut()));
         #[cfg(target_os = "macos")]
         let window_info = WindowInfo::default().set_as_windowless(std::ptr::null_mut());
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]

@@ -20,11 +20,17 @@ fi
 find_cef_framework() {
     local search_roots=()
     [[ -n "${CEF_PATH:-}" ]] && search_roots+=("$CEF_PATH")
-    search_roots+=("$HOME/.local/share/cef" "$ROOT_DIR/target/release")
+    search_roots+=(
+        "$ROOT_DIR/.cef-sdk"
+        "$HOME/.local/share/cef"
+        "$HOME/Library/Application Support/cef"
+        "$ROOT_DIR/target/release"
+        "$ROOT_DIR/target/release/build"
+    )
     for root in "${search_roots[@]}"; do
         [[ -d "$root" ]] || continue
         local found
-        found="$(find "$root" -maxdepth 4 -name 'Chromium Embedded Framework.framework' -print -quit 2>/dev/null || true)"
+        found="$(find "$root" -maxdepth 6 -name 'Chromium Embedded Framework.framework' -print -quit 2>/dev/null || true)"
         if [[ -n "$found" ]]; then
             echo "$found"
             return 0
