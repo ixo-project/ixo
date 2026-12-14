@@ -135,6 +135,22 @@ fn decode_or_rasterize_favicon(bytes: &[u8]) -> Option<Vec<u8>> {
     pixmap.encode_png().ok()
 }
 
+fn decode_data_image_url(data_url: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    let rest = data_url.strip_prefix("data:image/")?;
+    let (meta, payload) = rest.split_once(',')?;
+    let raw = if meta.to_ascii_lowercase().contains(";base64") {
+        let cleaned: String = payload.chars().filter(|c| !c.is_whitespace()).collect();
+        base64::engine::general_purpose::STANDARD
+            .decode(cleaned.as_bytes())
+            .ok()?
+    } else {
+        percent_encoding::percent_decode_str(payload)
+            .collect::<Vec<u8>>()
+    };
+    decode_or_rasterize_favicon(&raw)
+}
+
 impl FaviconCache {
     pub fn has_handle(&self, url: &str) -> bool {
         let Some(host) = extract_host(url) else {
@@ -175,6 +191,19 @@ impl FaviconCache {
         if let Some(host) = extract_host(page_url) {
             // Evict any previous fallback handle so the real site favicon replaces it
             self.handles.remove(&host);
+            if icon_url.starts_with("data:image/") {
+                if let Some(valid_bytes) = decode_data_image_url(icon_url) {
+                    let dest = cache_path_for_host(&host);
+                    let tmp = dest.with_extension("png.tmp");
+                    if std::fs::write(&tmp, &valid_bytes).is_ok() {
+                        let _ = std::fs::rename(&tmp, &dest);
+                    }
+                    let sig = file_signature(&dest).unwrap_or(1);
+                    self.handles
+                        .insert(host, (sig, image::Handle::from_bytes(valid_bytes)));
+                }
+                return;
+            }
             self.request_download(&host, Some(icon_url.to_string()));
         }
     }
@@ -214,7 +243,6 @@ impl FaviconCache {
         let host_owned = host.to_string();
         let dest = cache_path_for_host(host);
         std::thread::spawn(move || {
-            let has_explicit = explicit_url.is_some();
             let mut candidates = Vec::new();
             if host_owned == "github.com" || host_owned.ends_with(".github.com") {
                 candidates.push("https://github.githubassets.com/favicons/favicon-dark.png".to_string());
@@ -226,12 +254,10 @@ impl FaviconCache {
             candidates.push(format!("https://{}/apple-touch-icon.png", host_owned));
             candidates.push(format!("https://{}/favicon.png", host_owned));
             candidates.push(format!("https://{}/favicon.ico", host_owned));
-            if !has_explicit {
-                candidates.push(format!(
-                    "https://www.google.com/s2/favicons?domain={}&sz=64",
-                    host_owned
-                ));
-            }
+            candidates.push(format!(
+                "https://www.google.com/s2/favicons?domain={}&sz=64",
+                host_owned
+            ));
             let referer = format!("https://{}/", host_owned);
             for target in candidates {
                 let Ok(out) = std::process::Command::new("curl")

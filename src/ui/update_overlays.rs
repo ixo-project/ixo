@@ -929,6 +929,18 @@ impl ShoclawApp {
                         }
                     }
                     crate::engine::respond_site_permission(req.prompt_id, allow);
+                    if req.kind == SitePermissionKind::Notifications {
+                        for tab in &self.tabs.tabs {
+                            if let Some(ref wv) = tab.webview {
+                                if crate::filter::extract_host_lower(&tab.url)
+                                    .map(|h| h == req.host)
+                                    .unwrap_or(false)
+                                {
+                                    wv.resolve_notification_permission(allow);
+                                }
+                            }
+                        }
+                    }
                 }
                 Task::none()
             }
