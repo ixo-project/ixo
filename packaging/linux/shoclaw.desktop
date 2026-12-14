@@ -1,0 +1,19 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Shoclaw Browser
+GenericName=Web Browser
+Comment=Ultra-lightweight, private, native Rust web browser
+Exec=shoclaw %U
+TryExec=shoclaw
+Icon=shoclaw
+Terminal=false
+Categories=Network;WebBrowser;
+MimeType=text/html;text/xml;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+StartupNotify=true
+StartupWMClass=shoclaw
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=Open a New Window
+Exec=shoclaw
