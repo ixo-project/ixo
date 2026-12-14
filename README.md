@@ -1,169 +1,114 @@
-<p align="center">
-  <img src="assets/logo.png" width="160" height="160" alt="Shoclaw Browser Logo" />
-</p>
+# Shoclaw Browser
 
-<h1 align="center">Shoclaw</h1>
+A native Rust web browser built with **Iced (`wgpu`)** for the desktop chrome and **CEF (Chromium Embedded Framework)** for web rendering — with zero Electron or Node.js runtime overhead.
 
-<p align="center">
-  <strong>Ultra-lightweight, customizable, and modern minimalist web browser built in Rust.</strong><br>
-  Engineered for developers who run heavy environments alongside dozens of tabs without memory thrashing.
-</p>
-
-<p align="center">
-  <a href="#overview">Overview</a> &bull;
-  <a href="#core-features">Core Features</a> &bull;
-  <a href="#architecture">Architecture</a> &bull;
-  <a href="#quickstart">Quickstart</a> &bull;
-  <a href="#configuration">Configuration</a> &bull;
-  <a href="#documentation">Documentation</a>
-</p>
+> **Status:** `v1.0.0-beta` — Active development across Linux, Windows, and macOS.
 
 ---
 
-## Overview
+## What Shoclaw Does
 
-Modern web browsers have grown into monolithic resource hogs. Running an IDE, Docker containers, language servers, and compiler toolchains alongside 30 to 50 open tabs in Chromium or Gecko-based browsers readily consumes 4 GB to 8 GB+ of RAM, causing system paging and CPU throttling.
-
-**Shoclaw** solves this problem by pairing a compiled, native Rust core with system-level WebKit rendering and an uncompromising **Aggressive Tab Hibernation Engine**. Inactive tabs beyond a configurable limit are completely dropped from RAM while preserving metadata, keeping memory usage constant regardless of tab count.
-
-### Design Principles
-* **Zero Electron:** Native Rust binary with direct OS WebKit bindings. No Node.js runtime, no V8 wrapper overhead.
-* **Instant Startup:** Cold launch time below 100 milliseconds.
-* **Full-Bleed Web Canvas:** Screen area dedicated to web content; no cluttered toolbars or thick titlebars.
-* **Aggressive Memory Guard:** Only active tabs occupy RAM. Sleeping tabs consume less than 5 KB of metadata.
-* **100% Web Compatibility:** Hardware-accelerated rendering capable of playing 4K video, complex SPAs, and streaming media via WebKit.
-
----
-
-## Core Features
-
-### 1. Aggressive Tab Hibernation Engine
-* **LRU Tab Disposal:** Only a user-defined number of tabs (`max_active_tabs`, default: 3) stay alive in memory.
-* **Zero Inactive RAM:** Background tabs beyond the limit have their underlying WebKit instances destroyed.
-* **Instant Wake-Up:** Clicking or switching to a sleeping tab instantly respawns its view from local disk cache with preserved scroll state.
-* **Audio Playback Guard:** Any background tab actively streaming audio or video is strictly exempted from hibernation.
-
-### 2. Hybrid UI System
-Adaptable interface modes configurable dynamically or via keyboard shortcuts:
-* **Hidden (Zen Maximalist):** 100% web content canvas. Window chrome and toolbars are hidden.
-* **Autohide (Smart Edge):** The vertical sidebar smoothly slides in when the cursor touches the screen's left edge and collapses when moving away.
-* **Compact (Icon Only):** A 48px fixed vertical strip displaying only tab favicons and status badges.
-* **Expanded (Full Pinned):** A 220px fixed vertical sidebar displaying tab favicons, page titles, audio indicators, and sleep status.
-
-### 3. Floating Command Palette (Raycast / Spotlight Omnibar)
-* Triggered via global keybinding (`Ctrl+K` or `Ctrl+T`).
-* Center-modal overlay with clean dark styling and background blur.
-* Supports fuzzy searching across open tabs, direct URL navigation, search engine queries, and internal action commands (e.g. `> sleep all`).
-
-### 4. Native Content Shield
-* Network-level tracker and advertisement blocker powered by the Rust `adblock` engine.
-* Drops unwanted requests before WebKit allocates DOM trees or downloads scripts, reducing memory consumption by 30% to 50%.
+- **Native Rust UI (`iced` + `wgpu`):** All browser chrome (tabs, sidebar, URL bar, popovers, startpage, settings, onboarding) is rendered natively in Rust rather than in a second Chromium/Electron instance.
+- **Tab Hibernation & Memory Controls:**
+  - Automatically unloads inactive tabs above the active-tab limit or after an idle timeout, keeping tabs open in the strip and reloading on click.
+  - **Audio Guard** prevents hibernating tabs that are actively playing audio.
+  - **Never Hibernate Sites** whitelist lets you protect sites like `web.whatsapp.com` or `discord.com` from automatic hibernation.
+  - **Normal / Eco / Auto-Eco on Battery** modes adjust frame-rate caps (matching monitor refresh rate on AC, capping at 60Hz on Eco/battery), hover previews, and active tab slots.
+- **Built-in Content Shield (`adblock-rust`):**
+  - Network-layer ad & tracker blocking powered by Brave's Rust `adblock` engine with per-site toggles and automatic background caching of EasyList & EasyPrivacy filter lists.
+- **Encrypted Local Password Vault:**
+  - Credentials are encrypted with **AES-256-GCM** using a master key stored in the native OS Keyring (Linux Secret Service/KWallet, Windows Credential Manager, macOS Keychain), with **Argon2id** hashing for Primary Password protection and CSV import/export.
+- **Crash-Safe Local Storage:**
+  - History and bookmarks are stored in a local **SQLite (WAL mode)** database (`shoclaw.db`) with automatic one-time migration from legacy JSON files.
+- **Flexible Workspace UI:**
+  - **Layouts:** Vertical sidebar, Horizontal top tabs, Compact icon rail, or Hidden (Zen) mode.
+  - **Themes & Customization:** System / Light / Dark UI & webpage color scheme, custom accent colors, startpage wallpapers, tab groups/containers, split-pane view, and docked/resizable DevTools.
+  - **First-Run Onboarding:** Lightweight native welcome flow shown once on fresh installs (`0` Chromium tabs spawned until completed).
 
 ---
 
-## Architecture
+## Honest Notes & Current Limitations
 
-Shoclaw uses a dual-layer architecture separating native process management from web rendering:
-
-```
-+--------------------------------------------------------------+
-| Shoclaw Host (Rust Native Application)                       |
-|   - Config Engine (serde / toml)                             |
-|   - Event Loop (tao)                                         |
-|   - Tab & Memory Manager (LRU Hibernation)                   |
-|   - Network Filter (adblock-rs)                              |
-+------------------------------+-------------------------------+
-                               |
-               +---------------+---------------+
-               |                               |
-               v                               v
-+------------------------------+ +-----------------------------+
-| Native UI Shell (GTK3)       | | Content Viewports           |
-|   - Floating Command Palette | |   - Active WebKit instance  |
-|   - Vertical Tab Strip       | |   - Hardware accelerated    |
-|   - Native Zero-RAM Start    | |   - Direct GPU rendering    |
-+------------------------------+ +-----------------------------+
-```
-
-| Layer | Component | Description |
-| :--- | :--- | :--- |
-| **Language** | Rust 2021 Edition | Zero-cost abstractions, memory safety, native performance. |
-| **Windowing** | `tao` | Cross-platform window and event loop management. |
-| **UI Chrome** | `gtk` (GTK3 Native) | Native Rust sidebar, startpage, and overlay command palette (zero HTML UI WebViews). |
-| **Rendering** | `wry` (WebKitGTK 4.1) | OS-native webview bindings with hardware video acceleration. |
-| **Config** | `serde` + `toml` | Human-readable configuration with automatic fallback defaults. |
+- **Chromium Engine Baseline:** Because Shoclaw renders webpages using CEF (Chromium 158), active webpages still use standard Chromium renderer memory. Shoclaw lowers total RAM compared to running many live tabs by using a native Rust UI, strict renderer caps, `was_hidden` background pausing, and automatic tab hibernation — not by replacing Blink/V8.
+- **Zero-Copy GPU Textures (`on_accelerated_paint`):** Shoclaw currently uses 2D partial dirty-rect GPU uploads (`on_paint` → `wgpu`), which works reliably across Linux, Windows, and macOS. True zero-copy DMA-BUF / DXGI / IOSurface texture import is planned for `v1.1.0` alongside an upgrade from `iced 0.13` (`wgpu 0.19`) to `iced 0.14+`.
+- **Unsigned Beta Binaries:** Pre-release builds are not yet signed with paid Windows EV/OV or Apple Developer ID certificates, so Windows SmartScreen or macOS Gatekeeper may show a first-run warning. Every release includes a `SHA256SUMS.txt` checksum file for verification.
 
 ---
 
-## Quickstart
+## Installation
 
-### Prerequisites (Linux)
-Install system development libraries for GTK3, WebKitGTK 4.1, and libsoup 3:
-- **Fedora:** `sudo dnf install webkit2gtk4.1-devel gtk3-devel libsoup3-devel`
-- **Arch Linux:** `sudo pacman -S webkit2gtk-4.1 gtk3 libsoup3`
-- **Ubuntu / Debian:** `sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev`
+Download the latest release for your OS from [GitHub Releases](https://github.com/ryhndastra/shoclaw/releases).
 
-1. **Clone the repository:**
-   ```bash
-   git clone https://github.com/ryhndastra/shoclaw.git
-   cd shoclaw
-   ```
+### Linux (x86_64)
 
-2. **Run unit tests:**
-   ```bash
-   cargo test
-   ```
+- **Fedora / RHEL / openSUSE (`.rpm`):**
+  ```bash
+  sudo dnf install ./shoclaw-*.rpm
+  ```
+- **Ubuntu / Debian / Linux Mint (`.deb`):**
+  ```bash
+  sudo apt install ./shoclaw_*_amd64.deb
+  ```
+- **Universal Tarball (`.tar.gz`, no `sudo` required):**
+  ```bash
+  tar -xzf shoclaw-*-linux-x86_64.tar.gz
+  cd shoclaw-*-linux-x86_64 && ./install.sh
+  ```
+- **AppImage (when provided):**
+  ```bash
+  chmod +x Shoclaw-*.AppImage && ./Shoclaw-*.AppImage
+  ```
 
-3. **Build and launch:**
-   ```bash
-   cargo run --release
-   ```
+### Windows (64-bit)
+
+- **Setup Wizard (recommended):** Download and run `Shoclaw-Setup-*-x64.exe`. Supports per-user or system-wide install, Start Menu shortcuts, Windows Default Apps (`http`/`https`) registration, and a clean uninstaller.
+  - *SmartScreen note:* If Windows SmartScreen warns on unsigned beta builds, click **More info → Run anyway**.
+- **Portable Archive:** Extract `shoclaw-*-windows-x86_64-portable.zip` and run `shoclaw.exe` directly without modifying the registry.
+
+### macOS
+
+1. Download `Shoclaw-*-macos-*.dmg`.
+2. Open the `.dmg` and drag **Shoclaw.app** into **Applications**.
+3. If Gatekeeper blocks an unsigned beta build on first launch, right-click **Shoclaw.app → Open** (or run `xattr -cr /Applications/Shoclaw.app`).
 
 ---
 
-## Configuration
+## Building from Source
 
-Shoclaw reads configuration from `~/.config/shoclaw/config.toml`. If absent, defaults are loaded automatically.
+### Prerequisites
 
-```toml
-[general]
-# Options: "hidden", "autohide", "compact", "expanded"
-sidebar_mode = "autohide"
-homepage = "https://duckduckgo.com"
-search_engine = "https://duckduckgo.com/?q={}"
+- **Rust** stable toolchain (`rustup`)
+- **Linux system libraries:** `libxkbcommon-dev`, `libwayland-dev`, `libvulkan-dev`, `libnss3`, `libnspr4`, `libatk1.0-0`, `libatk-bridge2.0-0`, `libcups2`, `libdrm2`, `libgbm1`, `libasound2`
+- **CEF SDK:** Automatically downloaded on build or pointed to via `CEF_PATH` (e.g. `~/.local/share/cef`)
 
-[performance]
-# Maximum tabs kept alive in RAM simultaneously
-max_active_tabs = 3
-# Inactive threshold in minutes before hibernation
-hibernate_after_minutes = 10
+### Build & Test
 
-[appearance]
-theme = "dark"
-font = "Inter"
-border_radius = "12px"
-blur_effect = true
-
-[keybindings]
-command_palette = "Ctrl+K"
-new_tab = "Ctrl+T"
-close_tab = "Ctrl+W"
-toggle_sidebar = "Ctrl+B"
-next_tab = "Ctrl+Tab"
-prev_tab = "Ctrl+Shift+Tab"
+```bash
+git clone https://github.com/ryhndastra/shoclaw.git
+cd shoclaw
+cargo test
+cargo build --release
 ```
 
+To build clean-room platform installers locally, see [packaging/README.md](packaging/README.md).
+
 ---
 
-## Documentation
+## Project Layout
 
-Detailed architectural and requirements documentation is available in the `docs/` directory:
-* [Product Requirements Document (PRD)](docs/PRD.md): Detailed specifications, personas, and metrics.
-* [System Architecture](docs/ARCHITECTURE.md): Component diagrams, state machine, and IPC protocol.
-* [Master Tasklist & Roadmap](docs/TASKLIST.md): Granular implementation progress across all 8 development phases.
+```text
+src/
+├── config.rs          # TOML configuration & OS-native config paths
+├── engine/            # CEF lifecycle, OSR rendering, sandbox & input forwarding
+├── filter/            # Native adblock-rust Content Shield & EasyList/EasyPrivacy sync
+├── storage/           # SQLite (history, bookmarks), AES-256-GCM vault, downloads, session
+├── tab/               # Tab manager, groups, LRU hibernation, audio guard & whitelist
+└── ui/                # Iced UI modules (chrome, startpage, overlays, settings, onboarding, viewport)
+packaging/             # Clean-room Linux (.rpm/.deb/.tar.gz/.AppImage), Windows (Inno Setup), macOS (.dmg)
+```
 
 ---
 
 ## License
 
-Dual-licensed under either Apache License, Version 2.0 or MIT license at your option.
+Licensed under the [MIT License](LICENSE).
