@@ -2,7 +2,7 @@ name: Shoclaw CI & Cross-Platform Release
 
 on:
   push:
-    branches: [main, feat/v1-stable]
+    branches: [main]
     tags: ["v*"]
   pull_request:
     branches: [main]
