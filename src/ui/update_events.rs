@@ -600,7 +600,27 @@ impl ShoclawApp {
                                 _ => {}
                             }
                         }
+                        if let Some(idx) = digit_key_index(&key, &physical_key) {
+                            let target = if idx == 8 {
+                                self.tabs.tabs.last().map(|t| t.id)
+                            } else {
+                                self.tabs.tabs.get(idx).map(|t| t.id)
+                            };
+                            if let Some(tid) = target {
+                                return self.update(Message::SwitchTab(tid));
+                            }
+                        }
                     } else if modifiers.alt() {
+                        if let Some(idx) = digit_key_index(&key, &physical_key) {
+                            let target = if idx == 8 {
+                                self.tabs.tabs.last().map(|t| t.id)
+                            } else {
+                                self.tabs.tabs.get(idx).map(|t| t.id)
+                            };
+                            if let Some(tid) = target {
+                                return self.update(Message::SwitchTab(tid));
+                            }
+                        }
                         match key {
                             iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowLeft) => {
                                 if let Some(wv) =
@@ -628,5 +648,45 @@ impl ShoclawApp {
                     }
                 }
             Task::none()
+    }
+}
+
+fn digit_key_index(
+    key: &iced::keyboard::Key,
+    physical: &iced::keyboard::key::Physical,
+) -> Option<usize> {
+    use iced::keyboard::key::{Code, Physical};
+    if let Physical::Code(code) = physical {
+        let idx = match code {
+            Code::Digit1 => Some(0),
+            Code::Digit2 => Some(1),
+            Code::Digit3 => Some(2),
+            Code::Digit4 => Some(3),
+            Code::Digit5 => Some(4),
+            Code::Digit6 => Some(5),
+            Code::Digit7 => Some(6),
+            Code::Digit8 => Some(7),
+            Code::Digit9 => Some(8),
+            _ => None,
+        };
+        if idx.is_some() {
+            return idx;
+        }
+    }
+    if let iced::keyboard::Key::Character(ref c) = key {
+        match c.as_str() {
+            "1" => Some(0),
+            "2" => Some(1),
+            "3" => Some(2),
+            "4" => Some(3),
+            "5" => Some(4),
+            "6" => Some(5),
+            "7" => Some(6),
+            "8" => Some(7),
+            "9" => Some(8),
+            _ => None,
+        }
+    } else {
+        None
     }
 }

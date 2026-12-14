@@ -274,9 +274,10 @@ impl ShoclawApp {
                         } else {
                             self.mouse_buttons_mask &= !bit;
                         }
+                        let clicks = self.next_click_count(x, y, button, pressed);
                         let mods = self.cef_modifiers();
                         if let Some(ref wv) = self.devtools_webview {
-                            wv.send_mouse_click(x, y, button, !pressed, 1, mods);
+                            wv.send_mouse_click(x, y, button, !pressed, clicks, mods);
                             crate::engine::pump_cef_once();
                         }
                     }
@@ -713,9 +714,10 @@ impl ShoclawApp {
                         } else {
                             self.mouse_buttons_mask &= !bit;
                         }
+                        let clicks = self.next_click_count(x, y, button, pressed);
                         let mods = self.cef_modifiers();
                         if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
-                            wv.send_mouse_click(x, y, button, !pressed, 1, mods);
+                            wv.send_mouse_click(x, y, button, !pressed, clicks, mods);
                         }
                     }
                     ViewportInput::MouseWheel { x, y, dx, dy } => {
@@ -744,6 +746,17 @@ impl ShoclawApp {
                     }
                     ViewportInput::KeyEvent { kind, vk, ch } => {
                         if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                            if kind == 0
+                                && vk == 0x56
+                                && self.modifiers.control()
+                                && !self.modifiers.alt()
+                                && !self.modifiers.shift()
+                            {
+                                if let Some(png) = crate::engine::read_os_clipboard_image_png() {
+                                    wv.paste_png_image(&png);
+                                    return Ok(Task::none());
+                                }
+                            }
                             wv.send_key_event(kind, vk, ch, mods);
                         }
                     }
@@ -788,9 +801,10 @@ impl ShoclawApp {
                         } else {
                             self.mouse_buttons_mask &= !bit;
                         }
+                        let clicks = self.next_click_count(x, y, button, pressed);
                         let mods = self.cef_modifiers();
                         if let Some(wv) = self.tabs.get_tab(sid).and_then(|t| t.webview.as_ref()) {
-                            wv.send_mouse_click(x, y, button, !pressed, 1, mods);
+                            wv.send_mouse_click(x, y, button, !pressed, clicks, mods);
                         }
                     }
                     ViewportInput::MouseWheel { x, y, dx, dy } => {
@@ -811,6 +825,17 @@ impl ShoclawApp {
                     }
                     ViewportInput::KeyEvent { kind, vk, ch } => {
                         if let Some(wv) = self.tabs.get_tab(sid).and_then(|t| t.webview.as_ref()) {
+                            if kind == 0
+                                && vk == 0x56
+                                && self.modifiers.control()
+                                && !self.modifiers.alt()
+                                && !self.modifiers.shift()
+                            {
+                                if let Some(png) = crate::engine::read_os_clipboard_image_png() {
+                                    wv.paste_png_image(&png);
+                                    return Ok(Task::none());
+                                }
+                            }
                             wv.send_key_event(kind, vk, ch, mods);
                         }
                     }

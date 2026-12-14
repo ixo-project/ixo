@@ -634,6 +634,7 @@ pub struct ShoclawApp {
     pub(super) icons: CachedIcons,
     pub(super) modifiers: iced::keyboard::Modifiers,
     pub(super) mouse_buttons_mask: u32,
+    pub(super) last_mouse_click: Option<(Instant, i32, i32, u8, i32)>,
     pub(super) window_id: Option<window::Id>,
     pub(super) sidebar_width: f32,
     pub(super) sidebar_anim: Option<(Instant, f32, f32)>,
@@ -1199,6 +1200,7 @@ impl ShoclawApp {
             icons: init_icons,
             modifiers: iced::keyboard::Modifiers::empty(),
             mouse_buttons_mask: 0,
+            last_mouse_click: None,
             window_id: None,
             sidebar_width: init_sb_w,
             sidebar_anim: None,
@@ -1669,6 +1671,29 @@ impl ShoclawApp {
                 let _ = self.tabs.enforce_hibernation_limit();
             }
         }
+    }
+
+    pub(super) fn next_click_count(&mut self, x: i32, y: i32, button: u8, pressed: bool) -> i32 {
+        if !pressed {
+            return self
+                .last_mouse_click
+                .map(|(_, _, _, b, cnt)| if b == button { cnt } else { 1 })
+                .unwrap_or(1);
+        }
+        let now = Instant::now();
+        let count = match self.last_mouse_click {
+            Some((t, lx, ly, lb, prev))
+                if lb == button
+                    && now.duration_since(t).as_millis() <= 450
+                    && (x - lx).abs() <= 6
+                    && (y - ly).abs() <= 6 =>
+            {
+                (prev % 3) + 1
+            }
+            _ => 1,
+        };
+        self.last_mouse_click = Some((now, x, y, button, count));
+        count
     }
 
     pub(super) fn effective_eco_mode(&self) -> bool {
