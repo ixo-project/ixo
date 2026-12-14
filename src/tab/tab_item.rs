@@ -24,6 +24,7 @@ pub struct Tab {
     pub can_go_forward: bool,
     pub last_accessed: Instant,
     pub webview: Option<CefTabHandle>,
+    pub container_id: Option<String>,
 }
 
 impl fmt::Debug for Tab {
@@ -58,6 +59,7 @@ impl Tab {
             can_go_forward: false,
             last_accessed: Instant::now(),
             webview: None,
+            container_id: None,
         }
     }
 

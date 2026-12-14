@@ -39,6 +39,20 @@ pub struct GeneralConfig {
     pub bookmarks_bar_mode: String,
     #[serde(default = "default_true")]
     pub show_other_bookmarks: bool,
+    #[serde(default)]
+    pub devtools_bottom: bool,
+    #[serde(default = "default_devtools_width")]
+    pub devtools_width: f32,
+    #[serde(default = "default_devtools_height")]
+    pub devtools_height: f32,
+}
+
+fn default_devtools_width() -> f32 {
+    460.0
+}
+
+fn default_devtools_height() -> f32 {
+    310.0
 }
 
 fn default_bookmarks_bar_mode() -> String {
@@ -64,8 +78,15 @@ impl Default for GeneralConfig {
             show_bookmarks_bar: true,
             bookmarks_bar_mode: default_bookmarks_bar_mode(),
             show_other_bookmarks: true,
+            devtools_bottom: false,
+            devtools_width: default_devtools_width(),
+            devtools_height: default_devtools_height(),
         }
     }
+}
+
+fn default_sidebar_expanded_width() -> f32 {
+    224.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +97,8 @@ pub struct SidebarConfig {
     pub position_right: bool,
     #[serde(default)]
     pub horizontal_rail_open: bool,
+    #[serde(default = "default_sidebar_expanded_width")]
+    pub expanded_width: f32,
     #[serde(default = "default_true")]
     pub show_bookmarks: bool,
     #[serde(default = "default_true")]
@@ -92,6 +115,7 @@ impl Default for SidebarConfig {
             expand_on_hover: false,
             position_right: false,
             horizontal_rail_open: false,
+            expanded_width: default_sidebar_expanded_width(),
             show_bookmarks: true,
             show_history: true,
             show_passwords: true,
@@ -158,6 +182,8 @@ fn default_two() -> usize {
 pub struct StartpageConfig {
     #[serde(default = "default_wallpaper")]
     pub wallpaper: String,
+    #[serde(default)]
+    pub custom_wallpapers: Vec<String>,
     #[serde(default = "default_true")]
     pub show_logo: bool,
     #[serde(default = "default_true")]
@@ -184,6 +210,7 @@ impl Default for StartpageConfig {
     fn default() -> Self {
         Self {
             wallpaper: default_wallpaper(),
+            custom_wallpapers: Vec::new(),
             show_logo: true,
             show_search: true,
             show_shortcuts: true,
@@ -419,6 +446,43 @@ pub enum TabLayout {
     Horizontal,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ContainerProfile {
+    pub id: String,
+    pub name: String,
+    pub color_hex: String,
+    pub icon: String,
+}
+
+pub fn default_containers() -> Vec<ContainerProfile> {
+    vec![
+        ContainerProfile {
+            id: "personal".to_string(),
+            name: "Personal".to_string(),
+            color_hex: "#3b82f6".to_string(),
+            icon: "fingerprint".to_string(),
+        },
+        ContainerProfile {
+            id: "work".to_string(),
+            name: "Work".to_string(),
+            color_hex: "#f97316".to_string(),
+            icon: "briefcase".to_string(),
+        },
+        ContainerProfile {
+            id: "banking".to_string(),
+            name: "Banking".to_string(),
+            color_hex: "#10b981".to_string(),
+            icon: "dollar".to_string(),
+        },
+        ContainerProfile {
+            id: "shopping".to_string(),
+            name: "Shopping".to_string(),
+            color_hex: "#d946ef".to_string(),
+            icon: "cart".to_string(),
+        },
+    ]
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TabsConfig {
     #[serde(default)]
@@ -439,6 +503,12 @@ pub struct TabsConfig {
     pub confirm_quit: bool,
     #[serde(default)]
     pub mute_inactive_tabs: bool,
+    #[serde(default = "default_containers")]
+    pub containers: Vec<ContainerProfile>,
+    #[serde(default)]
+    pub select_container_on_new_tab: bool,
+    #[serde(default)]
+    pub exclude_external_links_from_containers: bool,
 }
 
 impl Default for TabsConfig {
@@ -453,6 +523,9 @@ impl Default for TabsConfig {
             confirm_close_multiple: false,
             confirm_quit: false,
             mute_inactive_tabs: false,
+            containers: default_containers(),
+            select_container_on_new_tab: false,
+            exclude_external_links_from_containers: false,
         }
     }
 }

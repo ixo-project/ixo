@@ -1,13 +1,11 @@
-pub mod devtools;
-pub mod favicon;
+pub mod app;
+pub mod favicon_cache;
 pub mod icons;
 pub mod layout;
-pub mod library;
-pub mod palette;
-pub mod settings;
-pub mod sidebar;
-pub mod site_controls;
-pub mod startpage;
-pub mod theme;
+pub mod loading;
+pub mod panels;
+pub mod settings_view;
+pub mod viewport;
 
+pub use app::ShoclawApp;
 pub use layout::UiLayout;

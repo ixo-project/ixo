@@ -119,6 +119,38 @@ const BLOCKED_HOST_SUFFIXES: &[&str] = &[
     "galaksion.com",
     "zeroredirect1.com",
     "zeropark.com",
+    "adform.net",
+    "adition.com",
+    "serving-sys.com",
+    "flashtalking.com",
+    "mediavine.com",
+    "adthrive.com",
+    "cafemedia.com",
+    "raptive.com",
+    "ezoic.net",
+    "ezodn.com",
+    "buysellads.com",
+    "carbonads.com",
+    "ethicalads.io",
+    "mgid.io",
+    "outbrainimg.com",
+    "taboolasyndication.com",
+    "2mdn.net",
+    "innovid.com",
+    "celtra.com",
+    "bingads.com",
+    "bat.bing.com",
+    "ads-api.twitter.com",
+    "ads.linkedin.com",
+    "px.ads.linkedin.com",
+    "ads.pinterest.com",
+    "analytics.reddit.com",
+    "events.reddit.com",
+    "app-measurement.com",
+    "ads.yahoo.com",
+    "gemini.yahoo.com",
+    "yandexadexchange.net",
+    "an.yandex.ru",
 ];
 
 const BLOCKED_URL_PATTERNS: &[&str] = &[
@@ -138,7 +170,35 @@ const BLOCKED_URL_PATTERNS: &[&str] = &[
     "click.php?",
     "/redirect?ad",
     "/jump/next.php",
+    "/ad_break",
+    "/pagead/",
+    "/get_midroll_info",
+    "/ptracking",
+    "/api/stats/ads",
+    "/interstitial",
+    "/popunder.js",
+    "/bannerads/",
 ];
+
+pub const COSMETIC_AD_HIDE_JS: &str = r#"(function(){
+    if (window.__shoclawCosmeticInjected) return;
+    window.__shoclawCosmeticInjected = true;
+    const style = document.createElement('style');
+    style.id = '__shoclaw_shield_css';
+    style.textContent = `
+        ins.adsbygoogle, [id^="google_ads_iframe"], [id^="div-gpt-ad"],
+        .adsbygoogle, .ad-banner, .ad-container, .ad-slot, .ad-wrapper,
+        .sponsored-content, [data-ad-slot], [data-google-query-id],
+        ytd-ad-slot-renderer, ytd-banner-promo-renderer, #masthead-ad,
+        .ytp-ad-overlay-container, .ytp-ad-text-overlay {
+            display: none !important;
+            visibility: hidden !important;
+            height: 0 !important;
+            min-height: 0 !important;
+        }
+    `;
+    (document.head || document.documentElement).appendChild(style);
+})();"#;
 
 const STRICT_THIRD_PARTY_DOMAINS: &[&str] = &[
     "connect.facebook.net",

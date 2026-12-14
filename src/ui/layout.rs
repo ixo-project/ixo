@@ -1,10 +1,11 @@
 use crate::config::SidebarMode;
-use tao::dpi::{LogicalPosition, LogicalSize, Position, Size};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LayoutRect {
-    pub position: Position,
-    pub size: Size,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -67,13 +68,17 @@ impl UiLayout {
         let content_width = (window_width - sb_width).max(0.0);
 
         let sidebar_rect = LayoutRect {
-            position: LogicalPosition::new(0.0, 0.0).into(),
-            size: LogicalSize::new(sb_width, window_height).into(),
+            x: 0.0,
+            y: 0.0,
+            width: sb_width,
+            height: window_height,
         };
 
         let content_rect = LayoutRect {
-            position: LogicalPosition::new(sb_width, 0.0).into(),
-            size: LogicalSize::new(content_width, window_height).into(),
+            x: sb_width,
+            y: 0.0,
+            width: content_width,
+            height: window_height,
         };
 
         (sidebar_rect, content_rect)
@@ -129,15 +134,9 @@ mod tests {
     fn test_compute_bounds() {
         let layout = UiLayout::new(SidebarMode::Expanded);
         let (sb, content) = layout.compute_bounds(1280.0, 800.0);
-
-        let sb_size = sb.size.to_logical::<f64>(1.0);
-        assert_eq!(sb_size.width, 250.0);
-        assert_eq!(sb_size.height, 800.0);
-
-        let content_pos = content.position.to_logical::<f64>(1.0);
-        let content_size = content.size.to_logical::<f64>(1.0);
-        assert_eq!(content_pos.x, 250.0);
-        assert_eq!(content_size.width, 1030.0);
-        assert_eq!(content_size.height, 800.0);
+        assert_eq!(sb.width, 250.0);
+        assert_eq!(content.x, 250.0);
+        assert_eq!(content.width, 1030.0);
+        assert_eq!(content.height, 800.0);
     }
 }
