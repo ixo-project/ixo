@@ -1,4 +1,4 @@
-name: Shoclaw CI & Cross-Platform Release
+name: Ixo CI & Cross-Platform Release
 
 on:
   push:
@@ -10,7 +10,7 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  SHOCLAW_RELEASE_BUILD: "1"
+  IXO_RELEASE_BUILD: "1"
   CEF_PATH: ${{ github.workspace }}/.cef-sdk
 
 jobs:
@@ -22,11 +22,11 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            artifact_name: shoclaw-linux-x86_64
+            artifact_name: ixo-linux-x86_64
           - os: windows-latest
-            artifact_name: shoclaw-windows-x86_64
+            artifact_name: ixo-windows-x86_64
           - os: macos-latest
-            artifact_name: shoclaw-macos-arm64
+            artifact_name: ixo-macos-arm64
 
     steps:
       - name: Checkout repository
@@ -57,9 +57,9 @@ jobs:
             ~/.cargo/git
             target
             .cef-sdk
-          key: ${{ runner.os }}-shoclaw-cef-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-ixo-cef-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-shoclaw-cef-
+            ${{ runner.os }}-ixo-cef-
 
       - name: Run cargo check & unit tests
         run: |
@@ -83,7 +83,7 @@ jobs:
           WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_SIGN_PASSWORD }}
         run: |
           if ($env:WINDOWS_SIGN_PFX_BASE64) {
-            $PfxPath = Join-Path $env:RUNNER_TEMP "shoclaw-sign.pfx"
+            $PfxPath = Join-Path $env:RUNNER_TEMP "ixo-sign.pfx"
             [IO.File]::WriteAllBytes($PfxPath, [Convert]::FromBase64String($env:WINDOWS_SIGN_PFX_BASE64))
             $env:WINDOWS_SIGN_PFX = $PfxPath
           }

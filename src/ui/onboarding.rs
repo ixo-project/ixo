@@ -8,7 +8,7 @@ use iced::widget::{
 use iced::{Alignment, Border, Color, Element, Length, Point, Rectangle, Renderer, Shadow, Theme, Vector};
 
 use crate::config::{SidebarMode, TabLayout};
-use crate::ui::app::{Message, ShoclawApp};
+use crate::ui::app::{Message, IxoApp};
 use crate::ui::icons;
 use crate::ui::settings_view::subtle_btn_style;
 use crate::ui::theme::UiPalette;
@@ -237,7 +237,7 @@ impl<M> canvas::Program<M> for LaunchRevealOverlay {
     }
 }
 
-impl ShoclawApp {
+impl IxoApp {
     pub(super) fn view_onboarding_launch_overlay(&self) -> Option<Element<'_, Message>> {
         let start = self.onboarding_launch_anim?;
         let progress = (start.elapsed().as_secs_f32() / 0.48).clamp(0.0, 1.0);
@@ -276,7 +276,7 @@ impl ShoclawApp {
                 mouse_area(
                     row![
                         image(self.logo_tab_handle.clone()).width(18).height(18),
-                        text("Shoclaw Setup").size(12).color(p.text_muted),
+                        text("Ixo Setup").size(12).color(p.text_muted),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center)
@@ -545,7 +545,7 @@ impl ShoclawApp {
             Space::with_height(Length::Fixed(4.0)),
             logo_emblem,
             Space::with_height(Length::Fixed(12.0)),
-            text("Welcome to Shoclaw").size(30).color(p.text),
+            text("Welcome to Ixo").size(30).color(p.text),
             Space::with_height(Length::Fixed(8.0)),
             text("Fast, private, native Rust browsing built for low RAM and high speed.")
                 .size(14)
@@ -794,7 +794,7 @@ impl ShoclawApp {
                         border: Border::default().rounded(99.0),
                         ..Default::default()
                     }),
-                container(text("shoclaw://newtab").size(10).color(p.text_muted))
+                container(text("ixo://newtab").size(10).color(p.text_muted))
                     .width(Length::Fill)
                     .padding([4, 9])
                     .style(move |_t| container::Style {
@@ -970,7 +970,7 @@ impl ShoclawApp {
             column![
                 row![
                     image(self.logo_tab_handle.clone()).width(20).height(20),
-                    text("Shoclaw").size(13).color(p.text),
+                    text("Ixo").size(13).color(p.text),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -1260,7 +1260,7 @@ impl ShoclawApp {
         let mut col = column![
             text("Ready to Launch").size(22).color(p.text),
             Space::with_height(Length::Fixed(4.0)),
-            text("Optionally set Shoclaw as your default browser or bring your data along.")
+            text("Optionally set Ixo as your default browser or bring your data along.")
                 .size(13)
                 .color(p.text_muted),
             Space::with_height(Length::Fixed(18.0)),
@@ -1269,7 +1269,7 @@ impl ShoclawApp {
                 accent,
                 self.icons.globe.clone(),
                 "Default Browser",
-                "Open links from external apps directly in Shoclaw.",
+                "Open links from external apps directly in Ixo.",
                 default_badge,
             ),
             Space::with_height(Length::Fixed(10.0)),

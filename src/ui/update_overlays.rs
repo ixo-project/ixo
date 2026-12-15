@@ -9,10 +9,10 @@ use crate::storage::{
 };
 use crate::ui::app::{
     is_internal_page, last_cursor_pos, ActiveDrawer, ChromeContextMenu, Message, SettingsCategory,
-    ShoclawApp, SuggestAction,
+    IxoApp, SuggestAction,
 };
 
-impl ShoclawApp {
+impl IxoApp {
     pub(super) fn try_update_overlays(&mut self, message: Message) -> Result<Task<Message>, Message> {
         let task: Task<Message> = match message {
             Message::UrlInputChanged(val) => {
@@ -55,13 +55,13 @@ impl ShoclawApp {
                 if self.suggest_open && !items.is_empty() {
                     let idx = self.suggest_selected.min(items.len() - 1);
                     let _ = self.update(Message::ActivateSuggestion(idx));
-                    return Ok(text_input::focus(text_input::Id::new("__shoclaw_unfocus__")));
+                    return Ok(text_input::focus(text_input::Id::new("__ixo_unfocus__")));
                 }
                 let q = self.url_input.clone();
                 if !q.trim().is_empty() {
                     self.navigate_active(&q);
                 }
-                text_input::focus(text_input::Id::new("__shoclaw_unfocus__"))
+                text_input::focus(text_input::Id::new("__ixo_unfocus__"))
             }
             Message::ActivateSuggestion(idx) => {
                 let items = self.build_suggestions();
@@ -175,7 +175,7 @@ impl ShoclawApp {
                     self.url_focused = false;
                     self.url_selected_all = false;
                     self.suggest_open = false;
-                    text_input::focus(text_input::Id::new("__shoclaw_unfocus__"))
+                    text_input::focus(text_input::Id::new("__ixo_unfocus__"))
                 } else {
                     self.url_focused = true;
                     self.viewport_focused = false;
@@ -191,7 +191,7 @@ impl ShoclawApp {
                 let on_settings = self
                     .tabs
                     .active_tab()
-                    .map(|t| t.url == "shoclaw://settings")
+                    .map(|t| t.url == "ixo://settings")
                     .unwrap_or(false);
                 if on_settings || !self.config.general.onboarding_completed {
                     Task::none()
@@ -309,7 +309,7 @@ impl ShoclawApp {
                                 r#"(async function() {{
   try {{
     const targetLang = {lang_js};
-    if (!window.__shoclawOrigTexts) window.__shoclawOrigTexts = new Map();
+    if (!window.__ixoOrigTexts) window.__ixoOrigTexts = new Map();
     const skip = new Set(['SCRIPT','STYLE','NOSCRIPT','CODE','PRE','TEXTAREA','INPUT','SVG']);
     const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT, {{
       acceptNode(n) {{
@@ -318,7 +318,7 @@ impl ShoclawApp {
           if (skip.has(p.tagName)) return NodeFilter.FILTER_REJECT;
           p = p.parentElement;
         }}
-        const orig = window.__shoclawOrigTexts.has(n) ? window.__shoclawOrigTexts.get(n) : n.nodeValue;
+        const orig = window.__ixoOrigTexts.has(n) ? window.__ixoOrigTexts.get(n) : n.nodeValue;
         if (!orig || orig.trim().length < 2) return NodeFilter.FILTER_REJECT;
         return NodeFilter.FILTER_ACCEPT;
       }}
@@ -326,8 +326,8 @@ impl ShoclawApp {
     const nodes = [];
     let cur;
     while ((cur = walker.nextNode())) {{
-      if (!window.__shoclawOrigTexts.has(cur)) {{
-        window.__shoclawOrigTexts.set(cur, cur.nodeValue);
+      if (!window.__ixoOrigTexts.has(cur)) {{
+        window.__ixoOrigTexts.set(cur, cur.nodeValue);
       }}
       nodes.push(cur);
     }}
@@ -335,7 +335,7 @@ impl ShoclawApp {
     let batch = [];
     let charCount = 0;
     for (let i = 0; i < nodes.length; i++) {{
-      const orig = window.__shoclawOrigTexts.get(nodes[i]) || '';
+      const orig = window.__ixoOrigTexts.get(nodes[i]) || '';
       const trimmed = orig.trim();
       const marker = '[[' + i + ']] ' + trimmed;
       if (charCount + marker.length > 1400 && batch.length > 0) {{
@@ -362,7 +362,7 @@ impl ShoclawApp {
               const val = (parts[j + 1] || '').replace(/\n+$/, '');
               const node = nodes[idx];
               if (node && val) {{
-                const orig = window.__shoclawOrigTexts.get(node) || '';
+                const orig = window.__ixoOrigTexts.get(node) || '';
                 const lead = (orig.match(/^\s*/) || [''])[0];
                 const trail = (orig.match(/\s*$/) || [''])[0];
                 node.nodeValue = lead + val + trail;
@@ -408,11 +408,11 @@ impl ShoclawApp {
                 if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
                     wv.execute_js(
                         r#"(function() {
-  if (window.__shoclawOrigTexts) {
-    for (const [node, orig] of window.__shoclawOrigTexts.entries()) {
+  if (window.__ixoOrigTexts) {
+    for (const [node, orig] of window.__ixoOrigTexts.entries()) {
       try { node.nodeValue = orig; } catch (e) {}
     }
-    window.__shoclawOrigTexts.clear();
+    window.__ixoOrigTexts.clear();
   }
 })();"#,
                     );
@@ -463,7 +463,7 @@ impl ShoclawApp {
                 self.site_shield_open = false;
                 self.app_menu_open = false;
                 self.settings_category = SettingsCategory::PrivacySecurity;
-                self.open_tab_with_url("shoclaw://settings");
+                self.open_tab_with_url("ixo://settings");
                 Task::none()
             }
             Message::OpenFindBar => {
@@ -852,7 +852,7 @@ impl ShoclawApp {
             }
             Message::ExportPasswordsCsv => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .set_file_name("shoclaw_passwords.csv")
+                    .set_file_name("ixo_passwords.csv")
                     .add_filter("CSV", &["csv"])
                     .save_file()
                 {
@@ -873,7 +873,7 @@ impl ShoclawApp {
                         .config
                         .privacy
                         .primary_password_hash
-                        .starts_with("shoclaw_v1:")
+                        .starts_with("ixo_v1:")
                     {
                         self.config.privacy.primary_password_hash =
                             crate::storage::hash_primary_password(&self.vault_unlock_input);

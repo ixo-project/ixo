@@ -21,7 +21,7 @@ impl NoConsole for std::process::Command {
 
 const MAX_IPC_LINE_BYTES: u64 = 4096;
 const IPC_READ_TIMEOUT: Duration = Duration::from_secs(2);
-const ACCEPTED_SCHEMES: [&str; 5] = ["http://", "https://", "file://", "shoclaw://", "view-source:"];
+const ACCEPTED_SCHEMES: [&str; 5] = ["http://", "https://", "file://", "ixo://", "view-source:"];
 
 fn read_forwarded_target<R: Read>(source: R) -> Option<String> {
     let mut line = String::new();
@@ -38,7 +38,7 @@ fn read_forwarded_target<R: Read>(source: R) -> Option<String> {
     Some(target.to_string())
 }
 
-/// Attempt to forward a URL to an already-running Shoclaw instance.
+/// Attempt to forward a URL to an already-running Ixo instance.
 /// Returns `true` if another instance received the URL (caller should exit).
 #[cfg(unix)]
 pub fn try_forward_url_to_running_instance(url: &str) -> bool {

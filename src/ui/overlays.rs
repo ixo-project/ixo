@@ -6,10 +6,10 @@ use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length};
 
 use crate::config::TabLayout;
 use crate::storage::{BookmarkStore, PermissionState, SitePermissionKind};
-use crate::ui::app::{Message, ShoclawApp, ACCENT};
+use crate::ui::app::{Message, IxoApp, ACCENT};
 use crate::ui::loading::PopoverArrow;
 
-impl ShoclawApp {
+impl IxoApp {
     pub(super) fn view_suggest_dropdown(&self) -> Option<Element<'_, Message>> {
         let items = self.build_suggestions();
         if items.is_empty() {
@@ -24,7 +24,7 @@ impl ShoclawApp {
             if item.is_local && !local_header_shown {
                 local_header_shown = true;
                 col = col.push(
-                    container(text("Shoclaw Suggest").size(11).color(p.text_muted)).padding([6, 8]),
+                    container(text("Ixo Suggest").size(11).color(p.text_muted)).padding([6, 8]),
                 );
             }
             let is_sel = idx == self.suggest_selected;
@@ -254,7 +254,7 @@ impl ShoclawApp {
                 self.icons.settings_muted.clone(),
                 "Settings",
                 None,
-                Message::OpenInternalPage("shoclaw://settings".to_string()),
+                Message::OpenInternalPage("ixo://settings".to_string()),
             ));
 
         let card = container(col)
@@ -768,9 +768,9 @@ impl ShoclawApp {
             let status_box = container(
                 column![
                     text(if on {
-                        "Shoclaw Shield is on"
+                        "Ixo Shield is on"
                     } else {
-                        "Shoclaw Shield is off"
+                        "Ixo Shield is off"
                     })
                     .size(13)
                     .color(p.text),
@@ -1355,7 +1355,7 @@ impl ShoclawApp {
         let accent = self.ui_accent();
         let (title, body, cancel_msg, ok_label, ok_msg) = if self.pending_confirm_quit {
             (
-                format!("Quit Shoclaw Browser?"),
+                "Quit Ixo?".to_string(),
                 format!(
                     "You have {} open tabs. Are you sure you want to quit?",
                     self.tabs.tab_count()
@@ -1636,7 +1636,7 @@ impl ShoclawApp {
         };
 
         let is_logo_tab =
-            tab.url.is_empty() || tab.url == "about:blank" || tab.url == "shoclaw://start";
+            tab.url.is_empty() || tab.url == "about:blank" || tab.url == "ixo://start";
         let ico = if tab.is_pinned {
             self.tab_visual(&tab.url, tab.is_loading, if is_logo_tab { 22.0 } else { 16.0 })
         } else if is_logo_tab {

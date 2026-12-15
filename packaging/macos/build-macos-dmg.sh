@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Clean-room macOS packager for Shoclaw Browser (Shoclaw.app + .dmg).
+# Clean-room macOS packager for Ixo Browser (Ixo.app + .dmg).
 # Strictly bundles ONLY the release binary + clean CEF Framework + icon + Info.plist.
-# NEVER includes ~/Library/Application Support/shoclaw user profile data.
+# NEVER includes ~/Library/Application Support/ixo user profile data.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 VERSION="${1:-$(grep '^version' "$ROOT_DIR/Cargo.toml" | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')}"
 ARCH="$(uname -m)"
 OUT_DIR="${OUT_DIR:-$ROOT_DIR/dist/macos}"
-APP_DIR="$OUT_DIR/Shoclaw.app"
-BIN_PATH="${BIN_PATH:-$ROOT_DIR/target/release/shoclaw}"
+APP_DIR="$OUT_DIR/Ixo.app"
+BIN_PATH="${BIN_PATH:-$ROOT_DIR/target/release/ixo}"
 
 if [[ ! -f "$BIN_PATH" ]]; then
     echo "[Error] Release binary not found at $BIN_PATH" >&2
@@ -45,32 +45,32 @@ if [[ -z "$CEF_FW" || ! -d "$CEF_FW" ]]; then
     exit 1
 fi
 
-echo "[Package] Shoclaw v$VERSION (macOS $ARCH)"
+echo "[Package] Ixo v$VERSION (macOS $ARCH)"
 rm -rf "$OUT_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Frameworks" "$APP_DIR/Contents/Resources"
 
 # 1. Stage binary, Info.plist, and CEF framework
-cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/shoclaw"
-chmod 755 "$APP_DIR/Contents/MacOS/shoclaw"
+cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/ixo"
+chmod 755 "$APP_DIR/Contents/MacOS/ixo"
 sed "s/@VERSION@/$VERSION/g" "$ROOT_DIR/packaging/macos/Info.plist" > "$APP_DIR/Contents/Info.plist"
 cp -R "$CEF_FW" "$APP_DIR/Contents/Frameworks/"
 
-# Generate .icns icon from assets/logo.png when sips + iconutil exist
+# Generate .icns icon from assets/icon.png when sips + iconutil exist
 if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
-    ICONSET="$OUT_DIR/shoclaw.iconset"
+    ICONSET="$OUT_DIR/ixo.iconset"
     mkdir -p "$ICONSET"
     for sz in 16 32 64 128 256 512; do
-        sips -z "$sz" "$sz" "$ROOT_DIR/assets/logo.png" --out "$ICONSET/icon_${sz}x${sz}.png" >/dev/null
+        sips -z "$sz" "$sz" "$ROOT_DIR/assets/icon.png" --out "$ICONSET/icon_${sz}x${sz}.png" >/dev/null
         dbl=$((sz * 2))
-        sips -z "$dbl" "$dbl" "$ROOT_DIR/assets/logo.png" --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null
+        sips -z "$dbl" "$dbl" "$ROOT_DIR/assets/icon.png" --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null
     done
-    iconutil -c icns "$ICONSET" -o "$APP_DIR/Contents/Resources/shoclaw.icns"
+    iconutil -c icns "$ICONSET" -o "$APP_DIR/Contents/Resources/ixo.icns"
     rm -rf "$ICONSET"
 fi
 
 # 2. Clean-room privacy audit
 FORBIDDEN_PATTERNS=(
-    "shoclaw.db*" "config.toml" "history.json*" "bookmarks.json*"
+    "ixo.db*" "config.toml" "history.json*" "bookmarks.json*"
     "bookmark_folders.json*" "passwords.*" "session.json"
     "site_prefs.json" "vault.key" "cef_profile" "downloads.json"
 )
@@ -85,7 +85,7 @@ echo "[Audit] Clean-room privacy check passed (0 user profile/test files bundled
 
 # 3. Optional code signing (Developer ID Application)
 if [[ -n "${APPLE_SIGN_IDENTITY:-}" ]]; then
-    echo "[Sign] Signing Shoclaw.app with $APPLE_SIGN_IDENTITY..."
+    echo "[Sign] Signing Ixo.app with $APPLE_SIGN_IDENTITY..."
     codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGN_IDENTITY" "$APP_DIR"
 fi
 
@@ -95,8 +95,8 @@ mkdir -p "$DMG_STAGE"
 cp -R "$APP_DIR" "$DMG_STAGE/"
 ln -s /Applications "$DMG_STAGE/Applications"
 
-DMG_PATH="$OUT_DIR/Shoclaw-${VERSION}-macos-${ARCH}.dmg"
-hdiutil create -volname "Shoclaw Browser" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"
+DMG_PATH="$OUT_DIR/Ixo-${VERSION}-macos-${ARCH}.dmg"
+hdiutil create -volname "Ixo Browser" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"
 echo "[OK] Built $DMG_PATH"
 
 # 5. Optional notarization (xcrun notarytool)

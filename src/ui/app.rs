@@ -21,8 +21,8 @@ use crate::ui::layout::UiLayout;
 use crate::ui::viewport::ViewportInput;
 
 const LOGO_BYTES: &[u8] = include_bytes!("../../assets/logo.png");
-const WALLPAPER_1_BYTES: &[u8] = include_bytes!("../../assets/shoclaw_bg1.png");
-const WALLPAPER_2_BYTES: &[u8] = include_bytes!("../../assets/shoclaw_bg2.png");
+const WALLPAPER_1_BYTES: &[u8] = include_bytes!("../../assets/ixo_bg1.png");
+const WALLPAPER_2_BYTES: &[u8] = include_bytes!("../../assets/ixo_bg2.png");
 
 pub(super) const ACCENT: Color = Color::from_rgb(0.976, 0.451, 0.086); // #f97316
 pub(super) const ACCENT_SOFT: Color = Color::from_rgb(0.212, 0.133, 0.086);
@@ -509,7 +509,7 @@ impl CachedIcons {
     }
 }
 
-pub struct ShoclawApp {
+pub struct IxoApp {
     pub(super) config: Config,
     pub(super) tabs: TabManager,
     pub(super) layout: UiLayout,
@@ -679,7 +679,7 @@ pub struct ShoclawApp {
 }
 
 pub(super) fn format_display_url(url: &str) -> String {
-    if url == "shoclaw://start" || url.is_empty() {
+    if url == "ixo://start" || url.is_empty() {
         return String::new();
     }
     if let Some(rest) = url.strip_prefix("https://") {
@@ -726,7 +726,7 @@ pub(super) fn last_cursor_pos() -> (f32, f32) {
 }
 
 pub(super) fn is_internal_page(url: &str) -> bool {
-    url.starts_with("shoclaw://")
+    url.starts_with("ixo://")
 }
 
 pub(super) fn target_sidebar_width(mode: SidebarMode, expanded_w: f32) -> f32 {
@@ -923,7 +923,7 @@ pub(super) fn check_is_default_browser() -> bool {
         .map(|o| {
             String::from_utf8_lossy(&o.stdout)
                 .to_lowercase()
-                .contains("shoclaw")
+                .contains("ixo")
         })
         .unwrap_or(false)
 }
@@ -962,7 +962,7 @@ fn fetch_web_search_suggestions(query: &str, use_ddg: bool) -> Vec<String> {
         .unwrap_or_default()
 }
 
-impl ShoclawApp {
+impl IxoApp {
     pub fn boot(initial_cli_url: Option<String>) -> (Self, Task<Message>) {
         let config = Config::load();
         crate::filter::set_global_shield_enabled(config.privacy.adblock_enabled);
@@ -1007,7 +1007,7 @@ impl ShoclawApp {
                     let (id, _) = tabs.create_tab(&st.url);
                     if let Some(t) = tabs.get_tab_mut(id) {
                         t.title = if st.title.is_empty() {
-                            if st.url == "shoclaw://start" {
+                            if st.url == "ixo://start" {
                                 "New Tab".to_string()
                             } else {
                                 st.url.clone()
@@ -1033,7 +1033,7 @@ impl ShoclawApp {
                 .unwrap_or_else(|| config.general.homepage.clone());
             let (first_id, _) = tabs.create_tab(&u);
             if let Some(t) = tabs.get_tab_mut(first_id) {
-                t.title = if u == "shoclaw://start" {
+                t.title = if u == "ixo://start" {
                     "New Tab".to_string()
                 } else {
                     u.clone()
@@ -1044,7 +1044,7 @@ impl ShoclawApp {
         } else {
             tabs.active_tab()
                 .map(|t| t.url.clone())
-                .unwrap_or_else(|| "shoclaw://start".to_string())
+                .unwrap_or_else(|| "ixo://start".to_string())
         };
 
         let mut expanded_bm_folders = HashSet::new();
@@ -1060,7 +1060,7 @@ impl ShoclawApp {
         let ipc_rx = crate::ipc::start_ipc_server();
 
         let (logo_tab_handle, logo_start_handle) = load_crisp_logo_handles();
-        let wallpaper_handle = if start_url == "shoclaw://start" {
+        let wallpaper_handle = if start_url == "ixo://start" {
             load_wallpaper_handle(&config)
         } else {
             None
@@ -1101,7 +1101,7 @@ impl ShoclawApp {
             url_input: format_display_url(&start_url),
             url_focused: false,
             startpage_query: String::new(),
-            url_input_id: text_input::Id::new("shoclaw-url-input"),
+            url_input_id: text_input::Id::new("ixo-url-input"),
             url_selected_all: false,
             viewport_size: (1024, 720),
             split_viewport_size: (512, 720),
@@ -1150,7 +1150,7 @@ impl ShoclawApp {
             shield_pulse_at: None,
             find_bar_open: false,
             find_query: String::new(),
-            find_input_id: text_input::Id::new("shoclaw-find-input"),
+            find_input_id: text_input::Id::new("ixo-find-input"),
             pending_focus_window: false,
             settings_category: SettingsCategory::HomeStartup,
             settings_search: String::new(),
@@ -1263,10 +1263,10 @@ impl ShoclawApp {
     pub fn title(&self) -> String {
         if let Some(tab) = self.tabs.active_tab() {
             if !tab.title.is_empty() && tab.title != "New Tab" {
-                return format!("{} — Shoclaw", tab.title);
+                return format!("{} — Ixo", tab.title);
             }
         }
-        "Shoclaw Browser".to_string()
+        "Ixo".to_string()
     }
 
     pub fn theme(&self) -> Theme {
@@ -1463,7 +1463,7 @@ impl ShoclawApp {
             || q.is_empty()
             || q.starts_with("http://")
             || q.starts_with("https://")
-            || q.starts_with("shoclaw://")
+            || q.starts_with("ixo://")
             || q.starts_with("view-source:")
         {
             return Vec::new();
@@ -1595,7 +1595,7 @@ impl ShoclawApp {
         if q.is_empty()
             || low.starts_with("http://")
             || low.starts_with("https://")
-            || low.starts_with("shoclaw://")
+            || low.starts_with("ixo://")
             || low.starts_with('@')
         {
             return;
@@ -1761,7 +1761,7 @@ impl ShoclawApp {
                 .and_then(|id| self.tabs.get_tab(id))
                 .map(|t| t.is_loading)
                 .unwrap_or(false)
-            || self.last_activity_at.elapsed().as_millis() < 600
+            || self.last_activity_at.elapsed().as_millis() < 1200
     }
 
     pub(super) fn query_window_minimized(&self) -> Task<Message> {
@@ -1859,8 +1859,8 @@ impl ShoclawApp {
             .and_then(|id| self.tabs.get_tab(id))
             .map(|t| t.url.as_str())
             .unwrap_or("");
-        let on_start = active_url == "shoclaw://start" || split_url == "shoclaw://start";
-        let on_settings = active_url == "shoclaw://settings" || split_url == "shoclaw://settings";
+        let on_start = active_url == "ixo://start" || split_url == "ixo://start";
+        let on_settings = active_url == "ixo://settings" || split_url == "ixo://settings";
 
         let mut freed = false;
         if on_start {
@@ -1954,7 +1954,7 @@ impl ShoclawApp {
             }
         }
         if let Some(t) = self.tabs.get_tab_mut(id) {
-            t.title = if url == "shoclaw://start" {
+            t.title = if url == "ixo://start" {
                 "New Tab".to_string()
             } else {
                 url.to_string()
@@ -2115,7 +2115,7 @@ impl ShoclawApp {
             .tabs
             .active_tab()
             .map(|t| t.url.as_str())
-            .unwrap_or("shoclaw://start");
+            .unwrap_or("ixo://start");
         let show_bm = self.config.general.show_bookmarks_bar
             && is_internal_page(active_url)
             && !(self.bookmarks.child_folders("Bookmarks Toolbar").is_empty()

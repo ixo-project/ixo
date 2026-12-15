@@ -344,9 +344,9 @@ pub(crate) fn hash_legacy_primary_password(pass: &str) -> String {
     if pass.is_empty() {
         return String::new();
     }
-    let salted = format!("shoclaw_vault_salt_v1:{}", pass);
+    let salted = format!("ixo_vault_salt_v1:{}", pass);
     let digest = sha256_bytes(salted.as_bytes());
-    let mut hex = String::from("shoclaw_v1:");
+    let mut hex = String::from("ixo_v1:");
     for b in digest {
         hex.push_str(&format!("{:02x}", b));
     }
@@ -364,7 +364,7 @@ pub fn verify_primary_password(pass: &str, stored: &str) -> bool {
     if stored.starts_with("$argon2") {
         return vault::verify_primary_password_argon2(pass, stored);
     }
-    if stored.starts_with("shoclaw_v1:") {
+    if stored.starts_with("ixo_v1:") {
         return hash_legacy_primary_password(pass) == stored;
     }
     false

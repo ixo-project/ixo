@@ -10,7 +10,7 @@ pub mod tab;
 pub mod ui;
 
 use iced::{window, Size};
-use ui::ShoclawApp;
+use ui::IxoApp;
 
 fn extract_cli_url() -> Option<String> {
     for arg in std::env::args().skip(1) {
@@ -21,7 +21,7 @@ fn extract_cli_url() -> Option<String> {
         if a.starts_with("http://")
             || a.starts_with("https://")
             || a.starts_with("file://")
-            || a.starts_with("shoclaw://")
+            || a.starts_with("ixo://")
             || a.starts_with("view-source:")
         {
             return Some(a.to_string());
@@ -37,7 +37,7 @@ fn extract_cli_url() -> Option<String> {
 }
 
 fn load_window_icon() -> Option<window::Icon> {
-    const LOGO_BYTES: &[u8] = include_bytes!("../assets/logo.png");
+    const LOGO_BYTES: &[u8] = include_bytes!("../assets/icon.png");
     let dyn_img = image::load_from_memory(LOGO_BYTES).ok()?;
     let resized = dyn_img
         .resize_exact(128, 128, image::imageops::FilterType::Lanczos3)
@@ -60,12 +60,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    println!("Shoclaw v1.0.0-beta Initializing Chromium (CEF) + GPU (iced/wgpu)...");
+    println!("Ixo v1.0.0-beta Initializing Chromium (CEF) + GPU (iced/wgpu)...");
     engine::initialize_cef()?;
 
-    let res = iced::application(ShoclawApp::title, ShoclawApp::update, ShoclawApp::view)
-        .theme(ShoclawApp::theme)
-        .subscription(ShoclawApp::subscription)
+    let res = iced::application(IxoApp::title, IxoApp::update, IxoApp::view)
+        .theme(IxoApp::theme)
+        .subscription(IxoApp::subscription)
         .antialiasing(true)
         .window(window::Settings {
             size: Size::new(1280.0, 820.0),
@@ -74,7 +74,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             icon: load_window_icon(),
             ..window::Settings::default()
         })
-        .run_with(move || ShoclawApp::boot(cli_url));
+        .run_with(move || IxoApp::boot(cli_url));
 
     engine::shutdown_cef();
 

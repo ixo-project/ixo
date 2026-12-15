@@ -16,7 +16,7 @@ if (-not $Version) {
         $Version = "1.0.0-beta"
     }
 }
-if (-not $BinPath) { $BinPath = Join-Path $RootDir "target\release\shoclaw.exe" }
+if (-not $BinPath) { $BinPath = Join-Path $RootDir "target\release\ixo.exe" }
 if (-not $OutDir)  { $OutDir  = Join-Path $RootDir "dist\windows" }
 $StageDir = Join-Path $OutDir "stage"
 
@@ -47,7 +47,7 @@ if (-not $CefDir -or -not (Test-Path (Join-Path $CefDir "libcef.dll"))) {
     throw "[Error] Could not locate libcef.dll. Set CEF_PATH or pass -CefDir."
 }
 
-Write-Host "[Package] Shoclaw v$Version (Windows x64)"
+Write-Host "[Package] Ixo v$Version (Windows x64)"
 Write-Host "[Package] Binary:  $BinPath"
 Write-Host "[Package] CEF dir: $CefDir"
 
@@ -55,10 +55,10 @@ if (Test-Path $OutDir) { Remove-Item -Recurse -Force $OutDir }
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 
 # 1. Stage clean binary + icon + CEF runtime files ONLY
-Copy-Item $BinPath (Join-Path $StageDir "shoclaw.exe")
-$IconSrc = Join-Path $RootDir "assets\shoclaw.ico"
+Copy-Item $BinPath (Join-Path $StageDir "ixo.exe")
+$IconSrc = Join-Path $RootDir "assets\ixo.ico"
 if (Test-Path $IconSrc) {
-    Copy-Item $IconSrc (Join-Path $StageDir "shoclaw.ico")
+    Copy-Item $IconSrc (Join-Path $StageDir "ixo.ico")
 }
 
 $CefPatterns = @(
@@ -82,7 +82,7 @@ if (Test-Path $LocalesSrc) {
 
 # 2. Clean-room privacy audit: abort if ANY user/test data leaked into stage
 $Forbidden = @(
-    "shoclaw.db*", "config.toml", "history.json*", "bookmarks.json*",
+    "ixo.db*", "config.toml", "history.json*", "bookmarks.json*",
     "bookmark_folders.json*", "passwords.*", "session.json",
     "site_prefs.json", "vault.key", "cef_profile", "downloads.json"
 )
@@ -94,17 +94,17 @@ foreach ($Pat in $Forbidden) {
 }
 Write-Host "[Audit] Clean-room privacy check passed (0 user profile/test files bundled)."
 
-# Optional Authenticode signing of shoclaw.exe before packaging
+# Optional Authenticode signing of ixo.exe before packaging
 if ($env:WINDOWS_SIGN_PFX -and $env:WINDOWS_SIGN_PASSWORD) {
     $SignTool = Get-Command signtool.exe -ErrorAction SilentlyContinue
     if ($SignTool) {
-        Write-Host "[Sign] Signing shoclaw.exe..."
-        & $SignTool.Source sign /fd SHA256 /f $env:WINDOWS_SIGN_PFX /p $env:WINDOWS_SIGN_PASSWORD /tr http://timestamp.digicert.com /td SHA256 (Join-Path $StageDir "shoclaw.exe")
+        Write-Host "[Sign] Signing ixo.exe..."
+        & $SignTool.Source sign /fd SHA256 /f $env:WINDOWS_SIGN_PFX /p $env:WINDOWS_SIGN_PASSWORD /tr http://timestamp.digicert.com /td SHA256 (Join-Path $StageDir "ixo.exe")
     }
 }
 
 # 3. Build portable .zip archive
-$ZipPath = Join-Path $OutDir "shoclaw-$Version-windows-x86_64-portable.zip"
+$ZipPath = Join-Path $OutDir "ixo-$Version-windows-x86_64-portable.zip"
 Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $ZipPath -Force
 Write-Host "[OK] Built $ZipPath"
 
@@ -118,12 +118,12 @@ if ($IsccCmd) {
     if (Test-Path $DefaultIscc) { $IsccPath = $DefaultIscc }
 }
 if ($IsccPath) {
-    $IssPath = Join-Path $RootDir "packaging\windows\shoclaw.iss"
+    $IssPath = Join-Path $RootDir "packaging\windows\ixo.iss"
     & $IsccPath "/DAppVersion=$Version" "/DStageDir=$StageDir" "/DOutDir=$OutDir" $IssPath
     if ($LASTEXITCODE -ne 0) {
         throw "[Error] Inno Setup (ISCC) failed with exit code $LASTEXITCODE"
     }
-    $SetupExe = Join-Path $OutDir "Shoclaw-Setup-$Version-x64.exe"
+    $SetupExe = Join-Path $OutDir "Ixo-Setup-$Version-x64.exe"
     if ((Test-Path $SetupExe) -and $env:WINDOWS_SIGN_PFX -and $env:WINDOWS_SIGN_PASSWORD) {
         $SignTool = Get-Command signtool.exe -ErrorAction SilentlyContinue
         if ($SignTool) {

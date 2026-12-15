@@ -113,12 +113,12 @@ struct CefGpuPipeline {
 impl CefGpuPipeline {
     fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("shoclaw_cef_shader"),
+            label: Some("ixo_cef_shader"),
             source: wgpu::ShaderSource::Wgsl(WGSL_SHADER.into()),
         });
 
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("shoclaw_cef_bgl"),
+            label: Some("ixo_cef_bgl"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -150,13 +150,13 @@ impl CefGpuPipeline {
         });
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("shoclaw_cef_pl"),
+            label: Some("ixo_cef_pl"),
             bind_group_layouts: &[&bind_group_layout],
             push_constant_ranges: &[],
         });
 
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("shoclaw_cef_pipeline"),
+            label: Some("ixo_cef_pipeline"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
@@ -179,7 +179,7 @@ impl CefGpuPipeline {
         });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("shoclaw_cef_sampler"),
+            label: Some("ixo_cef_sampler"),
             mag_filter: wgpu::FilterMode::Nearest,
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
@@ -233,7 +233,7 @@ impl CefGpuPipeline {
 
         if needs_create {
             let tex = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("shoclaw_cef_tex"),
+                label: Some("ixo_cef_tex"),
                 size: wgpu::Extent3d {
                     width: fb.width,
                     height: fb.height,
@@ -247,14 +247,14 @@ impl CefGpuPipeline {
                 view_formats: &[],
             });
             let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("shoclaw_cef_uniform"),
+                label: Some("ixo_cef_uniform"),
                 size: std::mem::size_of::<UniformBytes>() as u64,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
             let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("shoclaw_cef_bg"),
+                label: Some("ixo_cef_bg"),
                 layout: &self.bind_group_layout,
                 entries: &[
                     wgpu::BindGroupEntry {
@@ -424,7 +424,7 @@ impl Primitive for CefPrimitive {
             return;
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("shoclaw_cef_pass"),
+            label: Some("ixo_cef_pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,
                 resolve_target: None,
@@ -489,6 +489,8 @@ pub struct ViewportState {
     last_pos: (i32, i32),
     last_move_sent: Option<std::time::Instant>,
     last_sent_pos: (i32, i32),
+    scroll_rem_x: f32,
+    scroll_rem_y: f32,
 }
 
 impl Default for ViewportState {
@@ -499,6 +501,8 @@ impl Default for ViewportState {
             last_pos: (0, 0),
             last_move_sent: None,
             last_sent_pos: (-1, -1),
+            scroll_rem_x: 0.0,
+            scroll_rem_y: 0.0,
         }
     }
 }
@@ -806,14 +810,16 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                 if let Some(pos) = cursor.position_in(bounds) {
                     let x = pos.x.round() as i32;
                     let y = pos.y.round() as i32;
-                    let (dx, dy) = match delta {
-                        mouse::ScrollDelta::Lines { x, y } => {
-                            ((x * 120.0).round() as i32, (y * 120.0).round() as i32)
-                        }
-                        mouse::ScrollDelta::Pixels { x, y } => {
-                            (x.round() as i32, y.round() as i32)
-                        }
+                    let (fx, fy) = match delta {
+                        mouse::ScrollDelta::Lines { x, y } => (x * 120.0, y * 120.0),
+                        mouse::ScrollDelta::Pixels { x, y } => (x, y),
                     };
+                    state.scroll_rem_x += fx;
+                    state.scroll_rem_y += fy;
+                    let dx = state.scroll_rem_x.trunc() as i32;
+                    let dy = state.scroll_rem_y.trunc() as i32;
+                    state.scroll_rem_x -= dx as f32;
+                    state.scroll_rem_y -= dy as f32;
                     if dx != 0 || dy != 0 {
                         return (
                             event::Status::Captured,

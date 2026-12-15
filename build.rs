@@ -26,11 +26,11 @@ fn find_libcef_dir(root: &Path, depth: u8) -> Option<PathBuf> {
 #[cfg(windows)]
 fn embed_windows_resources() {
     let mut resource = winresource::WindowsResource::new();
-    resource.set_icon("assets/shoclaw.ico");
-    resource.set("FileDescription", "Shoclaw");
-    resource.set("ProductName", "Shoclaw");
-    resource.set("InternalName", "shoclaw");
-    resource.set("OriginalFilename", "shoclaw.exe");
+    resource.set_icon("assets/ixo.ico");
+    resource.set("FileDescription", "Ixo");
+    resource.set("ProductName", "Ixo");
+    resource.set("InternalName", "ixo");
+    resource.set("OriginalFilename", "ixo.exe");
     if let Err(err) = resource.compile() {
         println!("cargo:warning=windows resources not embedded: {err}");
     }
@@ -40,18 +40,18 @@ fn embed_windows_resources() {
 fn embed_windows_resources() {}
 
 fn main() {
-    println!("cargo:rerun-if-changed=assets/shoclaw.ico");
+    println!("cargo:rerun-if-changed=assets/ixo.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         embed_windows_resources();
     }
     println!("cargo:rerun-if-env-changed=CEF_PATH");
-    println!("cargo:rerun-if-env-changed=SHOCLAW_RELEASE_BUILD");
+    println!("cargo:rerun-if-env-changed=IXO_RELEASE_BUILD");
 
     #[cfg(target_os = "linux")]
     {
         println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN");
 
-        if env::var_os("SHOCLAW_RELEASE_BUILD").is_none() {
+        if env::var_os("IXO_RELEASE_BUILD").is_none() {
             if let Ok(out_dir) = env::var("OUT_DIR") {
                 let out = PathBuf::from(out_dir);
                 // OUT_DIR = target/<profile>/build/<pkg>/out -> parent x3 = target/<profile>

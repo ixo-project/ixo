@@ -1,4 +1,4 @@
-# Shoclaw Browser
+# Ixo Browser
 
 A native Rust web browser built with **Iced (`wgpu`)** for the desktop chrome and **CEF (Chromium Embedded Framework)** for web rendering — with zero Electron or Node.js runtime overhead.
 
@@ -6,7 +6,7 @@ A native Rust web browser built with **Iced (`wgpu`)** for the desktop chrome an
 
 ---
 
-## What Shoclaw Does
+## What Ixo Does
 
 - **Native Rust UI (`iced` + `wgpu`):** All browser chrome (tabs, sidebar, URL bar, popovers, startpage, settings, onboarding) is rendered natively in Rust rather than in a second Chromium/Electron instance.
 - **Tab Hibernation & Memory Controls:**
@@ -19,7 +19,7 @@ A native Rust web browser built with **Iced (`wgpu`)** for the desktop chrome an
 - **Encrypted Local Password Vault:**
   - Credentials are encrypted with **AES-256-GCM** using a master key stored in the native OS Keyring (Linux Secret Service/KWallet, Windows Credential Manager, macOS Keychain), with **Argon2id** hashing for Primary Password protection and CSV import/export.
 - **Crash-Safe Local Storage:**
-  - History and bookmarks are stored in a local **SQLite (WAL mode)** database (`shoclaw.db`) with automatic one-time migration from legacy JSON files.
+  - History and bookmarks are stored in a local **SQLite (WAL mode)** database (`ixo.db`) with automatic one-time migration from legacy JSON files.
 - **Flexible Workspace UI:**
   - **Layouts:** Vertical sidebar, Horizontal top tabs, Compact icon rail, or Hidden (Zen) mode.
   - **Themes & Customization:** System / Light / Dark UI & webpage color scheme, custom accent colors, startpage wallpapers, tab groups/containers, split-pane view, and docked/resizable DevTools.
@@ -29,18 +29,18 @@ A native Rust web browser built with **Iced (`wgpu`)** for the desktop chrome an
 
 ## Our Focus
 
-Shoclaw aims to be a full Chromium-compatible browser that stays quiet when you are not looking at it. In order of priority:
+Ixo aims to be a full Chromium-compatible browser that stays quiet when you are not looking at it. In order of priority:
 
 1. **Low idle cost:** no CPU, GPU or power spent on pages and windows you cannot see.
 2. **Responsiveness when it matters:** full display refresh rate for games and animations, and no extra work for static pages.
 3. **Privacy by default:** built-in blocking and a local-only encrypted vault, with no account and no sync service.
 4. **Cross-platform parity:** the same behavior on Linux, Windows and macOS wherever the OS allows it.
 
-## Why Shoclaw
+## Why Ixo
 
 - **Paint-driven rendering:** the native UI redraws only when Chromium actually produces a new frame, instead of polling at the monitor rate. A static page costs almost nothing, and a 30 FPS video redraws at 30 FPS.
 - **Real background pausing:** minimizing the window hides the active tab from Chromium (`document.visibilityState` becomes `hidden`), so painting stops while audio keeps playing.
-- **Automatic efficiency mode (Windows):** when the window is minimized, or unfocused for 30 seconds, Shoclaw applies EcoQoS and idle priority to itself and every CEF child process and trims their working sets. Normal priority returns on restore or focus. macOS App Nap covers the same case natively.
+- **Automatic efficiency mode (Windows):** when the window is minimized, or unfocused for 30 seconds, Ixo applies EcoQoS and idle priority to itself and every CEF child process and trims their working sets. Normal priority returns on restore or focus. macOS App Nap covers the same case natively.
 - **Display-matched frame rate:** the web frame rate follows the monitor refresh rate (60-144 Hz) on Linux and Windows, so WebGL games are not capped at 60 FPS. Eco mode and battery mode still cap at 60.
 - **YouTube ad stripping:** with the shield on, a document-start script removes ad placements from YouTube player data, on top of network-level blocking.
 - **Game-ready input:** key events carry the native per-OS key code, so `KeyboardEvent.code` (WASD, arrows) works in browser games.
@@ -69,8 +69,8 @@ Notes:
 
 ## Honest Notes & Current Limitations
 
-- **Chromium Engine Baseline:** Because Shoclaw renders webpages using CEF (Chromium 158), active webpages still use standard Chromium renderer memory. Shoclaw lowers total RAM compared to running many live tabs by using a native Rust UI, strict renderer caps, `was_hidden` background pausing, and automatic tab hibernation — not by replacing Blink/V8.
-- **Zero-Copy GPU Textures (`on_accelerated_paint`):** Shoclaw currently uses 2D partial dirty-rect GPU uploads (`on_paint` → `wgpu`), which works reliably across Linux, Windows, and macOS. True zero-copy DMA-BUF / DXGI / IOSurface texture import is planned for `v1.1.0` alongside an upgrade from `iced 0.13` (`wgpu 0.19`) to `iced 0.14+`.
+- **Chromium Engine Baseline:** Because Ixo renders webpages using CEF (Chromium 158), active webpages still use standard Chromium renderer memory. Ixo lowers total RAM compared to running many live tabs by using a native Rust UI, strict renderer caps, `was_hidden` background pausing, and automatic tab hibernation — not by replacing Blink/V8.
+- **Zero-Copy GPU Textures (`on_accelerated_paint`):** Ixo currently uses 2D partial dirty-rect GPU uploads (`on_paint` → `wgpu`), which works reliably across Linux, Windows, and macOS. True zero-copy DMA-BUF / DXGI / IOSurface texture import is planned for `v1.1.0` alongside an upgrade from `iced 0.13` (`wgpu 0.19`) to `iced 0.14+`.
 - **Platform Gaps:** Automatic efficiency mode is Windows-only, and refresh rate detection is not implemented on macOS yet (macOS stays at 60 FPS).
 - **Unsigned Beta Binaries:** Pre-release builds are not yet signed with paid Windows EV/OV or Apple Developer ID certificates, so Windows SmartScreen or macOS Gatekeeper may show a first-run warning. Every release includes a `SHA256SUMS.txt` checksum file for verification.
 
@@ -78,39 +78,39 @@ Notes:
 
 ## Installation
 
-Download the latest release for your OS from [GitHub Releases](https://github.com/ryhndastra/shoclaw/releases).
+Download the latest release for your OS from [GitHub Releases](https://github.com/ryhndastra/ixo/releases).
 
 ### Linux (x86_64)
 
 - **Fedora / RHEL / openSUSE (`.rpm`):**
   ```bash
-  sudo dnf install ./shoclaw-*.rpm
+  sudo dnf install ./ixo-*.rpm
   ```
 - **Ubuntu / Debian / Linux Mint (`.deb`):**
   ```bash
-  sudo apt install ./shoclaw_*_amd64.deb
+  sudo apt install ./ixo_*_amd64.deb
   ```
 - **Universal Tarball (`.tar.gz`, no `sudo` required):**
   ```bash
-  tar -xzf shoclaw-*-linux-x86_64.tar.gz
-  cd shoclaw-*-linux-x86_64 && ./install.sh
+  tar -xzf ixo-*-linux-x86_64.tar.gz
+  cd ixo-*-linux-x86_64 && ./install.sh
   ```
 - **AppImage (when provided):**
   ```bash
-  chmod +x Shoclaw-*.AppImage && ./Shoclaw-*.AppImage
+  chmod +x Ixo-*.AppImage && ./Ixo-*.AppImage
   ```
 
 ### Windows (64-bit)
 
-- **Setup Wizard (recommended):** Download and run `Shoclaw-Setup-*-x64.exe`. Supports per-user or system-wide install, Start Menu shortcuts, Windows Default Apps (`http`/`https`) registration, and a clean uninstaller.
+- **Setup Wizard (recommended):** Download and run `Ixo-Setup-*-x64.exe`. Supports per-user or system-wide install, Start Menu shortcuts, Windows Default Apps (`http`/`https`) registration, and a clean uninstaller.
   - *SmartScreen note:* If Windows SmartScreen warns on unsigned beta builds, click **More info → Run anyway**.
-- **Portable Archive:** Extract `shoclaw-*-windows-x86_64-portable.zip` and run `shoclaw.exe` directly without modifying the registry.
+- **Portable Archive:** Extract `ixo-*-windows-x86_64-portable.zip` and run `ixo.exe` directly without modifying the registry.
 
 ### macOS
 
-1. Download `Shoclaw-*-macos-*.dmg`.
-2. Open the `.dmg` and drag **Shoclaw.app** into **Applications**.
-3. If Gatekeeper blocks an unsigned beta build on first launch, right-click **Shoclaw.app → Open** (or run `xattr -cr /Applications/Shoclaw.app`).
+1. Download `Ixo-*-macos-*.dmg`.
+2. Open the `.dmg` and drag **Ixo.app** into **Applications**.
+3. If Gatekeeper blocks an unsigned beta build on first launch, right-click **Ixo.app → Open** (or run `xattr -cr /Applications/Ixo.app`).
 
 ---
 
@@ -125,8 +125,8 @@ Download the latest release for your OS from [GitHub Releases](https://github.co
 ### Build & Test
 
 ```bash
-git clone https://github.com/ryhndastra/shoclaw.git
-cd shoclaw
+git clone https://github.com/ryhndastra/ixo.git
+cd ixo
 cargo test
 cargo build --release
 ```

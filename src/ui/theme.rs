@@ -2,7 +2,7 @@ use iced::widget::scrollable::{self, Direction, Rail, Scrollbar, Scroller};
 use iced::widget::{button, container, image};
 use iced::{Background, Border, Color, Element, Length};
 
-use crate::ui::app::{is_internal_page, Message, ShoclawApp, ACCENT_SOFT};
+use crate::ui::app::{is_internal_page, Message, IxoApp, ACCENT_SOFT};
 use crate::ui::icons;
 use crate::ui::loading::LoadingSpinner;
 
@@ -73,7 +73,7 @@ impl UiPalette {
     }
 }
 
-impl ShoclawApp {
+impl IxoApp {
     pub(super) fn is_light_theme(&self) -> bool {
         self.config.appearance.theme.eq_ignore_ascii_case("light")
     }
@@ -367,11 +367,11 @@ impl ShoclawApp {
         }
         if is_internal_page(url) {
             let icon_opt = match url {
-                "shoclaw://downloads" => Some(self.icons.download.clone()),
-                "shoclaw://settings" => Some(self.icons.settings.clone()),
-                "shoclaw://history" => Some(self.icons.history.clone()),
-                "shoclaw://bookmarks" => Some(self.icons.star.clone()),
-                "shoclaw://passwords" => Some(self.icons.key.clone()),
+                "ixo://downloads" => Some(self.icons.download.clone()),
+                "ixo://settings" => Some(self.icons.settings.clone()),
+                "ixo://history" => Some(self.icons.history.clone()),
+                "ixo://bookmarks" => Some(self.icons.star.clone()),
+                "ixo://passwords" => Some(self.icons.key.clone()),
                 _ => None,
             };
             if let Some(h) = icon_opt {

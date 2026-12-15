@@ -16,10 +16,10 @@ use windows::Win32::UI::Shell::{
     FOLDERID_Programs, IShellLinkW, SHGetKnownFolderPath, ShellLink, KF_FLAG_DEFAULT,
 };
 
-const APP_ID: &str = "Shoclaw";
-const SHORTCUT_NAME: &str = "Shoclaw.lnk";
-const ICON_NAME: &str = "shoclaw.ico";
-const ICON_BYTES: &[u8] = include_bytes!("../../assets/shoclaw.ico");
+const APP_ID: &str = "Ixo";
+const SHORTCUT_NAME: &str = "Ixo.lnk";
+const ICON_NAME: &str = "ixo.ico";
+const ICON_BYTES: &[u8] = include_bytes!("../../assets/ixo.ico");
 
 fn escape_xml(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
@@ -187,7 +187,7 @@ mod tests {
     #[ignore]
     fn show_toast_manually() {
         super::show(
-            "Shoclaw tes toast",
+            "Ixo tes toast",
             "Jika ini terlihat, toast WinRT bekerja",
             "example.com",
             None,

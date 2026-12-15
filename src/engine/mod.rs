@@ -5,7 +5,7 @@ pub use efficiency::set_efficiency_mode;
 #[cfg(windows)]
 mod win_toast;
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::os::raw::c_int;
@@ -284,7 +284,7 @@ fn show_desktop_notification(title: &str, body: &str, host: &str) {
         #[cfg(target_os = "linux")]
         {
             let mut cmd = std::process::Command::new("notify-send");
-            cmd.args(["-a", "Shoclaw Browser", "-i", "shoclaw", "--", &title_s]);
+            cmd.args(["-a", "Ixo", "-i", "ixo", "--", &title_s]);
             if !body_s.is_empty() {
                 cmd.arg(&body_s);
             }
@@ -446,7 +446,7 @@ fn current_time_hhmm() -> String {
 }
 
 wrap_app! {
-    struct ShoclawCefApp;
+    struct IxoCefApp;
 
     impl App {
         fn on_before_command_line_processing(
@@ -467,7 +467,7 @@ wrap_app! {
                     cmd.append_switch_with_value(
                         Some(&CefString::from("disable-features")),
                         Some(&CefString::from(
-                            "VaapiVideoDecoder,VaapiVideoEncoder,VaapiIgnoreDriverChecks,BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations",
+                            "VaapiVideoDecoder,VaapiVideoEncoder,VaapiIgnoreDriverChecks,BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations,FedCm",
                         )),
                     );
                 }
@@ -476,7 +476,7 @@ wrap_app! {
                     cmd.append_switch_with_value(
                         Some(&CefString::from("disable-features")),
                         Some(&CefString::from(
-                            "BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations",
+                            "BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations,FedCm",
                         )),
                     );
                 }
@@ -512,7 +512,7 @@ wrap_app! {
                 cmd.append_switch(Some(&CefString::from("disable-component-update")));
                 cmd.append_switch(Some(&CefString::from("disable-domain-reliability")));
                 cmd.append_switch(Some(&CefString::from("disable-breakpad")));
-                if std::env::var_os("SHOCLAW_SOFTWARE_RENDER").is_some() {
+                if std::env::var_os("IXO_SOFTWARE_RENDER").is_some() {
                     cmd.append_switch_with_value(
                         Some(&CefString::from("use-gl")),
                         Some(&CefString::from("angle")),
@@ -604,7 +604,7 @@ pub fn target_frame_rate() -> i32 {
 pub fn detect_display_refresh_rate() -> i32 {
     static DETECTED_HZ: OnceLock<i32> = OnceLock::new();
     *DETECTED_HZ.get_or_init(|| {
-        if let Ok(val) = std::env::var("SHOCLAW_MAX_FPS") {
+        if let Ok(val) = std::env::var("IXO_MAX_FPS") {
             if let Ok(parsed) = val.trim().parse::<i32>() {
                 return parsed.clamp(30, 240);
             }
@@ -699,7 +699,7 @@ fn color_scheme_js(mode: &str) -> &'static str {
 pub fn execute_subprocess() -> Option<i32> {
     let _ = cef::api_hash(cef::sys::CEF_API_VERSION_LAST, 0);
     let args = cef::args::Args::new();
-    let mut app = ShoclawCefApp::new();
+    let mut app = IxoCefApp::new();
     let code = cef::execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut());
     if code >= 0 {
         Some(code)
@@ -881,7 +881,7 @@ fn select_free_cdp_port() -> u16 {
 fn cef_sandbox_enabled() -> bool {
     static SANDBOX_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *SANDBOX_ENABLED.get_or_init(|| {
-        if std::env::var_os("SHOCLAW_NO_SANDBOX").is_some() {
+        if std::env::var_os("IXO_NO_SANDBOX").is_some() {
             return false;
         }
         #[cfg(target_os = "linux")]
@@ -911,7 +911,7 @@ fn cef_sandbox_enabled() -> bool {
                 return true;
             }
             eprintln!(
-                "[Security] Linux userns/setuid sandbox unavailable; falling back to no_sandbox (set SHOCLAW_NO_SANDBOX=1 to silence)"
+                "[Security] Linux userns/setuid sandbox unavailable; falling back to no_sandbox (set IXO_NO_SANDBOX=1 to silence)"
             );
             return false;
         }
@@ -952,7 +952,16 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
         if sandbox_on {
             println!("[Security] Chromium OS sandbox enabled");
         }
-        settings.multi_threaded_message_loop = 0;
+        // CEF supports multi_threaded_message_loop on Linux & Windows (only macOS requires main-thread pumping).
+        // Running CEF on its own UI thread prevents iced tick/frame starvation and restores smooth 60-144Hz scrolling.
+        #[cfg(target_os = "linux")]
+        {
+            settings.multi_threaded_message_loop = 1;
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            settings.multi_threaded_message_loop = 0;
+        }
         settings.external_message_pump = 0;
     }
     settings.windowless_rendering_enabled = 1;
@@ -974,7 +983,7 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let args = cef::args::Args::new();
-    let mut app = ShoclawCefApp::new();
+    let mut app = IxoCefApp::new();
     let ok = cef::initialize(
         Some(args.as_main_args()),
         Some(&settings),
@@ -992,13 +1001,13 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 thread_local! {
     static CEF_PUMP_BUSY: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn pump_cef_once() {
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     CEF_PUMP_BUSY.with(|busy| {
         if !busy.get() {
             busy.set(true);
@@ -1008,8 +1017,8 @@ pub fn pump_cef_once() {
     });
 }
 
-/// Runs a bounded burst of CEF message-loop ticks (max 2.5ms budget) so heavy
-/// scrolling/compositor tasks finish within a single VSync interval without dropping FPS.
+/// Runs a bounded burst of CEF message-loop ticks (max 2.5ms budget) on macOS where
+/// multi_threaded_message_loop is unsupported; no-op on Windows & Linux.
 static FRAME_READY: AtomicBool = AtomicBool::new(false);
 static FRAME_WAKER: iced::futures::task::AtomicWaker = iced::futures::task::AtomicWaker::new();
 
@@ -1025,7 +1034,7 @@ pub fn frame_ready_stream() -> impl iced::futures::Stream<Item = ()> {
 }
 
 pub fn pump_cef_burst() {
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     CEF_PUMP_BUSY.with(|busy| {
         if !busy.get() {
             busy.set(true);
@@ -1088,7 +1097,7 @@ fn take_cancel_request(id: u64) -> bool {
 }
 
 wrap_display_handler! {
-    struct ShoclawDisplayHandler {
+    struct IxoDisplayHandler {
         tab_id: u64,
         tx: mpsc::Sender<EngineEvent>,
     }
@@ -1155,7 +1164,7 @@ wrap_display_handler! {
         ) -> c_int {
             let Some(msg) = message else { return 0; };
             let text = msg.to_string();
-            if let Some(audio_flag) = text.strip_prefix("__SHOCLAW_AUDIO__:") {
+            if let Some(audio_flag) = text.strip_prefix("__IXO_AUDIO__:") {
                 let playing = audio_flag.trim() == "1";
                 let _ = self.tx.send(EngineEvent::AudioState {
                     tab_id: self.tab_id,
@@ -1163,7 +1172,7 @@ wrap_display_handler! {
                 });
                 return 1;
             }
-            if let Some(host_raw) = text.strip_prefix("__SHOCLAW_NOTIF_REQ__:") {
+            if let Some(host_raw) = text.strip_prefix("__IXO_NOTIF_REQ__:") {
                 let host = host_raw.trim().to_ascii_lowercase();
                 if !host.is_empty() {
                     let prefs = SitePrefsStore::load();
@@ -1181,7 +1190,7 @@ wrap_display_handler! {
                 }
                 return 1;
             }
-            if let Some(notif_payload) = text.strip_prefix("__SHOCLAW_NOTIF_SHOW__:") {
+            if let Some(notif_payload) = text.strip_prefix("__IXO_NOTIF_SHOW__:") {
                 #[derive(serde::Deserialize)]
                 struct WebNotif {
                     host: String,
@@ -1200,7 +1209,7 @@ wrap_display_handler! {
                 }
                 return 1;
             }
-            if let Some(clip_payload) = text.strip_prefix("__SHOCLAW_CLIP__:") {
+            if let Some(clip_payload) = text.strip_prefix("__IXO_CLIP__:") {
                 if let Ok(clip_text) = serde_json::from_str::<String>(clip_payload) {
                     if !clip_text.is_empty() {
                         write_os_clipboard_text(&clip_text);
@@ -1208,7 +1217,7 @@ wrap_display_handler! {
                 }
                 return 1;
             }
-            if let Some(pw_payload) = text.strip_prefix("__SHOCLAW_PW__:") {
+            if let Some(pw_payload) = text.strip_prefix("__IXO_PW__:") {
                 #[derive(serde::Deserialize)]
                 struct CapturedCred {
                     origin: String,
@@ -1232,7 +1241,7 @@ wrap_display_handler! {
 }
 
 wrap_download_handler! {
-    struct ShoclawDownloadHandler {
+    struct IxoDownloadHandler {
         tx: mpsc::Sender<EngineEvent>,
     }
 
@@ -1404,13 +1413,13 @@ static DEVTOOLS_REGS: OnceLock<Mutex<std::collections::HashMap<u64, SendRegistra
     OnceLock::new();
 
 wrap_dev_tools_message_observer! {
-    struct ShoclawDevToolsObserver;
+    struct IxoDevToolsObserver;
 
     impl DevToolsMessageObserver {}
 }
 
 fn install_youtube_ad_filter(tab_id: u64, host: &BrowserHost) {
-    let mut observer = ShoclawDevToolsObserver::new();
+    let mut observer = IxoDevToolsObserver::new();
     let Some(reg) = host.add_dev_tools_message_observer(Some(&mut observer)) else {
         return;
     };
@@ -1431,7 +1440,7 @@ fn install_youtube_ad_filter(tab_id: u64, host: &BrowserHost) {
 }
 
 wrap_render_handler! {
-    struct ShoclawRenderHandler {
+    struct IxoRenderHandler {
         size_slot: Arc<Mutex<(i32, i32)>>,
         frame: Arc<Mutex<FrameBuffer>>,
         frame_gen: Arc<AtomicU64>,
@@ -1485,8 +1494,21 @@ wrap_render_handler! {
                 if let Ok(mut fb) = self.frame.lock() {
                     if fb.update_from_bgra(buffer, width, height, dirty_rects) {
                         self.frame_gen.store(fb.generation, Ordering::Release);
-                        FRAME_READY.store(true, Ordering::Release);
-                        FRAME_WAKER.wake();
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            FRAME_READY.store(true, Ordering::Release);
+                            FRAME_WAKER.wake();
+                        }
+                        #[cfg(target_os = "macos")]
+                        {
+                            // Avoid queuing a duplicate Message::Tick when on_paint already ran
+                            // synchronously inside handle_tick() -> pump_cef_burst().
+                            let in_pump = CEF_PUMP_BUSY.with(|b| b.get());
+                            if !in_pump {
+                                FRAME_READY.store(true, Ordering::Release);
+                                FRAME_WAKER.wake();
+                            }
+                        }
                     }
                 }
             }
@@ -1495,7 +1517,7 @@ wrap_render_handler! {
 }
 
 wrap_life_span_handler! {
-    struct ShoclawLifeSpanHandler {
+    struct IxoLifeSpanHandler {
         tab_id: u64,
         browser_slot: Arc<Mutex<Option<SendBrowser>>>,
         tx: mpsc::Sender<EngineEvent>,
@@ -1646,7 +1668,7 @@ wrap_string_visitor! {
 }
 
 wrap_load_handler! {
-    struct ShoclawLoadHandler {
+    struct IxoLoadHandler {
         tab_id: u64,
         main_loading: Arc<AtomicBool>,
         tx: mpsc::Sender<EngineEvent>,
@@ -1751,8 +1773,8 @@ wrap_load_handler! {
             f.source(Some(&mut icon_visitor));
             let observer_js = CefString::from(
                 r#"(function(){
-                    if (!window.__shoclawAudioHooked) {
-                        window.__shoclawAudioHooked = true;
+                    if (!window.__ixoAudioHooked) {
+                        window.__ixoAudioHooked = true;
                         let lastAudio = false;
                         function checkAudio() {
                             const media = document.querySelectorAll('audio,video');
@@ -1765,7 +1787,7 @@ wrap_load_handler! {
                             }
                             if (playing !== lastAudio) {
                                 lastAudio = playing;
-                                console.log('__SHOCLAW_AUDIO__:' + (playing ? '1' : '0'));
+                                console.log('__IXO_AUDIO__:' + (playing ? '1' : '0'));
                             }
                         }
                         for (const ev of ['play', 'playing', 'pause', 'ended', 'emptied', 'volumechange']) {
@@ -1780,9 +1802,9 @@ wrap_load_handler! {
             f.execute_java_script(Some(&observer_js), Some(&empty), 0);
             let scrollbar_js = CefString::from(
                 r#"(function(){
-                    if (!document.getElementById('__shoclaw_scrollbar')) {
+                    if (!document.getElementById('__ixo_scrollbar')) {
                         var st = document.createElement('style');
-                        st.id = '__shoclaw_scrollbar';
+                        st.id = '__ixo_scrollbar';
                         st.textContent = 'html,body{scrollbar-width:thin!important;scrollbar-gutter:auto!important;}';
                         (document.head || document.documentElement).appendChild(st);
                     }
@@ -1817,7 +1839,7 @@ wrap_load_handler! {
 }
 
 wrap_resource_request_handler! {
-    struct ShoclawResourceRequestHandler {
+    struct IxoResourceRequestHandler {
         tab_id: u64,
         tx: mpsc::Sender<EngineEvent>,
     }
@@ -1893,14 +1915,14 @@ fn is_internal_or_web_scheme(scheme: &str) -> bool {
             | "chrome"
             | "chrome-extension"
             | "file"
-            | "shoclaw"
+            | "ixo"
             | "ws"
             | "wss"
     )
 }
 
 wrap_request_handler! {
-    struct ShoclawRequestHandler {
+    struct IxoRequestHandler {
         tab_id: u64,
         resource_handler: ResourceRequestHandler,
         tx: mpsc::Sender<EngineEvent>,
@@ -2026,7 +2048,7 @@ pub fn respond_site_permission(prompt_id: u64, allow: bool) {
 }
 
 wrap_permission_handler! {
-    struct ShoclawPermissionHandler {
+    struct IxoPermissionHandler {
         tx: mpsc::Sender<EngineEvent>,
     }
 
@@ -2039,9 +2061,12 @@ wrap_permission_handler! {
             requested_permissions: u32,
             callback: Option<&mut MediaAccessCallback>,
         ) -> c_int {
-            let Some(cb) = callback else { return 0; };
+            let Some(cb) = callback else { return 1; };
             let origin = requesting_origin.map(|s| s.to_string()).unwrap_or_default();
-            let Some(host) = crate::filter::extract_host_lower(&origin) else { return 0; };
+            let Some(host) = crate::filter::extract_host_lower(&origin) else {
+                cb.cancel();
+                return 1;
+            };
             let prefs = SitePrefsStore::load();
             let mut allowed: u32 = 0;
             let mut needs_ask = false;
@@ -2100,11 +2125,25 @@ wrap_permission_handler! {
             requested_permissions: u32,
             callback: Option<&mut PermissionPromptCallback>,
         ) -> c_int {
-            let Some(cb) = callback else { return 0; };
+            use cef::sys::cef_permission_request_types_t as P;
+            let Some(cb) = callback else { return 1; };
+            // Allow pointer/keyboard lock for web games without triggering a native Chrome bubble.
+            const GAME_LOCKS: u32 = (P::CEF_PERMISSION_TYPE_POINTER_LOCK as u32)
+                | (P::CEF_PERMISSION_TYPE_KEYBOARD_LOCK as u32);
+            if requested_permissions != 0 && (requested_permissions & !GAME_LOCKS) == 0 {
+                cb.cont(PermissionRequestResult::ACCEPT);
+                return 1;
+            }
             let origin = requesting_origin.map(|s| s.to_string()).unwrap_or_default();
-            let Some(host) = crate::filter::extract_host_lower(&origin) else { return 0; };
+            let Some(host) = crate::filter::extract_host_lower(&origin) else {
+                cb.cont(PermissionRequestResult::DISMISS);
+                return 1;
+            };
             let Some(kind) = cef_permission_bits_to_kind(requested_permissions) else {
-                return 0;
+                // Never return 0 in OSR (windowless): CEF's default native permission bubble
+                // dereferences a NULL BrowserWindow and SIGSEGVs on unhandled permission prompts.
+                cb.cont(PermissionRequestResult::DISMISS);
+                return 1;
             };
             let prefs = SitePrefsStore::load();
             match prefs.permission(&host, kind) {
@@ -2136,7 +2175,7 @@ wrap_permission_handler! {
 }
 
 wrap_context_menu_handler! {
-    struct ShoclawContextMenuHandler {
+    struct IxoContextMenuHandler {
         tab_id: u64,
         tx: mpsc::Sender<EngineEvent>,
     }
@@ -2183,7 +2222,7 @@ wrap_context_menu_handler! {
 }
 
 wrap_client! {
-    struct ShoclawCefClient {
+    struct IxoCefClient {
         display: DisplayHandler,
         download: DownloadHandler,
         life_span: LifeSpanHandler,
@@ -2239,27 +2278,27 @@ fn build_notification_bridge_js(host: &str) -> String {
     };
     format!(
         r#"(function(){{
-            if (window.__shoclawNotifHooked) {{
-                if (window.__shoclawSetNotifPerm) window.__shoclawSetNotifPerm('{init_perm}');
+            if (window.__ixoNotifHooked) {{
+                if (window.__ixoSetNotifPerm) window.__ixoSetNotifPerm('{init_perm}');
                 return;
             }}
-            window.__shoclawNotifHooked = true;
+            window.__ixoNotifHooked = true;
             let perm = '{init_perm}';
             const resolvers = [];
-            window.__shoclawSetNotifPerm = function(p) {{
+            window.__ixoSetNotifPerm = function(p) {{
                 perm = p;
                 while (resolvers.length) {{
                     const r = resolvers.shift();
                     try {{ r(p); }} catch (_) {{}}
                 }}
             }};
-            function ShoclawNotification(title, options) {{
+            function IxoNotification(title, options) {{
                 this.title = String(title || '');
                 this.body = options && options.body ? String(options.body) : '';
                 this.close = function() {{}};
                 if (perm === 'granted') {{
                     try {{
-                        console.log('__SHOCLAW_NOTIF_SHOW__:' + JSON.stringify({{
+                        console.log('__IXO_NOTIF_SHOW__:' + JSON.stringify({{
                             host: location.hostname || '',
                             title: this.title,
                             body: this.body
@@ -2267,11 +2306,11 @@ fn build_notification_bridge_js(host: &str) -> String {
                     }} catch (_) {{}}
                 }}
             }}
-            Object.defineProperty(ShoclawNotification, 'permission', {{
+            Object.defineProperty(IxoNotification, 'permission', {{
                 get: function() {{ return perm; }},
                 configurable: true
             }});
-            ShoclawNotification.requestPermission = function(cb) {{
+            IxoNotification.requestPermission = function(cb) {{
                 return new Promise(function(resolve) {{
                     const done = function(p) {{
                         if (typeof cb === 'function') {{
@@ -2285,18 +2324,18 @@ fn build_notification_bridge_js(host: &str) -> String {
                     }}
                     resolvers.push(done);
                     try {{
-                        console.log('__SHOCLAW_NOTIF_REQ__:' + (location.hostname || ''));
+                        console.log('__IXO_NOTIF_REQ__:' + (location.hostname || ''));
                     }} catch (_) {{}}
                 }});
             }};
             try {{
                 Object.defineProperty(window, 'Notification', {{
-                    value: ShoclawNotification,
+                    value: IxoNotification,
                     configurable: true,
                     writable: true
                 }});
             }} catch (_) {{
-                window.Notification = ShoclawNotification;
+                window.Notification = IxoNotification;
             }}
         }})();"#,
     )
@@ -2336,17 +2375,17 @@ impl CefTabHandle {
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         let window_info = WindowInfo::default().set_as_windowless(0);
         let render_handler =
-            ShoclawRenderHandler::new(size_slot.clone(), frame.clone(), frame_gen.clone());
-        let context_menu_handler = ShoclawContextMenuHandler::new(tab_id, tx.clone());
-        let resource_handler = ShoclawResourceRequestHandler::new(tab_id, tx.clone());
-        let request_handler = ShoclawRequestHandler::new(tab_id, resource_handler, tx.clone());
-        let permission_handler = ShoclawPermissionHandler::new(tx.clone());
+            IxoRenderHandler::new(size_slot.clone(), frame.clone(), frame_gen.clone());
+        let context_menu_handler = IxoContextMenuHandler::new(tab_id, tx.clone());
+        let resource_handler = IxoResourceRequestHandler::new(tab_id, tx.clone());
+        let request_handler = IxoRequestHandler::new(tab_id, resource_handler, tx.clone());
+        let permission_handler = IxoPermissionHandler::new(tx.clone());
 
-        let mut client = ShoclawCefClient::new(
-            ShoclawDisplayHandler::new(tab_id, tx.clone()),
-            ShoclawDownloadHandler::new(tx.clone()),
-            ShoclawLifeSpanHandler::new(tab_id, browser.clone(), tx.clone()),
-            ShoclawLoadHandler::new(tab_id, Arc::new(AtomicBool::new(false)), tx),
+        let mut client = IxoCefClient::new(
+            IxoDisplayHandler::new(tab_id, tx.clone()),
+            IxoDownloadHandler::new(tx.clone()),
+            IxoLifeSpanHandler::new(tab_id, browser.clone(), tx.clone()),
+            IxoLoadHandler::new(tab_id, Arc::new(AtomicBool::new(false)), tx),
             request_handler,
             permission_handler,
             Some(context_menu_handler),
@@ -2489,7 +2528,7 @@ impl CefTabHandle {
                         txt = String(window.getSelection() || '');
                     }
                     if (txt) {
-                        console.log('__SHOCLAW_CLIP__:' + JSON.stringify(txt));
+                        console.log('__IXO_CLIP__:' + JSON.stringify(txt));
                     }
                 } catch (_) {}
             })();"#,
@@ -2564,7 +2603,7 @@ impl CefTabHandle {
     pub fn resolve_notification_permission(&self, allowed: bool) {
         let state = if allowed { "granted" } else { "denied" };
         let js = format!(
-            "if (window.__shoclawSetNotifPerm) window.__shoclawSetNotifPerm('{}');",
+            "if (window.__ixoSetNotifPerm) window.__ixoSetNotifPerm('{}');",
             state
         );
         self.execute_js(&js);

@@ -6,7 +6,7 @@ use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length};
 
 use crate::config::{SidebarMode, TabLayout};
 use crate::storage::effective_downloads_dir;
-use crate::ui::app::{Message, SettingsCategory, ShoclawApp};
+use crate::ui::app::{Message, SettingsCategory, IxoApp};
 use crate::ui::theme::UiPalette;
 
 const CATEGORIES: &[(SettingsCategory, &str)] = &[
@@ -69,7 +69,7 @@ pub(super) fn subtle_btn_style(
     }
 }
 
-impl ShoclawApp {
+impl IxoApp {
     pub(super) fn view_settings_page(&self) -> Element<'_, Message> {
         let accent = self.ui_accent();
         let p = self.palette();
@@ -505,10 +505,10 @@ impl ShoclawApp {
         let nt = self.config.general.new_tab_url.as_str();
         let nt_mode = if nt == "about:blank" {
             "blank"
-        } else if nt == self.config.general.homepage && nt != "shoclaw://start" {
+        } else if nt == self.config.general.homepage && nt != "ixo://start" {
             "homepage"
         } else {
-            "shoclaw"
+            "ixo"
         };
 
         fn wp_card<'a>(
@@ -610,7 +610,7 @@ impl ShoclawApp {
             wp_card(
                 p,
                 accent,
-                "Shoclaw Ember".to_string(),
+                "Ixo Ember".to_string(),
                 wp == "bg2" || wp == "wallpaper2" || wp == "default" || wp.is_empty(),
                 if let Some(ref h) = self.wp_preview_bg2 {
                     image(h.clone())
@@ -627,7 +627,7 @@ impl ShoclawApp {
             wp_card(
                 p,
                 accent,
-                "Shoclaw Crimson".to_string(),
+                "Ixo Crimson".to_string(),
                 wp == "bg1" || wp == "wallpaper1",
                 if let Some(ref h) = self.wp_preview_bg1 {
                     image(h.clone())
@@ -766,9 +766,9 @@ impl ShoclawApp {
                 container(
                     row![
                         text(if self.settings_is_default_browser {
-                            "Shoclaw is currently your default browser."
+                            "Ixo is currently your default browser."
                         } else {
-                            "Shoclaw is not currently your default browser."
+                            "Ixo is not currently your default browser."
                         })
                         .size(13)
                         .color(p.text),
@@ -813,7 +813,7 @@ impl ShoclawApp {
                 column![
                     text("Homepage URL").size(12).color(p.text_muted),
                     row![
-                        text_input("shoclaw://start", &self.settings_homepage_input)
+                        text_input("ixo://start", &self.settings_homepage_input)
                             .on_input(Message::SettingHomepageChanged)
                             .on_submit(Message::SettingSaveHomepage)
                             .padding([8, 12])
@@ -831,9 +831,9 @@ impl ShoclawApp {
                     text("New tabs open with").size(12).color(p.text_muted),
                     row![
                         self.pill_btn(
-                            "Shoclaw Home",
-                            nt_mode == "shoclaw",
-                            Message::SettingNewTabUrlMode("shoclaw".to_string()),
+                            "Ixo Home",
+                            nt_mode == "ixo",
+                            Message::SettingNewTabUrlMode("ixo".to_string()),
                         ),
                         self.pill_btn(
                             "Blank Page",
@@ -852,12 +852,12 @@ impl ShoclawApp {
                 .into(),
             ),
             self.settings_card(
-                "Shoclaw Home Content",
+                "Ixo Home Content",
                 column![
                     text("Wallpaper Grid").size(12).color(p.text_muted),
                     wallpaper_grid,
                     self.toggle_row(
-                        "Shoclaw logo",
+                        "Ixo logo",
                         "",
                         self.config.startpage.show_logo,
                         Message::SettingShowLogo,
@@ -1176,7 +1176,7 @@ impl ShoclawApp {
             .spacing(8)
             .align_y(Alignment::Center),
             self.toggle_row(
-                "Delete cookies and site data when Shoclaw is closed",
+                "Delete cookies and site data when Ixo is closed",
                 "",
                 self.config.privacy.clear_cookies_on_close,
                 Message::SettingClearCookiesOnClose,
@@ -1202,7 +1202,7 @@ impl ShoclawApp {
         if self.settings_shield_exceptions_open {
             if exceptions.is_empty() {
                 cookies_col = cookies_col.push(
-                    text("No sites have Shoclaw Shield disabled.")
+                    text("No sites have Ixo Shield disabled.")
                         .size(12)
                         .color(p.text_muted),
                 );
@@ -1850,14 +1850,14 @@ impl ShoclawApp {
                         Message::SettingClearDownloadsOnExit,
                     ),
                     self.toggle_row(
-                        "Open PDF files directly in Shoclaw",
+                        "Open PDF files directly in Ixo",
                         "",
                         self.config.downloads.open_pdf_internally,
                         Message::SettingOpenPdfInternally,
                     ),
                     row![self.primary_btn(
                         "View Downloads History (Ctrl+J)",
-                        Message::OpenInternalPage("shoclaw://downloads".to_string()),
+                        Message::OpenInternalPage("ixo://downloads".to_string()),
                     )],
                 ]
                 .spacing(12)

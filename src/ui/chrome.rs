@@ -7,7 +7,7 @@ use crate::config::TabLayout;
 use crate::storage::BookmarkStore;
 use crate::tab::TabState;
 use crate::ui::app::{
-    is_internal_page, ActiveDrawer, ChromeContextMenu, Message, ShoclawApp, ACCENT, ACCENT_SOFT,
+    is_internal_page, ActiveDrawer, ChromeContextMenu, Message, IxoApp, ACCENT, ACCENT_SOFT,
 };
 use crate::ui::icons;
 
@@ -20,7 +20,7 @@ fn format_mem(bytes: u64) -> String {
     }
 }
 
-impl ShoclawApp {
+impl IxoApp {
     pub(super) fn view_horizontal_tabbar(&self) -> Element<'_, Message> {
         let active_id = self.tabs.active_tab_id;
         let accent = self.ui_accent();
@@ -259,7 +259,7 @@ impl ShoclawApp {
 
     pub(super) fn view_topbar(&self) -> Element<'_, Message> {
         let active = self.tabs.active_tab();
-        let active_url = active.map(|t| t.url.as_str()).unwrap_or("shoclaw://start");
+        let active_url = active.map(|t| t.url.as_str()).unwrap_or("ixo://start");
         let is_start = is_internal_page(active_url);
         let can_back = active.map(|t| t.can_go_back).unwrap_or(false);
         let can_fwd = active.map(|t| t.can_go_forward).unwrap_or(false);
@@ -883,7 +883,7 @@ impl ShoclawApp {
                 top_tools = top_tools.push(tool_btn(
                     self.icons.download.clone(),
                     false,
-                    Message::OpenInternalPage("shoclaw://downloads".to_string()),
+                    Message::OpenInternalPage("ixo://downloads".to_string()),
                 ));
             }
 
@@ -952,7 +952,7 @@ impl ShoclawApp {
                         continue;
                     }
                     let is_logo_tab =
-                        tab.url.is_empty() || tab.url == "about:blank" || tab.url == "shoclaw://start";
+                        tab.url.is_empty() || tab.url == "about:blank" || tab.url == "ixo://start";
                     let pin_sz = if is_logo_tab { 22.0 } else { 16.0 };
                     let btn = mouse_area(
                         button(
@@ -1011,7 +1011,7 @@ impl ShoclawApp {
                         continue;
                     }
                     let is_logo_tab =
-                        tab.url.is_empty() || tab.url == "about:blank" || tab.url == "shoclaw://start";
+                        tab.url.is_empty() || tab.url == "about:blank" || tab.url == "ixo://start";
                     let pin_sz = if is_logo_tab { 22.0 } else { 16.0 };
                     let btn = mouse_area(
                         button(
@@ -1093,7 +1093,7 @@ impl ShoclawApp {
             };
 
             let is_logo_tab =
-                tab.url.is_empty() || tab.url == "about:blank" || tab.url == "shoclaw://start";
+                tab.url.is_empty() || tab.url == "about:blank" || tab.url == "ixo://start";
             let tab_icon = if is_logo_tab {
                 self.tab_visual(&tab.url, tab.is_loading, if is_compact { 26.0 } else { 20.0 })
             } else {
@@ -1526,7 +1526,7 @@ impl ShoclawApp {
             footer_btns.push(footer_btn(
                 self.icons.download.clone(),
                 false,
-                Message::OpenInternalPage("shoclaw://downloads".to_string()),
+                Message::OpenInternalPage("ixo://downloads".to_string()),
             ));
         }
         footer_btns.push(footer_btn(

@@ -26,7 +26,7 @@ pub struct BookmarkEntry {
 
 impl BookmarkEntry {
     pub fn is_separator(&self) -> bool {
-        self.url.starts_with("shoclaw://separator")
+        self.url.starts_with("ixo://separator")
     }
 }
 
@@ -368,7 +368,7 @@ impl BookmarkStore {
             .iter()
             .filter_map(|e| {
                 e.url
-                    .strip_prefix("shoclaw://separator/")
+                    .strip_prefix("ixo://separator/")
                     .and_then(|s| s.parse::<u64>().ok())
             })
             .max()
@@ -381,7 +381,7 @@ impl BookmarkStore {
         };
         self.entries.push(BookmarkEntry {
             title: "---".to_string(),
-            url: format!("shoclaw://separator/{}", next_seq),
+            url: format!("ixo://separator/{}", next_seq),
             folder: clean_folder,
             tags: Vec::new(),
             created_at: String::new(),

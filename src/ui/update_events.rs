@@ -6,10 +6,10 @@ use iced::{window, Event, Task};
 use crate::config::{SidebarMode, TabLayout};
 use crate::ui::app::{
     format_display_url, is_internal_page, last_cursor_pos, make_tab_thumbnail, ActiveDrawer,
-    Message, ShoclawApp, SIDEBAR_COMPACT_W,
+    Message, IxoApp, SIDEBAR_COMPACT_W,
 };
 
-impl ShoclawApp {
+impl IxoApp {
     pub(super) fn try_update_events(&mut self, message: Message) -> Result<Task<Message>, Message> {
         match message {
             Message::Tick => Ok(self.handle_tick()),
@@ -472,7 +472,7 @@ impl ShoclawApp {
                                     .map(|t| t.url.clone())
                                     .unwrap_or_default();
                                 self.url_input = format_display_url(&active_url);
-                                return text_input::focus(text_input::Id::new("__shoclaw_unfocus__"));
+                                return text_input::focus(text_input::Id::new("__ixo_unfocus__"));
                             }
                         }
                         self.tab_menu_id = None;
@@ -531,7 +531,7 @@ impl ShoclawApp {
                             }
                             Physical::Code(Code::KeyH) => {
                                 return self.update(Message::OpenInternalPage(
-                                    "shoclaw://history".to_string(),
+                                    "ixo://history".to_string(),
                                 ))
                             }
                             Physical::Code(Code::KeyI) => return self.update(Message::ToggleDevTools),
@@ -580,7 +580,7 @@ impl ShoclawApp {
                                 }
                                 "j" | "J" => {
                                     return self.update(Message::OpenInternalPage(
-                                        "shoclaw://downloads".to_string(),
+                                        "ixo://downloads".to_string(),
                                     ));
                                 }
                                 "b" | "B" => {
@@ -607,7 +607,7 @@ impl ShoclawApp {
                                 }
                                 "," => {
                                     return self.update(Message::OpenInternalPage(
-                                        "shoclaw://settings".to_string(),
+                                        "ixo://settings".to_string(),
                                     ));
                                 }
                                 "q" | "Q" => {
