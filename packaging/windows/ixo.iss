@@ -2,7 +2,7 @@
 ; Bundles ONLY the clean release binary + CEF runtime (never any user profile data).
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0-beta"
+  #define AppVersion "1.1.0-beta"
 #endif
 #ifndef StageDir
   #define StageDir "..\..\dist\windows\stage"
@@ -32,6 +32,7 @@ WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile=..\..\assets\ixo.ico
+LicenseFile=..\..\LICENSE
 UninstallDisplayIcon={app}\ixo.ico
 UninstallDisplayName=Ixo Browser
 
