@@ -1500,6 +1500,7 @@ fn import_zero_copy_texture(
     accel: AcceleratedFrame,
     wgpu_format: wgpu::TextureFormat,
 ) -> Result<wgpu::Texture, String> {
+    use metal::foreign_types::ForeignType;
     use metal::{MTLPixelFormat, MTLStorageMode, MTLTextureType, MTLTextureUsage, TextureDescriptor};
     use objc::runtime::Object;
     use objc::{msg_send, sel, sel_impl};
@@ -1541,6 +1542,7 @@ fn import_zero_copy_texture(
         let raw_dev_ptr = hal_device.raw_device().lock().as_ptr() as *mut Object;
         let desc_ptr = mtl_desc.as_ptr() as *mut Object;
         let iosurf_ptr = accel.io_surface as *mut std::ffi::c_void;
+        #[allow(unexpected_cfgs)]
         let raw_tex_ptr: *mut metal::MTLTexture = msg_send![
             raw_dev_ptr,
             newTextureWithDescriptor:desc_ptr
