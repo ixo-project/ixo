@@ -239,11 +239,11 @@
 ### Phase 17: Glance Mode (`Shift + Click` Quick Preview Modal)
 > **Goal:** Arc/Zen-inspired floating quick-preview modal so users can peek at links without cluttering the tab bar, then dismiss or expand into a full tab seamlessly.
 
-- [ ] **17.1 — Engine Link Interception (`Shift + Click`)**
-  - [ ] Detect `Shift + Left-Click` on hyperlinks via viewport/JS click interceptor or CEF navigation hook (`OpenInGlance(url)`) without opening a full tab
-- [ ] **17.2 — Floating Glance Overlay & Embedded CEF Viewport**
-  - [ ] Render a centered, dimmed-backdrop floating modal (~82% viewport width × 86% height, rounded obsidian frame) hosting a dedicated temporary `CefTabHandle`
-  - [ ] Add minimal Glance top bar: site favicon + domain/title, Back/Forward/Reload, **Copy URL**, **Expand to Full Tab** (promotes the live `CefTabHandle` directly into `TabManager` with zero reload!), and **Close** button
-- [ ] **17.3 — Keyboard, Dismiss & Zero-Overhead Cleanup**
-  - [ ] Close Glance cleanly via `Esc`, clicking the dimmed backdrop outside the modal, or Close button — immediately destroying the temporary `CefTabHandle` so 0 MB remains in RAM
-  - [ ] Add unit tests for Glance state transitions (open, expand-to-tab promotion, close cleanup) and verify with `cargo check` & `cargo test`
+- [x] **17.1 — Engine Link Interception (`Shift + Click`)**
+  - [x] Detect `Shift + Left-Click` on hyperlinks via viewport/JS click interceptor or CEF navigation hook (`OpenInGlance(url)`) without opening a full tab
+- [x] **17.2 — Floating Glance Overlay & Embedded CEF Viewport**
+  - [x] Render a centered, dimmed-backdrop floating modal (~82% viewport width × 86% height, rounded obsidian frame) hosting a dedicated temporary `CefTabHandle`
+  - [x] Add minimal Glance top bar: site favicon + domain/title, Back/Forward/Reload, **Copy URL**, **Expand to Full Tab** (promotes the live `CefTabHandle` directly into `TabManager` with zero reload!), and **Close** button
+- [x] **17.3 — Keyboard, Dismiss & Zero-Overhead Cleanup**
+  - [x] Close Glance cleanly via `Esc`, clicking the dimmed backdrop outside the modal, or Close button — immediately destroying the temporary `CefTabHandle` so 0 MB remains in RAM
+  - [x] Add unit tests for Glance state transitions (open, expand-to-tab promotion, close cleanup) and verify with `cargo check` & `cargo test`
