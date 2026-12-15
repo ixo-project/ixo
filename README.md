@@ -27,10 +27,51 @@ A native Rust web browser built with **Iced (`wgpu`)** for the desktop chrome an
 
 ---
 
+## Our Focus
+
+Shoclaw aims to be a full Chromium-compatible browser that stays quiet when you are not looking at it. In order of priority:
+
+1. **Low idle cost:** no CPU, GPU or power spent on pages and windows you cannot see.
+2. **Responsiveness when it matters:** full display refresh rate for games and animations, and no extra work for static pages.
+3. **Privacy by default:** built-in blocking and a local-only encrypted vault, with no account and no sync service.
+4. **Cross-platform parity:** the same behavior on Linux, Windows and macOS wherever the OS allows it.
+
+## Why Shoclaw
+
+- **Paint-driven rendering:** the native UI redraws only when Chromium actually produces a new frame, instead of polling at the monitor rate. A static page costs almost nothing, and a 30 FPS video redraws at 30 FPS.
+- **Real background pausing:** minimizing the window hides the active tab from Chromium (`document.visibilityState` becomes `hidden`), so painting stops while audio keeps playing.
+- **Automatic efficiency mode (Windows):** when the window is minimized, or unfocused for 30 seconds, Shoclaw applies EcoQoS and idle priority to itself and every CEF child process and trims their working sets. Normal priority returns on restore or focus. macOS App Nap covers the same case natively.
+- **Display-matched frame rate:** the web frame rate follows the monitor refresh rate (60-144 Hz) on Linux and Windows, so WebGL games are not capped at 60 FPS. Eco mode and battery mode still cap at 60.
+- **YouTube ad stripping:** with the shield on, a document-start script removes ad placements from YouTube player data, on top of network-level blocking.
+- **Game-ready input:** key events carry the native per-OS key code, so `KeyboardEvent.code` (WASD, arrows) works in browser games.
+- **Permission prompts that work:** camera, microphone, geolocation, clipboard and notification requests go through a per-site prompt and are remembered per site.
+
+## Benchmarks
+
+Measured on `v1.0.0-beta.3` release builds with a fresh profile. Test machine: Windows 11, NVIDIA GeForce RTX 3050 Laptop GPU, 1920x1080 at 144 Hz, `gl` UI backend. CPU figures are CPU seconds used per 10 seconds of wall time, so `10 s` equals one full core.
+
+| Scenario | Before | After |
+|---|---|---|
+| YouTube playing, window visible: browser main thread | 5.83 s | 1.22 s |
+| YouTube playing, window minimized: browser main thread | 5.36 s | 0.44 s |
+| YouTube playing, minimized: private working set, all processes | 460 MB (visible) | 166-185 MB |
+| WebGL Aquarium (`webglsamples.org`): page frame rate | 65 FPS | 111-160 FPS |
+| YouTube player response: ad placement fields | present | removed |
+
+Notes:
+
+- "Before" is the previous `v1.0.0-beta.3` build without paint-driven redraw, minimize detection and efficiency mode. "After" is the current `main`.
+- Video playback was verified to continue while minimized (`currentTime` kept advancing).
+- At 144 FPS a WebGL game uses more CPU than at 60 FPS, because each frame is still copied from the GPU to the CPU and back (see the zero-copy limitation below).
+- These numbers come from one machine and are not a comparison with other browsers.
+
+---
+
 ## Honest Notes & Current Limitations
 
 - **Chromium Engine Baseline:** Because Shoclaw renders webpages using CEF (Chromium 158), active webpages still use standard Chromium renderer memory. Shoclaw lowers total RAM compared to running many live tabs by using a native Rust UI, strict renderer caps, `was_hidden` background pausing, and automatic tab hibernation — not by replacing Blink/V8.
 - **Zero-Copy GPU Textures (`on_accelerated_paint`):** Shoclaw currently uses 2D partial dirty-rect GPU uploads (`on_paint` → `wgpu`), which works reliably across Linux, Windows, and macOS. True zero-copy DMA-BUF / DXGI / IOSurface texture import is planned for `v1.1.0` alongside an upgrade from `iced 0.13` (`wgpu 0.19`) to `iced 0.14+`.
+- **Platform Gaps:** Automatic efficiency mode is Windows-only, and refresh rate detection is not implemented on macOS yet (macOS stays at 60 FPS).
 - **Unsigned Beta Binaries:** Pre-release builds are not yet signed with paid Windows EV/OV or Apple Developer ID certificates, so Windows SmartScreen or macOS Gatekeeper may show a first-run warning. Every release includes a `SHA256SUMS.txt` checksum file for verification.
 
 ---
