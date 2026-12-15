@@ -30,6 +30,9 @@ impl ShoclawApp {
 
                 self.favicon_poll_tick = self.favicon_poll_tick.wrapping_add(1);
                 if self.favicon_poll_tick % 90 == 0 {
+                    for tab in self.tabs.tabs.iter_mut() {
+                        tab.mem_bytes = crate::engine::tab_js_heap(&tab.url);
+                    }
                     let urls: Vec<String> = self.tabs.tabs.iter().map(|t| t.url.clone()).collect();
                     for u in urls {
                         self.favicons.reload_if_cached(&u);

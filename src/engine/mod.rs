@@ -1,3 +1,6 @@
+mod cdp_mem;
+mod page_icon;
+
 #[cfg(not(target_os = "windows"))]
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -6,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicU64, AtomicU8, O
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
 use cef::{
-    rc::Rc as _,
+    rc::Rc as _, wrap_string_visitor, CefStringVisitor, ImplCefStringVisitor, WrapCefStringVisitor,
     wrap_app, wrap_client, wrap_context_menu_handler, wrap_display_handler, wrap_download_handler,
     wrap_life_span_handler, wrap_load_handler, wrap_permission_handler, wrap_render_handler,
     wrap_request_handler, wrap_resource_request_handler, App, BeforeDownloadCallback, Browser,
@@ -829,6 +832,10 @@ fn sync_chromium_doh_local_state(profile_dir: &std::path::Path) {
 
 static CDP_PORT: AtomicU16 = AtomicU16::new(9222);
 
+pub fn tab_js_heap(url: &str) -> u64 {
+    cdp_mem::js_heap_bytes(url)
+}
+
 pub fn cdp_port() -> u16 {
     CDP_PORT.load(Ordering::Relaxed)
 }
@@ -950,6 +957,7 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
     }
     let cfg = crate::config::Config::load();
     apply_doh_preference_live(&cfg.privacy.doh_mode, &cfg.privacy.doh_custom_url);
+    cdp_mem::start_poller(cdp);
     Ok(())
 }
 
@@ -1108,19 +1116,6 @@ wrap_display_handler! {
                     tab_id: self.tab_id,
                     playing,
                 });
-                return 1;
-            }
-            if let Some(icon_raw) = text.strip_prefix("__SHOCLAW_FAVICON__:") {
-                let icon_url = icon_raw.trim().to_string();
-                if icon_url.starts_with("http://")
-                    || icon_url.starts_with("https://")
-                    || icon_url.starts_with("data:image/")
-                {
-                    let _ = self.tx.send(EngineEvent::FaviconChanged {
-                        tab_id: self.tab_id,
-                        icon_url,
-                    });
-                }
                 return 1;
             }
             if let Some(host_raw) = text.strip_prefix("__SHOCLAW_NOTIF_REQ__:") {
@@ -1540,6 +1535,28 @@ wrap_life_span_handler! {
     }
 }
 
+wrap_string_visitor! {
+    struct IconSourceVisitor {
+        tab_id: u64,
+        page_url: String,
+        tx: mpsc::Sender<EngineEvent>,
+    }
+
+    impl CefStringVisitor {
+        fn visit(&self, string: Option<&CefString>) {
+            let Some(source) = string else {
+                return;
+            };
+            if let Some(icon_url) = page_icon::pick_icon_href(&source.to_string(), &self.page_url) {
+                let _ = self.tx.send(EngineEvent::FaviconChanged {
+                    tab_id: self.tab_id,
+                    icon_url,
+                });
+            }
+        }
+    }
+}
+
 wrap_load_handler! {
     struct ShoclawLoadHandler {
         tab_id: u64,
@@ -1642,6 +1659,8 @@ wrap_load_handler! {
             if !(url.starts_with("http://") || url.starts_with("https://")) {
                 return;
             }
+            let mut icon_visitor = IconSourceVisitor::new(self.tab_id, url.clone(), self.tx.clone());
+            f.source(Some(&mut icon_visitor));
             let observer_js = CefString::from(
                 r#"(function(){
                     if (!window.__shoclawAudioHooked) {
@@ -1682,28 +1701,6 @@ wrap_load_handler! {
                 })();"#,
             );
             f.execute_java_script(Some(&scrollbar_js), Some(&empty), 0);
-            let favicon_js = CefString::from(
-                r#"(function(){
-                    function reportFavicon() {
-                        var links = document.querySelectorAll('link[rel~="icon"]');
-                        var best = null, bestDist = 1e9;
-                        for (var i = 0; i < links.length; i++) {
-                            var l = links[i];
-                            if (!l.href) continue;
-                            var m = ((l.sizes && l.sizes.value) || '').match(/(\d+)x/);
-                            var d = Math.abs((m ? parseInt(m[1], 10) : 32) - 32);
-                            if (d < bestDist) { bestDist = d; best = l.href; }
-                        }
-                        if (best && best !== window.__shoclawFavicon) {
-                            window.__shoclawFavicon = best;
-                            console.log('__SHOCLAW_FAVICON__:' + best);
-                        }
-                    }
-                    reportFavicon();
-                    setTimeout(reportFavicon, 2500);
-                })();"#,
-            );
-            f.execute_java_script(Some(&favicon_js), Some(&empty), 0);
             if let Some(host) = crate::filter::extract_host_lower(&url) {
                 let notif_js_str = build_notification_bridge_js(&host);
                 let notif_js = CefString::from(notif_js_str.as_str());
