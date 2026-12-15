@@ -5,7 +5,7 @@ pub use efficiency::set_efficiency_mode;
 #[cfg(windows)]
 mod win_toast;
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::os::raw::c_int;
@@ -467,7 +467,7 @@ wrap_app! {
                     cmd.append_switch_with_value(
                         Some(&CefString::from("disable-features")),
                         Some(&CefString::from(
-                            "VaapiVideoDecoder,VaapiVideoEncoder,VaapiIgnoreDriverChecks,BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations",
+                            "VaapiVideoDecoder,VaapiVideoEncoder,VaapiIgnoreDriverChecks,BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations,FedCm",
                         )),
                     );
                 }
@@ -476,7 +476,7 @@ wrap_app! {
                     cmd.append_switch_with_value(
                         Some(&CefString::from("disable-features")),
                         Some(&CefString::from(
-                            "BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations",
+                            "BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations,FedCm",
                         )),
                     );
                 }
@@ -952,7 +952,16 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
         if sandbox_on {
             println!("[Security] Chromium OS sandbox enabled");
         }
-        settings.multi_threaded_message_loop = 0;
+        // CEF supports multi_threaded_message_loop on Linux & Windows (only macOS requires main-thread pumping).
+        // Running CEF on its own UI thread prevents iced tick/frame starvation and restores smooth 60-144Hz scrolling.
+        #[cfg(target_os = "linux")]
+        {
+            settings.multi_threaded_message_loop = 1;
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            settings.multi_threaded_message_loop = 0;
+        }
         settings.external_message_pump = 0;
     }
     settings.windowless_rendering_enabled = 1;
@@ -992,13 +1001,13 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 thread_local! {
     static CEF_PUMP_BUSY: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn pump_cef_once() {
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     CEF_PUMP_BUSY.with(|busy| {
         if !busy.get() {
             busy.set(true);
@@ -1008,8 +1017,8 @@ pub fn pump_cef_once() {
     });
 }
 
-/// Runs a bounded burst of CEF message-loop ticks (max 2.5ms budget) so heavy
-/// scrolling/compositor tasks finish within a single VSync interval without dropping FPS.
+/// Runs a bounded burst of CEF message-loop ticks (max 2.5ms budget) on macOS where
+/// multi_threaded_message_loop is unsupported; no-op on Windows & Linux.
 static FRAME_READY: AtomicBool = AtomicBool::new(false);
 static FRAME_WAKER: iced::futures::task::AtomicWaker = iced::futures::task::AtomicWaker::new();
 
@@ -1025,7 +1034,7 @@ pub fn frame_ready_stream() -> impl iced::futures::Stream<Item = ()> {
 }
 
 pub fn pump_cef_burst() {
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     CEF_PUMP_BUSY.with(|busy| {
         if !busy.get() {
             busy.set(true);
@@ -1485,8 +1494,21 @@ wrap_render_handler! {
                 if let Ok(mut fb) = self.frame.lock() {
                     if fb.update_from_bgra(buffer, width, height, dirty_rects) {
                         self.frame_gen.store(fb.generation, Ordering::Release);
-                        FRAME_READY.store(true, Ordering::Release);
-                        FRAME_WAKER.wake();
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            FRAME_READY.store(true, Ordering::Release);
+                            FRAME_WAKER.wake();
+                        }
+                        #[cfg(target_os = "macos")]
+                        {
+                            // Avoid queuing a duplicate Message::Tick when on_paint already ran
+                            // synchronously inside handle_tick() -> pump_cef_burst().
+                            let in_pump = CEF_PUMP_BUSY.with(|b| b.get());
+                            if !in_pump {
+                                FRAME_READY.store(true, Ordering::Release);
+                                FRAME_WAKER.wake();
+                            }
+                        }
                     }
                 }
             }
@@ -2039,9 +2061,12 @@ wrap_permission_handler! {
             requested_permissions: u32,
             callback: Option<&mut MediaAccessCallback>,
         ) -> c_int {
-            let Some(cb) = callback else { return 0; };
+            let Some(cb) = callback else { return 1; };
             let origin = requesting_origin.map(|s| s.to_string()).unwrap_or_default();
-            let Some(host) = crate::filter::extract_host_lower(&origin) else { return 0; };
+            let Some(host) = crate::filter::extract_host_lower(&origin) else {
+                cb.cancel();
+                return 1;
+            };
             let prefs = SitePrefsStore::load();
             let mut allowed: u32 = 0;
             let mut needs_ask = false;
@@ -2100,11 +2125,25 @@ wrap_permission_handler! {
             requested_permissions: u32,
             callback: Option<&mut PermissionPromptCallback>,
         ) -> c_int {
-            let Some(cb) = callback else { return 0; };
+            use cef::sys::cef_permission_request_types_t as P;
+            let Some(cb) = callback else { return 1; };
+            // Allow pointer/keyboard lock for web games without triggering a native Chrome bubble.
+            const GAME_LOCKS: u32 = (P::CEF_PERMISSION_TYPE_POINTER_LOCK as u32)
+                | (P::CEF_PERMISSION_TYPE_KEYBOARD_LOCK as u32);
+            if requested_permissions != 0 && (requested_permissions & !GAME_LOCKS) == 0 {
+                cb.cont(PermissionRequestResult::ACCEPT);
+                return 1;
+            }
             let origin = requesting_origin.map(|s| s.to_string()).unwrap_or_default();
-            let Some(host) = crate::filter::extract_host_lower(&origin) else { return 0; };
+            let Some(host) = crate::filter::extract_host_lower(&origin) else {
+                cb.cont(PermissionRequestResult::DISMISS);
+                return 1;
+            };
             let Some(kind) = cef_permission_bits_to_kind(requested_permissions) else {
-                return 0;
+                // Never return 0 in OSR (windowless): CEF's default native permission bubble
+                // dereferences a NULL BrowserWindow and SIGSEGVs on unhandled permission prompts.
+                cb.cont(PermissionRequestResult::DISMISS);
+                return 1;
             };
             let prefs = SitePrefsStore::load();
             match prefs.permission(&host, kind) {

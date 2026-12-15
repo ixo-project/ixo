@@ -489,6 +489,8 @@ pub struct ViewportState {
     last_pos: (i32, i32),
     last_move_sent: Option<std::time::Instant>,
     last_sent_pos: (i32, i32),
+    scroll_rem_x: f32,
+    scroll_rem_y: f32,
 }
 
 impl Default for ViewportState {
@@ -499,6 +501,8 @@ impl Default for ViewportState {
             last_pos: (0, 0),
             last_move_sent: None,
             last_sent_pos: (-1, -1),
+            scroll_rem_x: 0.0,
+            scroll_rem_y: 0.0,
         }
     }
 }
@@ -806,14 +810,16 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                 if let Some(pos) = cursor.position_in(bounds) {
                     let x = pos.x.round() as i32;
                     let y = pos.y.round() as i32;
-                    let (dx, dy) = match delta {
-                        mouse::ScrollDelta::Lines { x, y } => {
-                            ((x * 120.0).round() as i32, (y * 120.0).round() as i32)
-                        }
-                        mouse::ScrollDelta::Pixels { x, y } => {
-                            (x.round() as i32, y.round() as i32)
-                        }
+                    let (fx, fy) = match delta {
+                        mouse::ScrollDelta::Lines { x, y } => (x * 120.0, y * 120.0),
+                        mouse::ScrollDelta::Pixels { x, y } => (x, y),
                     };
+                    state.scroll_rem_x += fx;
+                    state.scroll_rem_y += fy;
+                    let dx = state.scroll_rem_x.trunc() as i32;
+                    let dy = state.scroll_rem_y.trunc() as i32;
+                    state.scroll_rem_x -= dx as f32;
+                    state.scroll_rem_y -= dy as f32;
                     if dx != 0 || dy != 0 {
                         return (
                             event::Status::Captured,

@@ -1761,7 +1761,7 @@ impl ShoclawApp {
                 .and_then(|id| self.tabs.get_tab(id))
                 .map(|t| t.is_loading)
                 .unwrap_or(false)
-            || self.last_activity_at.elapsed().as_millis() < 600
+            || self.last_activity_at.elapsed().as_millis() < 1200
     }
 
     pub(super) fn query_window_minimized(&self) -> Task<Message> {
