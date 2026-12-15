@@ -46,10 +46,27 @@ fn decode_key_b64(encoded: &str) -> Result<Zeroizing<[u8; 32]>, String> {
     Ok(key)
 }
 
+#[cfg(windows)]
+fn restrict_keyfile_to_current_user(path: &std::path::Path) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Ok(user) = std::env::var("USERNAME") else {
+        return;
+    };
+    let _ = std::process::Command::new("icacls")
+        .arg(path)
+        .args(["/inheritance:r", "/grant:r"])
+        .arg(format!("{user}:F"))
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+}
+
 fn load_or_create_local_keyfile() -> Result<Zeroizing<[u8; 32]>, String> {
     let path = keyfile_path();
     if let Ok(content) = fs::read_to_string(&path) {
         if let Ok(key) = decode_key_b64(&content) {
+            #[cfg(windows)]
+            restrict_keyfile_to_current_user(&path);
             return Ok(key);
         }
     }
@@ -62,6 +79,8 @@ fn load_or_create_local_keyfile() -> Result<Zeroizing<[u8; 32]>, String> {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
     }
+    #[cfg(windows)]
+    restrict_keyfile_to_current_user(&path);
     Ok(key)
 }
 

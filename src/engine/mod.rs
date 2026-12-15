@@ -522,6 +522,10 @@ wrap_app! {
                     Some(&CefString::from("basic")),
                 );
                 cmd.append_switch(Some(&CefString::from("use-mock-keychain")));
+                cmd.append_switch_with_value(
+                    Some(&CefString::from("force-webrtc-ip-handling-policy")),
+                    Some(&CefString::from("default_public_interface_only")),
+                );
 
                 if !cfg.performance.hardware_acceleration {
                     cmd.append_switch(Some(&CefString::from("disable-gpu")));
