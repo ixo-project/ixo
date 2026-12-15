@@ -1296,6 +1296,8 @@ impl ShoclawApp {
                 Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left))
                 | Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left))
                 | Event::Window(window::Event::Resized(_))
+                | Event::Window(window::Event::Focused)
+                | Event::Window(window::Event::Unfocused)
                 | Event::Keyboard(iced::keyboard::Event::KeyPressed {
                     key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
                     ..

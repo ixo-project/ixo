@@ -126,6 +126,18 @@ impl ShoclawApp {
 
     fn handle_global_event(&mut self, ev: Event) -> Task<Message> {
                 self.last_activity_at = Instant::now();
+                if let Event::Window(window::Event::Focused | window::Event::Unfocused) = ev {
+                    let focused = matches!(ev, Event::Window(window::Event::Focused));
+                    let active = self.tabs.active_tab().and_then(|t| t.webview.as_ref());
+                    let split = self
+                        .split_tab_id
+                        .and_then(|sid| self.tabs.get_tab(sid))
+                        .and_then(|t| t.webview.as_ref());
+                    for wv in active.into_iter().chain(split) {
+                        wv.set_window_focus(focused);
+                    }
+                    return Task::none();
+                }
                 if let Event::Window(window::Event::Resized(sz)) = ev {
                     self.window_width = sz.width;
                     self.window_height = sz.height;

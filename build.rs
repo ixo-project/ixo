@@ -23,7 +23,27 @@ fn find_libcef_dir(root: &Path, depth: u8) -> Option<PathBuf> {
     None
 }
 
+#[cfg(windows)]
+fn embed_windows_resources() {
+    let mut resource = winresource::WindowsResource::new();
+    resource.set_icon("assets/shoclaw.ico");
+    resource.set("FileDescription", "Shoclaw");
+    resource.set("ProductName", "Shoclaw");
+    resource.set("InternalName", "shoclaw");
+    resource.set("OriginalFilename", "shoclaw.exe");
+    if let Err(err) = resource.compile() {
+        println!("cargo:warning=windows resources not embedded: {err}");
+    }
+}
+
+#[cfg(not(windows))]
+fn embed_windows_resources() {}
+
 fn main() {
+    println!("cargo:rerun-if-changed=assets/shoclaw.ico");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        embed_windows_resources();
+    }
     println!("cargo:rerun-if-env-changed=CEF_PATH");
     println!("cargo:rerun-if-env-changed=SHOCLAW_RELEASE_BUILD");
 

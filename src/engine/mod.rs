@@ -1,5 +1,7 @@
 mod cdp_mem;
 mod page_icon;
+#[cfg(windows)]
+mod win_toast;
 
 #[cfg(not(target_os = "windows"))]
 use std::cell::Cell;
@@ -265,13 +267,16 @@ impl FrameBuffer {
     }
 }
 
-fn show_desktop_notification(title: &str, body: &str) {
+fn show_desktop_notification(title: &str, body: &str, host: &str) {
     let title_s = title.trim().to_string();
     let body_s = body.trim().to_string();
+    let host_s = host.trim().to_ascii_lowercase();
     if title_s.is_empty() {
         return;
     }
     std::thread::spawn(move || {
+        #[cfg(not(target_os = "windows"))]
+        let _ = &host_s;
         #[cfg(target_os = "linux")]
         {
             let mut cmd = std::process::Command::new("notify-send");
@@ -295,21 +300,10 @@ fn show_desktop_notification(title: &str, body: &str) {
         }
         #[cfg(target_os = "windows")]
         {
-            use base64::Engine as _;
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            const TOAST_SCRIPT: &str = "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; $xml.LoadXml('<toast><visual><binding template=\"ToastGeneric\"><text/><text/></binding></visual></toast>'); $texts = $xml.GetElementsByTagName('text'); $texts.Item(0).InnerText = $env:SHOCLAW_NOTIF_TITLE; $texts.Item(1).InnerText = $env:SHOCLAW_NOTIF_BODY; $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show($toast)";
-            let utf16: Vec<u8> = TOAST_SCRIPT
-                .encode_utf16()
-                .flat_map(|unit| unit.to_le_bytes())
-                .collect();
-            let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
-            let _ = std::process::Command::new("powershell.exe")
-                .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", &encoded])
-                .env("SHOCLAW_NOTIF_TITLE", &title_s)
-                .env("SHOCLAW_NOTIF_BODY", &body_s)
-                .creation_flags(CREATE_NO_WINDOW)
-                .output();
+            let icon = crate::ui::favicon_cache::cached_favicon_path(&format!("https://{host_s}"));
+            if let Err(err) = win_toast::show(&title_s, &body_s, &host_s, icon.as_deref()) {
+                eprintln!("[notify] toast failed: {err}");
+            }
         }
     });
 }
@@ -972,6 +966,8 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
     let cfg = crate::config::Config::load();
     apply_doh_preference_live(&cfg.privacy.doh_mode, &cfg.privacy.doh_custom_url);
     cdp_mem::start_poller(cdp);
+    #[cfg(windows)]
+    win_toast::prepare();
     Ok(())
 }
 
@@ -1164,7 +1160,7 @@ wrap_display_handler! {
                         && prefs.permission(&n.host, SitePermissionKind::Notifications)
                             == PermissionState::Allow
                     {
-                        show_desktop_notification(&n.title, &n.body);
+                        show_desktop_notification(&n.title, &n.body, &n.host);
                     }
                 }
                 return 1;
@@ -2571,6 +2567,14 @@ impl CefTabHandle {
                 if !hidden {
                     host.invalidate(PaintElementType::VIEW);
                 }
+            }
+        });
+    }
+
+    pub fn set_window_focus(&self, focused: bool) {
+        self.with_browser(|b| {
+            if let Some(host) = b.host() {
+                host.set_focus(if focused { 1 } else { 0 });
             }
         });
     }
