@@ -166,11 +166,11 @@
 #### Tier 3 — Ultimate Native-Class 120–144Hz & Video Smoothness (Cross-Platform)
 - [-] **12.6 — Zero-Copy Shared GPU Texture (`on_accelerated_paint`) & 2D Dirty-Rect GPU Upload**
   - [x] **2D Sub-Rect Dirty GPU Upload (`on_paint` → `wgpu`):** Upload exact 2D `dirty_rects` sub-regions via `queue.write_texture` (with automatic band/full fallback above 65% area) to cut partial-paint PCIe/RAM bandwidth by up to 90% on Linux, Windows, and macOS
-  - [ ] **True Zero-Copy `on_accelerated_paint` (Blocked on `iced 0.13` / `wgpu 0.19`):** `iced 0.13` pins `wgpu 0.19.4` + `wgpu-hal 0.19.5` and creates `wgpu::Device` with `Features::empty()`, lacking `VULKAN_EXTERNAL_MEMORY_DMA_BUF` (`cef 158.1`'s `accelerated_osr` requires `wgpu 30` / `iced 0.14+`):
-    - [ ] **Linux:** DMA-BUF / Vulkan external memory import (requires `iced` upgrade to `wgpu` with `VULKAN_EXTERNAL_MEMORY_DMA_BUF`)
-    - [ ] **Windows:** D3D11 / DXGI shared texture handle import
-    - [ ] **macOS:** `IOSurface` / Metal texture import
-  - [x] Automatic fallback to optimized 2D partial dirty-rect `on_paint` path on older GPUs, software renderers, or VMs
+  - [x] **True Zero-Copy `on_accelerated_paint` (`wgpu 27` + `vendor/wgpu-hal` DMA-BUF patch + Settings Kill-Switch):**
+    - [x] **Linux:** Vulkan DMA-BUF direct bind (`VK_KHR_external_memory_fd`, `VK_EXT_external_memory_dma_buf`, `VK_EXT_image_drm_format_modifier`, `VK_EXT_queue_family_foreign`) via `ash 0.38` + `wgpu-hal 27` (0 CPU copy, 0 GPU copy, 0 extra `queue.submit`)
+    - [x] **Windows:** D3D11 / DXGI shared NT handle direct bind (`ID3D12Device::OpenSharedHandle` + `wgpu-hal 27` DX12 `create_texture_from_hal`; auto `dx12` when enabled, `gl` in compatibility mode)
+    - [x] **macOS:** `IOSurface` / Metal direct bind (`MTLDevice::newTextureWithDescriptor:iosurface:plane:` + `wgpu-hal 27` Metal `create_texture_from_hal`)
+  - [x] Settings kill-switch (`ixo://settings` → `Memory & Performance` → `"Switch to Compatibility Mode"`, plus `IXO_ZERO_COPY=0` env override) to switch between Zero-Copy GPU (no silent fallback) and Compatibility `on_paint` rendering
 
 ---
 
@@ -225,14 +225,14 @@
 ### Phase 16: `iced` & `wgpu` Dependency Upgrade (Zero-Copy Readiness & Smoother Rendering)
 > **Goal:** Upgrade `iced` (from `0.13` / `wgpu 0.19`) to the latest stable release to improve frame pacing, Wayland/Windows rendering smoothness, and unlock modern `wgpu` capabilities for zero-copy OSR.
 
-- [ ] **16.1 — Audit & Plan Breaking Changes**
-  - [ ] Check latest stable `iced` + `wgpu` versions on crates.io and audit breaking API changes (`Application`/`daemon`, `widget::shader::Program`, `wgpu::Device`/`Queue`/`Texture` descriptors, `window::frames()`, `Theme`/styling APIs)
-- [ ] **16.2 — Migrate UI & GPU Viewport Pipeline**
-  - [ ] Update `Cargo.toml` dependencies and migrate `src/ui/viewport.rs` (`CefGpuPipeline` / `CefPrimitive` / `CefViewport`) to the new `iced` + `wgpu` shader API
-  - [ ] Migrate remaining `src/ui/*.rs` modules (app, chrome, panels, overlays, settings, onboarding, startpage) to compile with 0 warnings
-- [ ] **16.3 — Evaluate Zero-Copy OSR & Verify Smoothness**
-  - [ ] Evaluate CEF `on_accelerated_paint` / external GPU texture import compatibility with the upgraded `wgpu` version (keeping optimized 1D/2D `on_paint` fallback)
-  - [ ] Verify `cargo check`, `cargo test`, and smooth 60–144 FPS scroll/render on Linux & Windows
+- [x] **16.1 — Audit & Plan Breaking Changes**
+  - [x] Check latest stable `iced` + `wgpu` versions on crates.io and audit breaking API changes (`Application`/`daemon`, `widget::shader::Program`, `wgpu::Device`/`Queue`/`Texture` descriptors, `window::frames()`, `Theme`/styling APIs)
+- [x] **16.2 — Migrate UI & GPU Viewport Pipeline**
+  - [x] Update `Cargo.toml` dependencies and migrate `src/ui/viewport.rs` (`CefGpuPipeline` / `CefPrimitive` / `CefViewport`) to the new `iced` + `wgpu` shader API
+  - [x] Migrate remaining `src/ui/*.rs` modules (app, chrome, panels, overlays, settings, onboarding, startpage) to compile with 0 warnings
+- [x] **16.3 — Evaluate Zero-Copy OSR & Verify Smoothness**
+  - [x] Evaluate CEF `on_accelerated_paint` / external GPU texture import compatibility with the upgraded `wgpu` version (keeping optimized 1D/2D `on_paint` fallback)
+  - [x] Verify `cargo check`, `cargo test`, and smooth 60–144 FPS scroll/render on Linux & Windows
 
 ---
 
