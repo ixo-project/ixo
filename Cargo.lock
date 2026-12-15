@@ -2515,6 +2515,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "ixo"
+version = "1.0.0-beta.6"
+dependencies = [
+ "adblock",
+ "aes-gcm",
+ "argon2",
+ "base64 0.22.1",
+ "cef",
+ "chrono",
+ "iced",
+ "image",
+ "keyring",
+ "libc",
+ "percent-encoding",
+ "resvg",
+ "rfd",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "toml 0.8.2",
+ "windows",
+ "winresource",
+ "zeroize",
+]
+
+[[package]]
 name = "jni"
 version = "0.22.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4473,32 +4499,6 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
-
-[[package]]
-name = "shoclaw"
-version = "1.0.0-beta.5"
-dependencies = [
- "adblock",
- "aes-gcm",
- "argon2",
- "base64 0.22.1",
- "cef",
- "chrono",
- "iced",
- "image",
- "keyring",
- "libc",
- "percent-encoding",
- "resvg",
- "rfd",
- "rusqlite",
- "serde",
- "serde_json",
- "toml 0.8.2",
- "windows",
- "winresource",
- "zeroize",
-]
 
 [[package]]
 name = "signal-hook-registry"

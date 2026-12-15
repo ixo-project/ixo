@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 
 use super::{data_dir, PasswordEntry};
 
-const KEYRING_SERVICE: &str = "shoclaw-browser";
+const KEYRING_SERVICE: &str = "ixo-browser";
 const KEYRING_USER: &str = "password-vault-master-key";
 
 #[derive(Debug, Serialize, Deserialize)]

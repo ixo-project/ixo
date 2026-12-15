@@ -5,17 +5,17 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>Shoclaw Browser</string>
+    <string>Ixo Browser</string>
     <key>CFBundleExecutable</key>
-    <string>shoclaw</string>
+    <string>ixo</string>
     <key>CFBundleIconFile</key>
-    <string>shoclaw</string>
+    <string>ixo</string>
     <key>CFBundleIdentifier</key>
-    <string>dev.shoclaw.browser</string>
+    <string>dev.ixo.browser</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Shoclaw</string>
+    <string>Ixo</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

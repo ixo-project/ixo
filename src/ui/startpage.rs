@@ -3,11 +3,11 @@ use iced::widget::{
 };
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length};
 
-use crate::ui::app::{is_internal_page, Message, ShoclawApp, ACCENT, ACCENT_SOFT};
+use crate::ui::app::{is_internal_page, Message, IxoApp, ACCENT, ACCENT_SOFT};
 use crate::ui::loading::CometProgressBar;
 use crate::ui::viewport::CefViewport;
 
-impl ShoclawApp {
+impl IxoApp {
     pub(super) fn view_startpage(&self) -> Element<'_, Message> {
         let p = self.palette();
         let accent = self.ui_accent();
@@ -18,7 +18,7 @@ impl ShoclawApp {
 
         let brand = row![
             image(self.logo_start_handle.clone()).width(64).height(64),
-            text("Shoclaw")
+            text("Ixo")
                 .size(32)
                 .font(iced::Font {
                     weight: iced::font::Weight::Bold,
@@ -328,7 +328,7 @@ impl ShoclawApp {
                             ]
                             .spacing(4),
                         )
-                        .on_press(Message::OpenInternalPage("shoclaw://downloads".to_string()))
+                        .on_press(Message::OpenInternalPage("ixo://downloads".to_string()))
                         .padding([10, 14])
                         .width(Length::Fixed(210.0))
                         .style(move |_, status| button::Style {
@@ -485,16 +485,16 @@ impl ShoclawApp {
     pub(super) fn view_primary_pane(&self) -> Element<'_, Message> {
         let p = self.palette();
         let active = self.tabs.active_tab();
-        let active_url = active.map(|t| t.url.as_str()).unwrap_or("shoclaw://start");
+        let active_url = active.map(|t| t.url.as_str()).unwrap_or("ixo://start");
         let is_loading = active
             .map(|t| t.is_loading && !is_internal_page(&t.url))
             .unwrap_or(false);
 
-        let pane: Element<'_, Message> = if active_url == "shoclaw://downloads" {
+        let pane: Element<'_, Message> = if active_url == "ixo://downloads" {
             self.view_downloads_page()
-        } else if active_url == "shoclaw://history" {
+        } else if active_url == "ixo://history" {
             self.view_history_page()
-        } else if active_url == "shoclaw://settings" {
+        } else if active_url == "ixo://settings" {
             self.view_settings_page()
         } else if is_internal_page(active_url) {
             self.view_startpage()

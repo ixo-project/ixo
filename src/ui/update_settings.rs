@@ -9,10 +9,10 @@ use crate::storage::{
 };
 use crate::ui::app::{
     check_is_default_browser, load_wallpaper_handle, make_custom_wallpaper_preview_for,
-    CachedIcons, Message, SettingsCategory, ShoclawApp,
+    CachedIcons, Message, SettingsCategory, IxoApp,
 };
 
-impl ShoclawApp {
+impl IxoApp {
     pub(super) fn try_update_settings(&mut self, message: Message) -> Result<Task<Message>, Message> {
         let task: Task<Message> = match message {
             Message::SelectSettingsCategory(cat) => {
@@ -32,14 +32,14 @@ impl ShoclawApp {
             }
             Message::SettingMakeDefaultBrowser => {
                 let status = std::process::Command::new("xdg-settings")
-                    .args(["set", "default-web-browser", "shoclaw.desktop"])
+                    .args(["set", "default-web-browser", "ixo.desktop"])
                     .status();
                 self.settings_is_default_browser = check_is_default_browser()
                     || status.map(|s| s.success()).unwrap_or(false);
                 self.settings_status_toast = Some(if self.settings_is_default_browser {
-                    "Shoclaw is set as your default browser.".to_string()
+                    "Ixo is set as your default browser.".to_string()
                 } else {
-                    "Could not register shoclaw.desktop via xdg-settings.".to_string()
+                    "Could not register ixo.desktop via xdg-settings.".to_string()
                 });
                 Task::none()
             }
@@ -60,10 +60,10 @@ impl ShoclawApp {
             Message::SettingSaveHomepage => {
                 let raw = self.settings_homepage_input.trim();
                 let next = if raw.is_empty() {
-                    "shoclaw://start".to_string()
+                    "ixo://start".to_string()
                 } else if raw.starts_with("http://")
                     || raw.starts_with("https://")
-                    || raw.starts_with("shoclaw://")
+                    || raw.starts_with("ixo://")
                     || raw.starts_with("about:")
                 {
                     raw.to_string()
@@ -77,17 +77,17 @@ impl ShoclawApp {
                 Task::none()
             }
             Message::SettingResetHomepage => {
-                self.config.general.homepage = "shoclaw://start".to_string();
-                self.settings_homepage_input = "shoclaw://start".to_string();
+                self.config.general.homepage = "ixo://start".to_string();
+                self.settings_homepage_input = "ixo://start".to_string();
                 let _ = self.config.save();
-                self.settings_status_toast = Some("Homepage restored to Shoclaw Home.".to_string());
+                self.settings_status_toast = Some("Homepage restored to Ixo Home.".to_string());
                 Task::none()
             }
             Message::SettingNewTabUrlMode(mode) => {
                 let url = match mode.as_str() {
                     "blank" => "about:blank".to_string(),
                     "homepage" => self.config.general.homepage.clone(),
-                    _ => "shoclaw://start".to_string(),
+                    _ => "ixo://start".to_string(),
                 };
                 self.config.general.new_tab_url = url;
                 let _ = self.config.save();

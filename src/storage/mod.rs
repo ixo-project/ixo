@@ -41,7 +41,7 @@ pub fn data_dir() -> PathBuf {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
         .unwrap_or_else(|| PathBuf::from("."));
 
-    let dir = base.join("shoclaw");
+    let dir = base.join("ixo");
     let _ = fs::create_dir_all(&dir);
     dir
 }
@@ -163,7 +163,7 @@ mod tests {
         let mut store = HistoryStore::default();
         store.record(
             "New Tab".into(),
-            "shoclaw://start".into(),
+            "ixo://start".into(),
             "19:50".into(),
             "Today".into(),
         );
@@ -173,12 +173,12 @@ mod tests {
     #[test]
     fn test_history_sqlite_migration_and_roundtrip() {
         let tmp_dir = std::env::temp_dir().join(format!(
-            "shoclaw_hist_sqlite_{}",
+            "ixo_hist_sqlite_{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&tmp_dir);
         fs::create_dir_all(&tmp_dir).unwrap();
-        let db_path = tmp_dir.join("shoclaw.db");
+        let db_path = tmp_dir.join("ixo.db");
         let legacy_path = tmp_dir.join("history.json");
 
         let legacy = vec![HistoryEntry {
@@ -214,12 +214,12 @@ mod tests {
     #[test]
     fn test_bookmarks_sqlite_migration_and_roundtrip() {
         let tmp_dir = std::env::temp_dir().join(format!(
-            "shoclaw_bm_sqlite_{}",
+            "ixo_bm_sqlite_{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&tmp_dir);
         fs::create_dir_all(&tmp_dir).unwrap();
-        let db_path = tmp_dir.join("shoclaw.db");
+        let db_path = tmp_dir.join("ixo.db");
         let legacy_bm = tmp_dir.join("bookmarks.json");
         let legacy_folders = tmp_dir.join("bookmark_folders.json");
 
@@ -304,7 +304,7 @@ mod tests {
         assert!(!verify_primary_password("wrong", &hash1));
 
         let legacy = passwords::hash_legacy_primary_password("MySecretVault#9");
-        assert!(legacy.starts_with("shoclaw_v1:"));
+        assert!(legacy.starts_with("ixo_v1:"));
         assert!(verify_primary_password("MySecretVault#9", &legacy));
         assert!(!verify_primary_password("wrong", &legacy));
 
@@ -390,8 +390,8 @@ mod tests {
         assert!(store
             .entries
             .iter()
-            .any(|e| e.url == "shoclaw://separator/1"));
-        assert!(!store.is_bookmarked("shoclaw://separator/1"));
+            .any(|e| e.url == "ixo://separator/1"));
+        assert!(!store.is_bookmarked("ixo://separator/1"));
         assert!(store.is_bookmarked("https://docs.rs"));
 
         let urls = store.all_urls_in_folder_recursive("Bookmarks Toolbar");

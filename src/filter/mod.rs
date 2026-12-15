@@ -182,10 +182,10 @@ const BLOCKED_URL_PATTERNS: &[&str] = &[
 ];
 
 pub const COSMETIC_AD_HIDE_JS: &str = r#"(function(){
-    if (window.__shoclawCosmeticInjected) return;
-    window.__shoclawCosmeticInjected = true;
+    if (window.__ixoCosmeticInjected) return;
+    window.__ixoCosmeticInjected = true;
     const style = document.createElement('style');
-    style.id = '__shoclaw_shield_css';
+    style.id = '__ixo_shield_css';
     style.textContent = `
         ins.adsbygoogle, [id^="google_ads_iframe"], [id^="div-gpt-ad"],
         .adsbygoogle, .ad-banner, .ad-container, .ad-slot, .ad-wrapper,

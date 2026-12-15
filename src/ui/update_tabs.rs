@@ -5,11 +5,11 @@ use iced::{clipboard, window, Task};
 
 use crate::config::{SidebarMode, TabLayout};
 use crate::ui::app::{
-    format_display_url, is_internal_page, make_tab_thumbnail, Message, SettingsCategory, ShoclawApp,
+    format_display_url, is_internal_page, make_tab_thumbnail, Message, SettingsCategory, IxoApp,
 };
 use crate::ui::viewport::ViewportInput;
 
-impl ShoclawApp {
+impl IxoApp {
     pub(super) fn try_update_tabs(&mut self, message: Message) -> Result<Task<Message>, Message> {
         let task: Task<Message> = match message {
             Message::ReopenClosedTab => {
@@ -21,13 +21,13 @@ impl ShoclawApp {
             }
             Message::NewTabInContainer(cid) => {
                 self.chrome_ctx_menu = None;
-                let (id, _) = self.tabs.create_tab("shoclaw://start");
+                let (id, _) = self.tabs.create_tab("ixo://start");
                 if let Some(t) = self.tabs.get_tab_mut(id) {
                     t.title = "New Tab".to_string();
                     t.container_id = Some(cid);
                 }
                 let _ = self.tabs.switch_to_tab(id);
-                self.url_input = format_display_url("shoclaw://start");
+                self.url_input = format_display_url("ixo://start");
                 self.suggest_open = false;
                 self.viewport_focused = false;
                 self.split_focused = false;
@@ -123,7 +123,7 @@ impl ShoclawApp {
             Message::OpenManageContainers => {
                 self.chrome_ctx_menu = None;
                 self.settings_category = SettingsCategory::TabsBrowsing;
-                self.open_tab_with_url("shoclaw://settings");
+                self.open_tab_with_url("ixo://settings");
                 Task::none()
             }
             Message::SettingSelectContainerOnNewTab(v) => {
@@ -348,7 +348,7 @@ impl ShoclawApp {
                 self.app_menu_open = false;
                 self.tab_menu_id = None;
                 let target = if self.config.general.new_tab_url.trim().is_empty() {
-                    "shoclaw://start".to_string()
+                    "ixo://start".to_string()
                 } else {
                     self.config.general.new_tab_url.clone()
                 };

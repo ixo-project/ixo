@@ -198,3 +198,52 @@
   - [x] **Trust & Anti-False-Positive:** Configured CI `SHA256SUMS.txt` checksums, optional Windows Authenticode signing, and macOS Developer ID + `notarytool` notarization hooks
 - [ ] **14.3 — Long-Run Profiling & `v1.0.0` Stable Tag**
   - [ ] Run 24h soak test / memory leak profiling across 50+ tabs and release official `v1.0.0` Stable
+
+---
+
+### Phase 15: Full Rebrand to Ixo Browser & Minimalist Visual Identity
+> **Goal:** Completely replace all `Shoclaw` / `shoclaw` branding, binary names, internal schemes, storage paths, packaging, assets, and wallpapers with **Ixo Browser** (`ixo`) + clean minimalist wallpapers matching the Obsidian + Ember Orange theme.
+
+- [x] **15.1 — Brand Assets & Minimalist Wallpapers**
+  - [x] Import V2 transparent app icon (`ixo_logo_v2_icon_transparent.png`) and mark-only logo (`ixo_logo_v2_mark_transparent.png`) into `assets/`
+  - [x] Generate multi-size `assets/ixo.ico` (Windows), `assets/ixo.png` (Linux/UI), and macOS `.icns` pipeline inputs; remove legacy `shoclaw` icon/logo files
+  - [x] Generate 2 clean, minimalist dark wallpapers (Obsidian + subtle Ember Orange geometric/ambient gradients) for Startpage & Settings wallpaper selector, replacing legacy wallpapers
+- [x] **15.2 — Core Codebase, Binary, Internal Scheme & Data Paths**
+  - [x] Rename crate & binary in `Cargo.toml` (`name = "ixo"`), `build.rs`, `src/main.rs`, and all internal Rust identifiers/structs/titles (`ShoclawApp` → `IxoApp`, `Shoclaw Shield` → `Ixo Shield`, window titles, User-Agent/app name, IPC socket/port naming, toast/notification app name)
+  - [x] Migrate internal URL scheme `shoclaw://` → `ixo://` (`ixo://start`, `ixo://settings`, `ixo://history`, `ixo://bookmarks`, `ixo://downloads`, `ixo://passwords`)
+  - [x] Migrate config & data directories (`~/.config/ixo`, `~/.local/share/ixo`, `%APPDATA%\ixo`, `~/Library/Application Support/ixo`, SQLite `ixo.db`, keyring service `ixo`)
+  - [x] Clean up all remaining `shoclaw` references across `src/`, tests, and comments (zero legacy references)
+- [x] **15.3 — Cross-Platform Packaging, CI & Documentation**
+  - [x] Rename and update Linux packaging (`packaging/linux/ixo.desktop`, `packaging/linux/ixo.spec`, `build-linux-packages.sh`, `/opt/ixo`, `/usr/bin/ixo`)
+  - [x] Rename and update Windows packaging (`packaging/windows/ixo.iss`, `build-windows-installer.ps1`, Start Menu/Default Apps registry keys, `Ixo-Setup-*-x64.exe`)
+  - [x] Rename and update macOS packaging (`packaging/macos/Info.plist`, `build-macos-dmg.sh`, `Ixo.app` / `Ixo-*.dmg`)
+  - [x] Update `.github/workflows/release.yml`, `README.md`, `AGENTS.md`, and `packaging/README.md` to **Ixo Browser**
+  - [x] Verify clean build (`cargo check`, `cargo test`, `cargo build --release`) with 0 warnings and all unit tests passing
+
+---
+
+### Phase 16: `iced` & `wgpu` Dependency Upgrade (Zero-Copy Readiness & Smoother Rendering)
+> **Goal:** Upgrade `iced` (from `0.13` / `wgpu 0.19`) to the latest stable release to improve frame pacing, Wayland/Windows rendering smoothness, and unlock modern `wgpu` capabilities for zero-copy OSR.
+
+- [ ] **16.1 — Audit & Plan Breaking Changes**
+  - [ ] Check latest stable `iced` + `wgpu` versions on crates.io and audit breaking API changes (`Application`/`daemon`, `widget::shader::Program`, `wgpu::Device`/`Queue`/`Texture` descriptors, `window::frames()`, `Theme`/styling APIs)
+- [ ] **16.2 — Migrate UI & GPU Viewport Pipeline**
+  - [ ] Update `Cargo.toml` dependencies and migrate `src/ui/viewport.rs` (`CefGpuPipeline` / `CefPrimitive` / `CefViewport`) to the new `iced` + `wgpu` shader API
+  - [ ] Migrate remaining `src/ui/*.rs` modules (app, chrome, panels, overlays, settings, onboarding, startpage) to compile with 0 warnings
+- [ ] **16.3 — Evaluate Zero-Copy OSR & Verify Smoothness**
+  - [ ] Evaluate CEF `on_accelerated_paint` / external GPU texture import compatibility with the upgraded `wgpu` version (keeping optimized 1D/2D `on_paint` fallback)
+  - [ ] Verify `cargo check`, `cargo test`, and smooth 60–144 FPS scroll/render on Linux & Windows
+
+---
+
+### Phase 17: Glance Mode (`Shift + Click` Quick Preview Modal)
+> **Goal:** Arc/Zen-inspired floating quick-preview modal so users can peek at links without cluttering the tab bar, then dismiss or expand into a full tab seamlessly.
+
+- [ ] **17.1 — Engine Link Interception (`Shift + Click`)**
+  - [ ] Detect `Shift + Left-Click` on hyperlinks via viewport/JS click interceptor or CEF navigation hook (`OpenInGlance(url)`) without opening a full tab
+- [ ] **17.2 — Floating Glance Overlay & Embedded CEF Viewport**
+  - [ ] Render a centered, dimmed-backdrop floating modal (~82% viewport width × 86% height, rounded obsidian frame) hosting a dedicated temporary `CefTabHandle`
+  - [ ] Add minimal Glance top bar: site favicon + domain/title, Back/Forward/Reload, **Copy URL**, **Expand to Full Tab** (promotes the live `CefTabHandle` directly into `TabManager` with zero reload!), and **Close** button
+- [ ] **17.3 — Keyboard, Dismiss & Zero-Overhead Cleanup**
+  - [ ] Close Glance cleanly via `Esc`, clicking the dimmed backdrop outside the modal, or Close button — immediately destroying the temporary `CefTabHandle` so 0 MB remains in RAM
+  - [ ] Add unit tests for Glance state transitions (open, expand-to-tab promotion, close cleanup) and verify with `cargo check` & `cargo test`

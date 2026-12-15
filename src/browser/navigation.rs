@@ -27,7 +27,7 @@ pub fn normalize_url(input: &str, search_template: &str) -> String {
         || trimmed.starts_with("https://")
         || trimmed.starts_with("file://")
         || trimmed.starts_with("about:")
-        || trimmed.starts_with("shoclaw://")
+        || trimmed.starts_with("ixo://")
     {
         return trimmed.to_string();
     }
@@ -147,8 +147,8 @@ mod tests {
             "http://insecure.example.com"
         );
         assert_eq!(
-            normalize_url("shoclaw://start", DUCKDUCKGO),
-            "shoclaw://start"
+            normalize_url("ixo://start", DUCKDUCKGO),
+            "ixo://start"
         );
     }
 

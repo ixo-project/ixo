@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Clean-room Linux packager for Shoclaw Browser (.tar.gz, .deb, .rpm, .AppImage).
+# Clean-room Linux packager for Ixo Browser (.tar.gz, .deb, .rpm, .AppImage).
 # Strictly bundles ONLY the release binary + clean CEF runtime + icon + .desktop.
-# NEVER includes ~/.config/shoclaw or ~/.local/share/shoclaw user profile data.
+# NEVER includes ~/.config/ixo or ~/.local/share/ixo user profile data.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 VERSION="${1:-$(grep '^version' "$ROOT_DIR/Cargo.toml" | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')}"
 ARCH="amd64"
 RPM_ARCH="x86_64"
 OUT_DIR="${OUT_DIR:-$ROOT_DIR/dist/linux}"
-STAGE_DIR="$OUT_DIR/stage/shoclaw"
-BIN_PATH="${BIN_PATH:-$ROOT_DIR/target/release/shoclaw}"
+STAGE_DIR="$OUT_DIR/stage/ixo"
+BIN_PATH="${BIN_PATH:-$ROOT_DIR/target/release/ixo}"
 
 if [[ ! -f "$BIN_PATH" ]]; then
-    echo "[Error] Release binary not found at $BIN_PATH. Build with SHOCLAW_RELEASE_BUILD=1 cargo build --release first." >&2
+    echo "[Error] Release binary not found at $BIN_PATH. Build with IXO_RELEASE_BUILD=1 cargo build --release first." >&2
     exit 1
 fi
 
@@ -45,7 +45,7 @@ if [[ -z "$CEF_DIR" || ! -f "$CEF_DIR/libcef.so" ]]; then
     exit 1
 fi
 
-echo "[Package] Shoclaw v$VERSION (Linux x86_64)"
+echo "[Package] Ixo v$VERSION (Linux x86_64)"
 echo "[Package] Binary:  $BIN_PATH"
 echo "[Package] CEF dir: $CEF_DIR"
 
@@ -53,8 +53,8 @@ rm -rf "$OUT_DIR"
 mkdir -p "$STAGE_DIR"
 
 # 1. Stage binary + clean CEF runtime files ONLY
-cp "$BIN_PATH" "$STAGE_DIR/shoclaw"
-chmod 755 "$STAGE_DIR/shoclaw"
+cp "$BIN_PATH" "$STAGE_DIR/ixo"
+chmod 755 "$STAGE_DIR/ixo"
 
 CEF_FILES=(
     libcef.so
@@ -84,15 +84,15 @@ fi
 
 # Strip debug symbols from staged copies to keep installers compact
 if command -v strip >/dev/null 2>&1; then
-    strip --strip-unneeded "$STAGE_DIR/shoclaw" 2>/dev/null || true
-    if [[ "${SHOCLAW_STRIP_CEF:-1}" == "1" ]]; then
+    strip --strip-unneeded "$STAGE_DIR/ixo" 2>/dev/null || true
+    if [[ "${IXO_STRIP_CEF:-1}" == "1" ]]; then
         strip --strip-unneeded "$STAGE_DIR/libcef.so" 2>/dev/null || true
     fi
 fi
 
 # 2. Clean-room privacy audit: abort if ANY personal/test data leaked into stage
 FORBIDDEN_PATTERNS=(
-    "shoclaw.db*"
+    "ixo.db*"
     "config.toml"
     "history.json*"
     "bookmarks.json*"
@@ -114,28 +114,28 @@ done
 echo "[Audit] Clean-room privacy check passed (0 user profile/test files bundled)."
 
 # 3. Build standalone .tar.gz with user install/uninstall helper
-TAR_STAGE="$OUT_DIR/tar_stage/shoclaw-$VERSION-linux-x86_64"
+TAR_STAGE="$OUT_DIR/tar_stage/ixo-$VERSION-linux-x86_64"
 mkdir -p "$TAR_STAGE"
 cp -a "$STAGE_DIR/." "$TAR_STAGE/"
-cp "$ROOT_DIR/packaging/linux/shoclaw.desktop" "$TAR_STAGE/shoclaw.desktop"
-cp "$ROOT_DIR/assets/logo_128.png" "$TAR_STAGE/shoclaw.png"
+cp "$ROOT_DIR/packaging/linux/ixo.desktop" "$TAR_STAGE/ixo.desktop"
+cp "$ROOT_DIR/assets/logo_128.png" "$TAR_STAGE/ixo.png"
 
 cat > "$TAR_STAGE/install.sh" << 'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PREFIX="${HOME}/.local"
-APP_DIR="$PREFIX/lib/shoclaw"
+APP_DIR="$PREFIX/lib/ixo"
 mkdir -p "$APP_DIR" "$PREFIX/bin" "$PREFIX/share/applications" "$PREFIX/share/icons/hicolor/128x128/apps"
 rm -rf "$APP_DIR"/*
 cp -a "$SRC/." "$APP_DIR/"
 rm -f "$APP_DIR/install.sh" "$APP_DIR/uninstall.sh"
-ln -sf "$APP_DIR/shoclaw" "$PREFIX/bin/shoclaw"
-sed "s|^Exec=shoclaw|Exec=$PREFIX/bin/shoclaw|; s|^TryExec=shoclaw|TryExec=$PREFIX/bin/shoclaw|" \
-    "$SRC/shoclaw.desktop" > "$PREFIX/share/applications/shoclaw.desktop"
-cp "$SRC/shoclaw.png" "$PREFIX/share/icons/hicolor/128x128/apps/shoclaw.png"
+ln -sf "$APP_DIR/ixo" "$PREFIX/bin/ixo"
+sed "s|^Exec=ixo|Exec=$PREFIX/bin/ixo|; s|^TryExec=ixo|TryExec=$PREFIX/bin/ixo|" \
+    "$SRC/ixo.desktop" > "$PREFIX/share/applications/ixo.desktop"
+cp "$SRC/ixo.png" "$PREFIX/share/icons/hicolor/128x128/apps/ixo.png"
 update-desktop-database "$PREFIX/share/applications" >/dev/null 2>&1 || true
-echo "Shoclaw installed to $APP_DIR (run 'shoclaw' or launch from your app menu)."
+echo "Ixo installed to $APP_DIR (run 'ixo' or launch from your app menu)."
 EOF
 chmod +x "$TAR_STAGE/install.sh"
 
@@ -143,58 +143,58 @@ cat > "$TAR_STAGE/uninstall.sh" << 'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 PREFIX="${HOME}/.local"
-rm -rf "$PREFIX/lib/shoclaw"
-rm -f "$PREFIX/bin/shoclaw" "$PREFIX/share/applications/shoclaw.desktop" \
-      "$PREFIX/share/icons/hicolor/128x128/apps/shoclaw.png"
+rm -rf "$PREFIX/lib/ixo"
+rm -f "$PREFIX/bin/ixo" "$PREFIX/share/applications/ixo.desktop" \
+      "$PREFIX/share/icons/hicolor/128x128/apps/ixo.png"
 update-desktop-database "$PREFIX/share/applications" >/dev/null 2>&1 || true
-echo "Shoclaw uninstalled. Your profile in ~/.local/share/shoclaw was kept (delete manually if desired)."
+echo "Ixo uninstalled. Your profile in ~/.local/share/ixo was kept (delete manually if desired)."
 EOF
 chmod +x "$TAR_STAGE/uninstall.sh"
 
-tar -czf "$OUT_DIR/shoclaw-${VERSION}-linux-x86_64.tar.gz" -C "$OUT_DIR/tar_stage" "shoclaw-$VERSION-linux-x86_64"
-echo "[OK] Built $OUT_DIR/shoclaw-${VERSION}-linux-x86_64.tar.gz"
+tar -czf "$OUT_DIR/ixo-${VERSION}-linux-x86_64.tar.gz" -C "$OUT_DIR/tar_stage" "ixo-$VERSION-linux-x86_64"
+echo "[OK] Built $OUT_DIR/ixo-${VERSION}-linux-x86_64.tar.gz"
 
 # 4. Build .deb package (when dpkg-deb is installed)
 if command -v dpkg-deb >/dev/null 2>&1; then
     DEB_VER="$(echo "$VERSION" | sed 's/-/~/g')"
     DEB_ROOT="$OUT_DIR/deb_root"
-    mkdir -p "$DEB_ROOT/DEBIAN" "$DEB_ROOT/opt/shoclaw" "$DEB_ROOT/usr/bin" \
+    mkdir -p "$DEB_ROOT/DEBIAN" "$DEB_ROOT/opt/ixo" "$DEB_ROOT/usr/bin" \
              "$DEB_ROOT/usr/share/applications" "$DEB_ROOT/usr/share/icons/hicolor/128x128/apps" \
              "$DEB_ROOT/usr/share/pixmaps"
-    cp -a "$STAGE_DIR/." "$DEB_ROOT/opt/shoclaw/"
-    ln -sf /opt/shoclaw/shoclaw "$DEB_ROOT/usr/bin/shoclaw"
-    sed 's|^Icon=shoclaw$|Icon=/usr/share/icons/hicolor/128x128/apps/shoclaw.png|' \
-        "$ROOT_DIR/packaging/linux/shoclaw.desktop" > "$DEB_ROOT/usr/share/applications/shoclaw.desktop"
-    cp "$ROOT_DIR/assets/logo_128.png" "$DEB_ROOT/usr/share/icons/hicolor/128x128/apps/shoclaw.png"
-    cp "$ROOT_DIR/assets/logo_128.png" "$DEB_ROOT/usr/share/pixmaps/shoclaw.png"
+    cp -a "$STAGE_DIR/." "$DEB_ROOT/opt/ixo/"
+    ln -sf /opt/ixo/ixo "$DEB_ROOT/usr/bin/ixo"
+    sed 's|^Icon=ixo$|Icon=/usr/share/icons/hicolor/128x128/apps/ixo.png|' \
+        "$ROOT_DIR/packaging/linux/ixo.desktop" > "$DEB_ROOT/usr/share/applications/ixo.desktop"
+    cp "$ROOT_DIR/assets/logo_128.png" "$DEB_ROOT/usr/share/icons/hicolor/128x128/apps/ixo.png"
+    cp "$ROOT_DIR/assets/logo_128.png" "$DEB_ROOT/usr/share/pixmaps/ixo.png"
 
     cat > "$DEB_ROOT/DEBIAN/control" << EOF
-Package: shoclaw
+Package: ixo
 Version: ${DEB_VER}
 Section: web
 Priority: optional
 Architecture: ${ARCH}
 Depends: libnss3, libnspr4, libatk1.0-0, libatk-bridge2.0-0, libcups2, libdrm2, libgbm1, libxkbcommon0, libasound2t64 | libasound2
-Maintainer: Sho <sho@shoclaw.dev>
+Maintainer: Sho <sho@ixo.dev>
 Description: Ultra-lightweight, private, native Rust web browser
- Shoclaw is a native Rust web browser powered by Iced/wgpu and CEF
+ Ixo is a native Rust web browser powered by Iced/wgpu and CEF
  with auto-hibernating tabs, built-in adblock-rust Shield, and AES-256-GCM vault.
 EOF
 
     cat > "$DEB_ROOT/DEBIAN/postinst" << 'EOF'
 #!/bin/sh
 set -e
-if [ -f /opt/shoclaw/chrome-sandbox ]; then
-    chown root:root /opt/shoclaw/chrome-sandbox || true
-    chmod 4755 /opt/shoclaw/chrome-sandbox || true
+if [ -f /opt/ixo/chrome-sandbox ]; then
+    chown root:root /opt/ixo/chrome-sandbox || true
+    chmod 4755 /opt/ixo/chrome-sandbox || true
 fi
 update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
 gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
 EOF
     chmod 755 "$DEB_ROOT/DEBIAN/postinst"
 
-    dpkg-deb --build --root-owner-group "$DEB_ROOT" "$OUT_DIR/shoclaw_${DEB_VER}_${ARCH}.deb"
-    echo "[OK] Built $OUT_DIR/shoclaw_${DEB_VER}_${ARCH}.deb"
+    dpkg-deb --build --root-owner-group "$DEB_ROOT" "$OUT_DIR/ixo_${DEB_VER}_${ARCH}.deb"
+    echo "[OK] Built $OUT_DIR/ixo_${DEB_VER}_${ARCH}.deb"
 else
     echo "[Skip] dpkg-deb not found; skipping .deb build."
 fi
@@ -205,10 +205,10 @@ if command -v rpmbuild >/dev/null 2>&1; then
     RPM_TOP="$OUT_DIR/rpmbuild"
     mkdir -p "$RPM_TOP"/{BUILD,RPMS,SOURCES/bundle,SPECS,SRPMS}
     cp -a "$STAGE_DIR/." "$RPM_TOP/SOURCES/bundle/"
-    cp "$ROOT_DIR/packaging/linux/shoclaw.desktop" "$RPM_TOP/SOURCES/shoclaw.desktop"
+    cp "$ROOT_DIR/packaging/linux/ixo.desktop" "$RPM_TOP/SOURCES/ixo.desktop"
     cp "$ROOT_DIR/assets/logo_128.png" "$RPM_TOP/SOURCES/logo_128.png"
-    cp "$ROOT_DIR/packaging/linux/shoclaw.spec" "$RPM_TOP/SPECS/shoclaw.spec"
-    rpmbuild --define "_topdir $RPM_TOP" --define "version $RPM_VER" -bb "$RPM_TOP/SPECS/shoclaw.spec"
+    cp "$ROOT_DIR/packaging/linux/ixo.spec" "$RPM_TOP/SPECS/ixo.spec"
+    rpmbuild --define "_topdir $RPM_TOP" --define "version $RPM_VER" -bb "$RPM_TOP/SPECS/ixo.spec"
     find "$RPM_TOP/RPMS" -name '*.rpm' -exec cp {} "$OUT_DIR/" \;
     echo "[OK] Built RPM in $OUT_DIR"
 else
@@ -217,26 +217,26 @@ fi
 
 # 6. Build .AppImage (when appimagetool is installed)
 if command -v appimagetool >/dev/null 2>&1; then
-    APPDIR="$OUT_DIR/Shoclaw.AppDir"
+    APPDIR="$OUT_DIR/Ixo.AppDir"
     mkdir -p "$APPDIR/usr/bin"
     cp -a "$STAGE_DIR/." "$APPDIR/usr/bin/"
-    cp "$ROOT_DIR/packaging/linux/shoclaw.desktop" "$APPDIR/shoclaw.desktop"
-    cp "$ROOT_DIR/assets/logo_128.png" "$APPDIR/shoclaw.png"
-    ln -sf shoclaw.png "$APPDIR/.DirIcon"
+    cp "$ROOT_DIR/packaging/linux/ixo.desktop" "$APPDIR/ixo.desktop"
+    cp "$ROOT_DIR/assets/logo_128.png" "$APPDIR/ixo.png"
+    ln -sf ixo.png "$APPDIR/.DirIcon"
 
     cat > "$APPDIR/AppRun" << 'EOF'
 #!/usr/bin/env bash
 HERE="$(dirname "$(readlink -f "${0}")")"
 export LD_LIBRARY_PATH="${HERE}/usr/bin:${LD_LIBRARY_PATH:-}"
-exec "${HERE}/usr/bin/shoclaw" "$@"
+exec "${HERE}/usr/bin/ixo" "$@"
 EOF
     chmod +x "$APPDIR/AppRun"
 
-    ARCH="$RPM_ARCH" appimagetool "$APPDIR" "$OUT_DIR/Shoclaw-${VERSION}-x86_64.AppImage"
-    echo "[OK] Built $OUT_DIR/Shoclaw-${VERSION}-x86_64.AppImage"
+    ARCH="$RPM_ARCH" appimagetool "$APPDIR" "$OUT_DIR/Ixo-${VERSION}-x86_64.AppImage"
+    echo "[OK] Built $OUT_DIR/Ixo-${VERSION}-x86_64.AppImage"
 else
     echo "[Skip] appimagetool not found; skipping .AppImage build."
 fi
 
-rm -rf "$OUT_DIR/stage" "$OUT_DIR/tar_stage" "$OUT_DIR/deb_root" "$OUT_DIR/rpmbuild" "$OUT_DIR/Shoclaw.AppDir"
+rm -rf "$OUT_DIR/stage" "$OUT_DIR/tar_stage" "$OUT_DIR/deb_root" "$OUT_DIR/rpmbuild" "$OUT_DIR/Ixo.AppDir"
 ls -lh "$OUT_DIR"

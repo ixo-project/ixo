@@ -13,7 +13,7 @@ pub(crate) fn write_lock() -> &'static Mutex<()> {
 }
 
 pub fn default_db_path() -> PathBuf {
-    data_dir().join("shoclaw.db")
+    data_dir().join("ixo.db")
 }
 
 pub fn open_at(path: &Path) -> rusqlite::Result<Connection> {

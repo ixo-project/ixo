@@ -62,7 +62,7 @@ fn default_bookmarks_bar_mode() -> String {
 }
 
 fn default_homepage() -> String {
-    "shoclaw://start".to_string()
+    "ixo://start".to_string()
 }
 
 fn default_search_engine() -> String {
@@ -675,7 +675,7 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Resolves the default configuration file location (`~/.config/shoclaw/config.toml`).
+    /// Resolves the default configuration file location (`~/.config/ixo/config.toml`).
     pub fn default_config_path() -> PathBuf {
         #[cfg(target_os = "windows")]
         let base_dir = std::env::var_os("APPDATA")
@@ -695,7 +695,7 @@ impl Config {
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
             .unwrap_or_else(|| PathBuf::from("."));
 
-        base_dir.join("shoclaw").join("config.toml")
+        base_dir.join("ixo").join("config.toml")
     }
 
     /// Loads the configuration from the default path or falls back to standard defaults.
@@ -743,7 +743,7 @@ mod tests {
     fn test_default_config_values() {
         let config = Config::default();
         assert_eq!(config.general.sidebar_mode, SidebarMode::Expanded);
-        assert_eq!(config.general.homepage, "shoclaw://start");
+        assert_eq!(config.general.homepage, "ixo://start");
         assert_eq!(config.performance.max_active_tabs, 3);
         assert_eq!(config.performance.hibernate_after_minutes, 3);
         assert_eq!(config.appearance.theme, "dark");
@@ -774,7 +774,7 @@ mod tests {
 
         let parsed: Config = toml::from_str(partial_toml).expect("Failed to parse partial TOML");
         assert_eq!(parsed.general.sidebar_mode, SidebarMode::Compact);
-        assert_eq!(parsed.general.homepage, "shoclaw://start");
+        assert_eq!(parsed.general.homepage, "ixo://start");
         assert_eq!(parsed.performance.max_active_tabs, 5);
         assert_eq!(parsed.performance.hibernate_after_minutes, 3);
         assert_eq!(parsed.appearance.theme, "dark");

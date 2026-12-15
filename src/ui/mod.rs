@@ -16,5 +16,5 @@ pub mod update_settings;
 pub mod update_tabs;
 pub mod viewport;
 
-pub use app::ShoclawApp;
+pub use app::IxoApp;
 pub use layout::UiLayout;

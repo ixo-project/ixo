@@ -216,7 +216,7 @@ pub fn start_poller(port: u16) {
         return;
     }
     let _ = std::thread::Builder::new()
-        .name("shoclaw-cdp-mem".to_string())
+        .name("ixo-cdp-mem".to_string())
         .spawn(move || loop {
             std::thread::sleep(POLL_INTERVAL);
             if let Ok(totals) = poll_once(port) {

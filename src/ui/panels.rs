@@ -8,7 +8,7 @@ use iced::{Alignment, Background, Border, Color, Element, Length};
 
 use crate::storage::{format_bytes, DownloadEntry, DownloadStatus};
 use crate::ui::app::{
-    ActiveDrawer, ChromeContextMenu, Message, ShoclawApp, ACCENT_SOFT,
+    ActiveDrawer, ChromeContextMenu, Message, IxoApp, ACCENT_SOFT,
 };
 use crate::ui::loading::PopoverArrow;
 
@@ -63,7 +63,7 @@ fn dl_status_line(dl: &DownloadEntry) -> String {
     }
 }
 
-impl ShoclawApp {
+impl IxoApp {
     /// Unified sliding side drawer (Bookmarks / History / Passwords).
     pub(super) fn view_sliding_drawer(&self) -> Option<Element<'_, Message>> {
         if self.drawer_width <= 2.0 {
@@ -200,12 +200,12 @@ impl ShoclawApp {
                     image(self.icons.settings.clone())
                         .width(Length::Fixed(16.0))
                         .height(Length::Fixed(16.0)),
-                    text("Manage Shoclaw settings").size(12.5).color(accent),
+                    text("Manage Ixo settings").size(12.5).color(accent),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
             )
-            .on_press(Message::OpenInternalPage("shoclaw://settings".to_string()))
+            .on_press(Message::OpenInternalPage("ixo://settings".to_string()))
             .padding([8, 6])
             .width(Length::Fill)
             .style(move |_, status| button::Style {
@@ -699,7 +699,7 @@ impl ShoclawApp {
                     )
                     .center_x(Length::Fill)
                 )
-                .on_press(Message::OpenInternalPage("shoclaw://downloads".to_string()))
+                .on_press(Message::OpenInternalPage("ixo://downloads".to_string()))
                 .padding([8, 10])
                 .width(Length::Fill)
                 .style(move |_, status| button::Style {
@@ -909,7 +909,7 @@ impl ShoclawApp {
         .into()
     }
 
-    /// Full-page internal Downloads Library (`shoclaw://downloads`).
+    /// Full-page internal Downloads Library (`ixo://downloads`).
     pub(super) fn view_downloads_page(&self) -> Element<'_, Message> {
         let p = self.palette();
         let mut list = column![].spacing(8);
@@ -982,7 +982,7 @@ impl ShoclawApp {
             .into()
     }
 
-    /// Full-page internal History View (`shoclaw://history`).
+    /// Full-page internal History View (`ixo://history`).
     pub(super) fn view_history_page(&self) -> Element<'_, Message> {
         let p = self.palette();
         let q = self.history_search.trim().to_lowercase();
@@ -1432,7 +1432,7 @@ impl ShoclawApp {
                 col = col
                     .push(item(
                         "Show All Downloads",
-                        Message::OpenInternalPage("shoclaw://downloads".to_string()),
+                        Message::OpenInternalPage("ixo://downloads".to_string()),
                         true,
                     ))
                     .push(item("Open Downloads Folder", Message::OpenDownloadsFolder, true))
@@ -1880,7 +1880,7 @@ impl ShoclawApp {
             divider(),
             row_btn("History", "Ctrl+H", Message::ToggleHistoryDrawer),
             row_btn("Bookmarks", "Ctrl+Shift+O", Message::ToggleBookmarksDrawer),
-            row_btn("Downloads", "Ctrl+J", Message::OpenInternalPage("shoclaw://downloads".to_string())),
+            row_btn("Downloads", "Ctrl+J", Message::OpenInternalPage("ixo://downloads".to_string())),
             row_btn("Passwords", "", Message::TogglePasswordsDrawer),
             divider(),
             row_btn("Find in Page...", "Ctrl+F", Message::OpenFindBar),
@@ -1901,7 +1901,7 @@ impl ShoclawApp {
             row_btn("Developer Tools", "F12", Message::ToggleDevTools),
             row_btn("Responsive Mode", "Ctrl+Shift+M", Message::ToggleResponsiveMode),
             divider(),
-            row_btn("Settings", "Ctrl+,", Message::OpenInternalPage("shoclaw://settings".to_string())),
+            row_btn("Settings", "Ctrl+,", Message::OpenInternalPage("ixo://settings".to_string())),
             row_btn("Quit", "Ctrl+Q", Message::CloseWindow),
         ]
         .spacing(2)
