@@ -19,6 +19,13 @@ impl IxoApp {
 
     fn handle_tick(&mut self) -> Task<Message> {
                 crate::engine::pump_cef_burst();
+                if let Some(ref g) = self.glance {
+                    if let Some(closed_at) = g.closing_at {
+                        if closed_at.elapsed().as_millis() >= 160 {
+                            self.finalize_close_glance();
+                        }
+                    }
+                }
                 self.drain_engine_events();
                 self.tick_sidebar_anim();
 
@@ -470,6 +477,10 @@ impl IxoApp {
                         }
                         if self.container_modal_open {
                             self.container_modal_open = false;
+                            return Task::none();
+                        }
+                        if self.glance.is_some() {
+                            self.close_glance();
                             return Task::none();
                         }
                         if self.url_focused {

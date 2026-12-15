@@ -1246,6 +1246,10 @@ impl IxoApp {
         if !ctx.link_url.is_empty() {
             col = col
                 .push(item(
+                    "Open Link in Glance",
+                    Message::OpenInGlance(ctx.link_url.clone()),
+                ))
+                .push(item(
                     "Open Link in New Tab",
                     Message::OpenShortcut(ctx.link_url.clone()),
                 ))
@@ -2358,5 +2362,180 @@ impl IxoApp {
             .align_x(Alignment::Center)
             .spacing(0)
             .into()
+    }
+
+    pub(super) fn view_glance_overlay(&self) -> Option<Element<'_, Message>> {
+        let g = self.glance.as_ref()?;
+        let p = self.palette();
+        let accent = self.ui_accent();
+
+        // Smooth ease-out-quint open (220ms) and ease-out-cubic close (160ms) in [0.0, 1.0]
+        // Runs purely in Iced/wgpu with CEF resize suppressed during animation (0% extra Chromium load).
+        let prog = if let Some(closed_at) = g.closing_at {
+            let raw = (closed_at.elapsed().as_secs_f32() / 0.16).clamp(0.0, 1.0);
+            let inv = 1.0 - raw;
+            inv * inv * inv
+        } else {
+            let raw = (g.opened_at.elapsed().as_secs_f32() / 0.22).clamp(0.0, 1.0);
+            let inv = 1.0 - raw;
+            1.0 - inv * inv * inv * inv * inv
+        };
+
+        let scale = 0.92 + 0.08 * prog;
+        let slide_y = (1.0 - prog) * 28.0;
+        let backdrop_alpha = 0.60 * prog;
+
+        let target_w = (self.window_width * 0.80).clamp(500.0, 1360.0);
+        let target_h = (self.window_height * 0.85).clamp(360.0, 980.0);
+        let modal_w = (target_w * scale).round();
+        let modal_h = (target_h * scale).round();
+
+        let copied_recently = g
+            .copied_feedback_at
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(1400));
+
+        let circle_btn = |icon: image::Handle,
+                          msg: Message,
+                          hover_bg: Color,
+                          hover_border: Color|
+         -> Element<'_, Message> {
+            button(
+                container(image(icon).width(14).height(14))
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
+            )
+            .on_press(msg)
+            .width(Length::Fixed(36.0))
+            .height(Length::Fixed(36.0))
+            .padding(0)
+            .style(move |_, status| {
+                let hovered = matches!(status, button::Status::Hovered);
+                button::Style {
+                    background: Some(Background::Color(if hovered {
+                        hover_bg
+                    } else {
+                        Color::from_rgba(p.chrome.r, p.chrome.g, p.chrome.b, 0.92)
+                    })),
+                    border: Border {
+                        color: if hovered { hover_border } else { p.border },
+                        width: 1.0,
+                        radius: 999.0.into(),
+                    },
+                    shadow: iced::Shadow {
+                        color: Color::from_rgba(0.0, 0.0, 0.0, 0.38),
+                        offset: iced::Vector::new(0.0, 6.0),
+                        blur_radius: 16.0,
+                    },
+                    ..button::Style::default()
+                }
+            })
+            .into()
+        };
+
+        // Zen-style minimal floating action rail outside the top-right edge of the card (no topbar!)
+        let side_rail = column![
+            circle_btn(
+                self.icons.close.clone(),
+                Message::CloseGlance,
+                Color::from_rgba(0.94, 0.27, 0.27, 0.28),
+                Color::from_rgba(0.94, 0.27, 0.27, 0.65),
+            ),
+            circle_btn(
+                self.icons.maximize.clone(),
+                Message::ExpandGlanceToTab,
+                Color::from_rgba(accent.r, accent.g, accent.b, 0.24),
+                accent,
+            ),
+            circle_btn(
+                if copied_recently {
+                    self.icons.check_accent.clone()
+                } else if g.is_loading {
+                    self.icons.close.clone()
+                } else {
+                    self.icons.reload.clone()
+                },
+                Message::GlanceReload,
+                Color::from_rgba(1.0, 1.0, 1.0, 0.10),
+                p.border_strong,
+            ),
+        ]
+        .spacing(10)
+        .align_x(Alignment::Center);
+
+        let frame = g.webview.as_ref().map(|w| w.frame_buffer());
+        let direct_input = g.webview.as_ref().map(|w| w.direct_input());
+        let vp = crate::ui::viewport::CefViewport::view(
+            g.tab_id,
+            frame,
+            direct_input,
+            self.cef_modifiers(),
+            self.modifiers.control(),
+            g.closing_at.is_none(),
+            Message::GlanceViewport,
+        );
+
+        let mut card_col = column![].width(Length::Fill).height(Length::Fill);
+        if g.is_loading {
+            card_col = card_col.push(
+                container(Space::new().width(Length::Fill).height(Length::Fixed(2.0))).style(
+                    move |_| container::Style {
+                        background: Some(Background::Color(accent)),
+                        ..container::Style::default()
+                    },
+                ),
+            );
+        }
+        card_col = card_col.push(vp);
+
+        let preview_card = container(card_col)
+            .width(Length::Fixed(modal_w))
+            .height(Length::Fixed(modal_h))
+            .clip(true)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.surface)),
+                border: Border {
+                    color: p.border_strong,
+                    width: 1.0,
+                    radius: 16.0.into(),
+                },
+                shadow: iced::Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.62),
+                    offset: iced::Vector::new(0.0, 18.0),
+                    blur_radius: 48.0,
+                },
+                ..container::Style::default()
+            });
+
+        // Balance the 46px side rail on the left with an invisible spacer so the card stays dead-center
+        let modal_row = row![
+            Space::new().width(Length::Fixed(46.0)),
+            mouse_area(preview_card).on_press(Message::GlanceNoop),
+            Space::new().width(Length::Fixed(10.0)),
+            mouse_area(side_rail).on_press(Message::GlanceNoop),
+        ]
+        .align_y(Alignment::Start);
+
+        let positioned = column![Space::new().height(Length::Fixed(slide_y)), modal_row]
+            .align_x(Alignment::Center);
+
+        let backdrop = mouse_area(
+            container(positioned)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(
+                        0.02,
+                        0.03,
+                        0.05,
+                        backdrop_alpha,
+                    ))),
+                    ..container::Style::default()
+                }),
+        )
+        .on_press(Message::CloseGlance);
+
+        Some(backdrop.into())
     }
 }

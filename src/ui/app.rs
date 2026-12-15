@@ -84,6 +84,20 @@ pub(super) struct PendingSitePermission {
     pub(super) remember: bool,
 }
 
+pub(super) struct GlanceState {
+    pub(super) tab_id: u64,
+    pub(super) url: String,
+    pub(super) title: String,
+    pub(super) can_go_back: bool,
+    pub(super) can_go_forward: bool,
+    pub(super) is_loading: bool,
+    pub(super) webview: Option<CefTabHandle>,
+    pub(super) size: (i32, i32),
+    pub(super) copied_feedback_at: Option<Instant>,
+    pub(super) opened_at: Instant,
+    pub(super) closing_at: Option<Instant>,
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct WebContextMenuState {
     pub(super) x: i32,
@@ -376,6 +390,15 @@ pub enum Message {
     StopOrReload,
     Viewport(ViewportInput),
     SplitViewport(ViewportInput),
+    OpenInGlance(String),
+    CloseGlance,
+    ExpandGlanceToTab,
+    GlanceBack,
+    GlanceForward,
+    GlanceReload,
+    GlanceCopyUrl,
+    GlanceViewport(ViewportInput),
+    GlanceNoop,
     DragWindow,
     MinimizeWindow,
     ToggleMaximizeWindow,
@@ -664,6 +687,7 @@ pub struct IxoApp {
     pub(super) dl_completed_at: Option<Instant>,
     pub(super) chrome_ctx_menu: Option<(ChromeContextMenu, f32, f32)>,
     pub(super) closed_tabs: Vec<String>,
+    pub(super) glance: Option<GlanceState>,
     pub(super) dl_pop_anim: Option<(Instant, bool)>,
     pub(super) dl_pop_progress: f32,
     pub(super) container_modal_open: bool,
@@ -1253,6 +1277,7 @@ impl IxoApp {
             dl_completed_at: None,
             chrome_ctx_menu: None,
             closed_tabs: init_closed_tabs,
+            glance: None,
             dl_pop_anim: None,
             dl_pop_progress: 0.0,
             container_modal_open: false,
@@ -1662,6 +1687,93 @@ impl IxoApp {
         m
     }
 
+    pub(super) fn open_glance(&mut self, url: &str) {
+        let trimmed = url.trim();
+        if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+            return;
+        }
+        // Destroy any existing Glance preview first so 0 MB lingers.
+        self.finalize_close_glance();
+        self.web_ctx_menu = None;
+        self.chrome_ctx_menu = None;
+        self.tab_menu_id = None;
+        self.app_menu_open = false;
+
+        let tab_id = self.tabs.reserve_tab_id();
+        let gw = ((self.window_width * 0.80).clamp(500.0, 1360.0).round()) as i32;
+        let gh = ((self.window_height * 0.85).clamp(360.0, 980.0).round()) as i32;
+        let webview = CefTabHandle::create(tab_id, trimmed, gw, gh, self.engine_tx.clone()).ok();
+        self.favicons.get_or_fetch(trimmed);
+        let initial_title = trimmed
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .split('/')
+            .next()
+            .unwrap_or(trimmed)
+            .to_string();
+        self.viewport_focused = false;
+        self.split_focused = false;
+        self.url_focused = false;
+        self.glance = Some(GlanceState {
+            tab_id,
+            url: trimmed.to_string(),
+            title: initial_title,
+            can_go_back: false,
+            can_go_forward: false,
+            is_loading: true,
+            webview,
+            size: (gw, gh),
+            copied_feedback_at: None,
+            opened_at: Instant::now(),
+            closing_at: None,
+        });
+    }
+
+    pub(super) fn close_glance(&mut self) {
+        if let Some(ref mut g) = self.glance {
+            if g.closing_at.is_none() {
+                g.closing_at = Some(Instant::now());
+            }
+        }
+    }
+
+    pub(super) fn finalize_close_glance(&mut self) {
+        if let Some(mut g) = self.glance.take() {
+            if let Some(wv) = g.webview.take() {
+                wv.close_now();
+            }
+            self.viewport_focused = true;
+        }
+    }
+
+    pub(super) fn expand_glance_to_tab(&mut self) {
+        let Some(mut g) = self.glance.take() else {
+            return;
+        };
+        let wv = g.webview.take();
+        if let Some(ref handle) = wv {
+            let (vw, vh) = self.viewport_size;
+            handle.resize(vw.max(320), vh.max(240));
+            handle.set_hidden(false);
+        }
+        let (new_id, _) = self.tabs.promote_live_tab(
+            g.tab_id,
+            g.url.clone(),
+            g.title,
+            wv,
+            g.can_go_back,
+            g.can_go_forward,
+            g.is_loading,
+        );
+        self.url_input = format_display_url(&g.url);
+        self.viewport_focused = true;
+        self.split_focused = false;
+        self.url_focused = false;
+        let _ = new_id;
+        self.sync_tab_visibility();
+        self.save_session();
+    }
+
     pub(super) fn save_session(&self) {
         if self.config.privacy.history_mode == "never" {
             return;
@@ -1767,6 +1879,11 @@ impl IxoApp {
                 wv.set_windowless_frame_rate(tab_fps);
             }
         }
+        if let Some(ref g) = self.glance {
+            if let Some(ref wv) = g.webview {
+                wv.set_windowless_frame_rate(if unfocused { 20 } else { base_fps });
+            }
+        }
         if let Some(ref dt) = self.devtools_webview {
             dt.set_windowless_frame_rate(if unfocused { 20 } else { base_fps });
         }
@@ -1802,6 +1919,15 @@ impl IxoApp {
                 .split_tab_id
                 .and_then(|id| self.tabs.get_tab(id))
                 .map(|t| t.is_loading)
+                .unwrap_or(false)
+            || self
+                .glance
+                .as_ref()
+                .map(|g| {
+                    g.is_loading
+                        || g.opened_at.elapsed().as_millis() < 260
+                        || g.closing_at.is_some()
+                })
                 .unwrap_or(false)
             || (cfg!(target_os = "macos") && self.last_activity_at.elapsed().as_millis() < 1200)
     }
@@ -2282,6 +2408,12 @@ impl IxoApp {
         while let Ok(ev) = self.engine_rx.try_recv() {
             match ev {
                 EngineEvent::TitleChanged { tab_id, title } => {
+                    if let Some(ref mut g) = self.glance {
+                        if g.tab_id == tab_id && !title.is_empty() {
+                            g.title = title.clone();
+                            continue;
+                        }
+                    }
                     if let Some(tab) = self.tabs.get_tab_mut(tab_id) {
                         if tab.title != title {
                             tab.title = title.clone();
@@ -2291,6 +2423,13 @@ impl IxoApp {
                     }
                 }
                 EngineEvent::UrlChanged { tab_id, url } => {
+                    if let Some(ref mut g) = self.glance {
+                        if g.tab_id == tab_id {
+                            g.url = url.clone();
+                            self.favicons.get_or_fetch(&url);
+                            continue;
+                        }
+                    }
                     let mut title = url.clone();
                     if let Some(tab) = self.tabs.get_tab_mut(tab_id) {
                         if tab.url != url {
@@ -2316,6 +2455,14 @@ impl IxoApp {
                     can_go_back,
                     can_go_forward,
                 } => {
+                    if let Some(ref mut g) = self.glance {
+                        if g.tab_id == tab_id {
+                            g.is_loading = is_loading;
+                            g.can_go_back = can_go_back;
+                            g.can_go_forward = can_go_forward;
+                            continue;
+                        }
+                    }
                     if let Some(tab) = self.tabs.get_tab_mut(tab_id) {
                         tab.is_loading = is_loading;
                         tab.can_go_back = can_go_back;
@@ -2323,6 +2470,12 @@ impl IxoApp {
                     }
                 }
                 EngineEvent::FaviconChanged { tab_id, icon_url } => {
+                    if let Some(ref g) = self.glance {
+                        if g.tab_id == tab_id {
+                            self.favicons.cache_from_url(&g.url, &icon_url);
+                            continue;
+                        }
+                    }
                     if let Some(u) = self.tabs.get_tab(tab_id).map(|t| t.url.clone()) {
                         self.favicons.cache_from_url(&u, &icon_url);
                     }
@@ -2331,6 +2484,9 @@ impl IxoApp {
                     if let Some(tab) = self.tabs.get_tab_mut(tab_id) {
                         tab.is_audio_playing = playing;
                     }
+                }
+                EngineEvent::OpenInGlance(url) => {
+                    self.open_glance(&url);
                 }
                 EngineEvent::OpenUrlInNewTab(url) => {
                     if self.config.tabs.switch_to_new_tab {
@@ -2663,6 +2819,9 @@ impl IxoApp {
         }
         if let Some(find_bar) = self.view_find_bar_overlay() {
             layers = layers.push(find_bar);
+        }
+        if let Some(glance_modal) = self.view_glance_overlay() {
+            layers = layers.push(glance_modal);
         }
         if let Some(ext_modal) = self.view_external_protocol_modal() {
             layers = layers.push(ext_modal);
