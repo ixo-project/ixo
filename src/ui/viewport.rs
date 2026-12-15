@@ -1,12 +1,13 @@
-use std::collections::HashMap;
+ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use iced::keyboard;
 use iced::mouse;
-use iced::widget::shader::{self, wgpu, Primitive, Program, Storage};
-use iced::{event, Element, Length, Rectangle};
+use iced::wgpu;
+use iced::widget::shader::{self, Action, Pipeline, Primitive, Program};
+use iced::{Element, Event, Length, Rectangle};
 
-use crate::engine::FrameBuffer;
+use crate::engine::{AcceleratedFrame, DirectInputHandle, FrameBuffer};
 
 #[derive(Debug, Clone)]
 pub enum ViewportInput {
@@ -17,6 +18,7 @@ pub enum ViewportInput {
     NavigateBack,
     NavigateForward,
     KeyEvent { kind: u8, vk: i32, ch: u16, native: i32 },
+    Batch(Vec<ViewportInput>),
 }
 
 const WGSL_SHADER: &str = r#"
@@ -94,6 +96,7 @@ struct TabGpuEntry {
     uniform_buf: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     tex_size: (u32, u32),
+    tex_format: wgpu::TextureFormat,
     last_gen: u64,
     edge_rgb: [f32; 3],
     last_vp_size: (f32, f32),
@@ -101,7 +104,7 @@ struct TabGpuEntry {
     last_used: u64,
 }
 
-struct CefGpuPipeline {
+pub struct CefGpuPipeline {
     pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -110,8 +113,18 @@ struct CefGpuPipeline {
     use_counter: u64,
 }
 
+impl Pipeline for CefGpuPipeline {
+    fn new(
+        device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        Self::create(device, format)
+    }
+}
+
 impl CefGpuPipeline {
-    fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+    fn create(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ixo_cef_shader"),
             source: wgpu::ShaderSource::Wgsl(WGSL_SHADER.into()),
@@ -160,12 +173,14 @@ impl CefGpuPipeline {
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
-                entry_point: "vs_main",
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: &[],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: "fs_main",
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
                     blend: None,
@@ -176,6 +191,7 @@ impl CefGpuPipeline {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
+            cache: None,
         });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -209,9 +225,137 @@ impl CefGpuPipeline {
         vp_size: (f32, f32),
         fb_arc: &Arc<Mutex<FrameBuffer>>,
     ) {
+        let zero_copy = crate::engine::is_zero_copy_gpu_enabled();
         let Ok(mut fb) = fb_arc.lock() else {
             return;
         };
+        if zero_copy {
+            let Some(accel) = fb.accelerated.take() else {
+                // Still update viewport uniform if we already have an imported texture for this tab
+                if let Some(entry) = self.tabs.get_mut(&tab_id) {
+                    entry.last_used = self.use_counter;
+                    if entry.last_vp_size != vp_size {
+                        let u = UniformBytes {
+                            vp_size: [vp_size.0.max(1.0), vp_size.1.max(1.0)],
+                            tex_size: [entry.tex_size.0 as f32, entry.tex_size.1 as f32],
+                            edge_rgb: [entry.edge_rgb[0], entry.edge_rgb[1], entry.edge_rgb[2], 1.0],
+                        };
+                        queue.write_buffer(&entry.uniform_buf, 0, u.as_bytes());
+                        entry.last_vp_size = vp_size;
+                    }
+                }
+                return;
+            };
+            let gen = fb.generation;
+            let edge_rgb = fb.edge_rgb;
+            drop(fb);
+
+            let desired_format = accel_wgpu_format(&accel, self.tex_format.is_srgb());
+            let (w, h) = (accel.width, accel.height);
+            if w == 0 || h == 0 {
+                return;
+            }
+
+            self.use_counter = self.use_counter.wrapping_add(1);
+            while self.tabs.len() >= 3 && !self.tabs.contains_key(&tab_id) {
+                if let Some((&oldest_id, _)) = self.tabs.iter().min_by_key(|(_, e)| e.last_used) {
+                    self.tabs.remove(&oldest_id);
+                } else {
+                    break;
+                }
+            }
+
+            // True Zero-Copy Direct Bind across Linux (Vulkan DMA-BUF), Windows (DX12 DXGI),
+            // and macOS (Metal IOSurface): zero CPU copy, zero GPU-to-GPU copy, zero extra queue.submit.
+            match import_zero_copy_texture(device, accel, desired_format) {
+                Ok(tex) => {
+                    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+                    let (uniform_buf, uniform_dirty) = if let Some(existing) = self.tabs.remove(&tab_id) {
+                        let dirty = existing.tex_size != (w, h)
+                            || existing.last_vp_size != vp_size
+                            || existing.last_edge_rgb != edge_rgb;
+                        (existing.uniform_buf, dirty)
+                    } else {
+                        (
+                            device.create_buffer(&wgpu::BufferDescriptor {
+                                label: Some("ixo_cef_uniform"),
+                                size: std::mem::size_of::<UniformBytes>() as u64,
+                                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                                mapped_at_creation: false,
+                            }),
+                            true,
+                        )
+                    };
+                    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("ixo_cef_bg"),
+                        layout: &self.bind_group_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(&view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::Sampler(&self.sampler),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: uniform_buf.as_entire_binding(),
+                            },
+                        ],
+                    });
+                    if uniform_dirty {
+                        let edge = if desired_format.is_srgb() {
+                            fn srgb_to_linear(c: f32) -> f32 {
+                                if c <= 0.04045 {
+                                    c / 12.92
+                                } else {
+                                    ((c + 0.055) / 1.055).powf(2.4)
+                                }
+                            }
+                            [
+                                srgb_to_linear(edge_rgb[0]),
+                                srgb_to_linear(edge_rgb[1]),
+                                srgb_to_linear(edge_rgb[2]),
+                                1.0,
+                            ]
+                        } else {
+                            [edge_rgb[0], edge_rgb[1], edge_rgb[2], 1.0]
+                        };
+                        let u = UniformBytes {
+                            vp_size: [vp_size.0.max(1.0), vp_size.1.max(1.0)],
+                            tex_size: [w as f32, h as f32],
+                            edge_rgb: edge,
+                        };
+                        queue.write_buffer(&uniform_buf, 0, u.as_bytes());
+                    }
+                    self.tabs.insert(
+                        tab_id,
+                        TabGpuEntry {
+                            texture: tex,
+                            uniform_buf,
+                            bind_group: bg,
+                            tex_size: (w, h),
+                            tex_format: desired_format,
+                            last_gen: gen,
+                            edge_rgb,
+                            last_vp_size: vp_size,
+                            last_edge_rgb: edge_rgb,
+                            last_used: self.use_counter,
+                        },
+                    );
+                }
+                Err(err) => {
+                    static LOGGED_ERR: std::sync::atomic::AtomicBool =
+                        std::sync::atomic::AtomicBool::new(false);
+                    if !LOGGED_ERR.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        eprintln!("[ixo][gpu] Zero-Copy GPU import error: {err}");
+                    }
+                }
+            }
+            return;
+        }
+
         if fb.width == 0 || fb.height == 0 || fb.bgra.is_empty() {
             return;
         }
@@ -227,7 +371,9 @@ impl CefGpuPipeline {
         }
 
         let needs_create = match self.tabs.get(&tab_id) {
-            Some(entry) => entry.tex_size != (fb.width, fb.height),
+            Some(entry) => {
+                entry.tex_size != (fb.width, fb.height) || entry.tex_format != self.tex_format
+            }
             None => true,
         };
 
@@ -278,6 +424,7 @@ impl CefGpuPipeline {
                     uniform_buf,
                     bind_group: bg,
                     tex_size: (fb.width, fb.height),
+                    tex_format: self.tex_format,
                     last_gen: 0,
                     edge_rgb: fb.edge_rgb,
                     last_vp_size: (0.0, 0.0),
@@ -309,14 +456,14 @@ impl CefGpuPipeline {
                     (0, fb.height, fb.bgra.as_slice())
                 };
                 queue.write_texture(
-                    wgpu::ImageCopyTexture {
+                    wgpu::TexelCopyTextureInfo {
                         texture: &entry.texture,
                         mip_level: 0,
                         origin: wgpu::Origin3d { x: 0, y: y0, z: 0 },
                         aspect: wgpu::TextureAspect::All,
                     },
                     data,
-                    wgpu::ImageDataLayout {
+                    wgpu::TexelCopyBufferLayout {
                         offset: 0,
                         bytes_per_row: Some(fb.width * 4),
                         rows_per_image: Some(rows),
@@ -382,42 +529,35 @@ impl std::fmt::Debug for CefPrimitive {
 }
 
 impl Primitive for CefPrimitive {
+    type Pipeline = CefGpuPipeline;
+
     fn prepare(
         &self,
+        pipeline: &mut Self::Pipeline,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        format: wgpu::TextureFormat,
-        storage: &mut Storage,
         bounds: &Rectangle,
         _viewport: &shader::Viewport,
     ) {
-        if !storage.has::<CefGpuPipeline>() {
-            storage.store(CefGpuPipeline::new(device, format));
-        }
         if let Some(ref fb) = self.frame {
-            if let Some(pipe) = storage.get_mut::<CefGpuPipeline>() {
-                pipe.upload_if_needed(
-                    device,
-                    queue,
-                    self.tab_id,
-                    (bounds.width, bounds.height),
-                    fb,
-                );
-            }
+            pipeline.upload_if_needed(
+                device,
+                queue,
+                self.tab_id,
+                (bounds.width, bounds.height),
+                fb,
+            );
         }
     }
 
     fn render(
         &self,
+        pipeline: &Self::Pipeline,
         encoder: &mut wgpu::CommandEncoder,
-        storage: &Storage,
         target: &wgpu::TextureView,
         clip_bounds: &Rectangle<u32>,
     ) {
-        let Some(pipe) = storage.get::<CefGpuPipeline>() else {
-            return;
-        };
-        let Some(entry) = pipe.tabs.get(&self.tab_id) else {
+        let Some(entry) = pipeline.tabs.get(&self.tab_id) else {
             return;
         };
         if self.frame.is_none() || clip_bounds.width == 0 || clip_bounds.height == 0 {
@@ -427,6 +567,7 @@ impl Primitive for CefPrimitive {
             label: Some("ixo_cef_pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,
+                depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Load,
@@ -451,7 +592,7 @@ impl Primitive for CefPrimitive {
             0.0,
             1.0,
         );
-        pass.set_pipeline(&pipe.pipeline);
+        pass.set_pipeline(&pipeline.pipeline);
         pass.set_bind_group(0, &entry.bind_group, &[]);
         pass.draw(0..6, 0..1);
     }
@@ -460,6 +601,9 @@ impl Primitive for CefPrimitive {
 pub struct CefViewport<Message> {
     tab_id: u64,
     frame: Option<Arc<Mutex<FrameBuffer>>>,
+    direct_input: Option<DirectInputHandle>,
+    cef_modifiers: u32,
+    ctrl_held: bool,
     on_input: Box<dyn Fn(ViewportInput) -> Message>,
     focused: bool,
 }
@@ -468,12 +612,18 @@ impl<Message: 'static> CefViewport<Message> {
     pub fn view(
         tab_id: u64,
         frame: Option<Arc<Mutex<FrameBuffer>>>,
+        direct_input: Option<DirectInputHandle>,
+        cef_modifiers: u32,
+        ctrl_held: bool,
         focused: bool,
         on_input: impl Fn(ViewportInput) -> Message + 'static,
     ) -> Element<'static, Message> {
         iced::widget::shader(Self {
             tab_id,
             frame,
+            direct_input,
+            cef_modifiers,
+            ctrl_held,
             on_input: Box::new(on_input),
             focused,
         })
@@ -491,6 +641,7 @@ pub struct ViewportState {
     last_sent_pos: (i32, i32),
     scroll_rem_x: f32,
     scroll_rem_y: f32,
+    last_wheel_sent: Option<std::time::Instant>,
 }
 
 impl Default for ViewportState {
@@ -503,6 +654,7 @@ impl Default for ViewportState {
             last_sent_pos: (-1, -1),
             scroll_rem_x: 0.0,
             scroll_rem_y: 0.0,
+            last_wheel_sent: None,
         }
     }
 }
@@ -681,91 +833,97 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
     fn update(
         &self,
         state: &mut Self::State,
-        event: shader::Event,
+        event: &Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
-        shell: &mut iced::advanced::Shell<'_, Message>,
-    ) -> (event::Status, Option<Message>) {
+    ) -> Option<Action<Message>> {
         let bw = bounds.width.round().max(100.0) as i32;
         let bh = bounds.height.round().max(100.0) as i32;
+        let mut pending: Vec<ViewportInput> = Vec::new();
         if state.last_size != (bw, bh) {
             state.last_size = (bw, bh);
-            shell.publish((self.on_input)(ViewportInput::Resize(bw, bh)));
+            pending.push(ViewportInput::Resize(bw, bh));
         }
 
+        let mut captured = false;
+
         match event {
-            shader::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 if let Some(pos) = cursor.position_in(bounds) {
                     let x = pos.x.round() as i32;
                     let y = pos.y.round() as i32;
-                    if state.cursor_in && state.last_sent_pos == (x, y) {
-                        return (event::Status::Ignored, None);
-                    }
-                    let now = std::time::Instant::now();
-                    if state.cursor_in {
+                    let skip = if state.cursor_in && state.last_sent_pos == (x, y) {
+                        true
+                    } else if state.cursor_in {
                         if let Some(prev) = state.last_move_sent {
-                            if now.duration_since(prev).as_millis() < 8 {
+                            if std::time::Instant::now().duration_since(prev).as_millis() < 8 {
                                 state.last_pos = (x, y);
-                                return (event::Status::Ignored, None);
+                                true
+                            } else {
+                                false
                             }
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if !skip {
+                        state.cursor_in = true;
+                        state.last_pos = (x, y);
+                        state.last_sent_pos = (x, y);
+                        state.last_move_sent = Some(std::time::Instant::now());
+                        if let Some(ref di) = self.direct_input {
+                            di.send_mouse_move(x, y, self.cef_modifiers, false);
+                        } else {
+                            pending.push(ViewportInput::MouseMove {
+                                x,
+                                y,
+                                leave: false,
+                            });
                         }
                     }
-                    state.cursor_in = true;
-                    state.last_pos = (x, y);
-                    state.last_sent_pos = (x, y);
-                    state.last_move_sent = Some(now);
-                    return (
-                        event::Status::Ignored,
-                        Some((self.on_input)(ViewportInput::MouseMove {
-                            x,
-                            y,
-                            leave: false,
-                        })),
-                    );
                 } else if state.cursor_in {
                     state.cursor_in = false;
                     state.last_sent_pos = (-1, -1);
                     let (x, y) = state.last_pos;
-                    return (
-                        event::Status::Ignored,
-                        Some((self.on_input)(ViewportInput::MouseMove {
+                    if let Some(ref di) = self.direct_input {
+                        di.send_mouse_move(x, y, self.cef_modifiers, true);
+                    } else {
+                        pending.push(ViewportInput::MouseMove {
                             x,
                             y,
                             leave: true,
-                        })),
-                    );
+                        });
+                    }
                 }
             }
-            shader::Event::Mouse(mouse::Event::CursorLeft) => {
+            Event::Mouse(mouse::Event::CursorLeft) => {
                 if state.cursor_in {
                     state.cursor_in = false;
                     let (x, y) = state.last_pos;
-                    return (
-                        event::Status::Ignored,
-                        Some((self.on_input)(ViewportInput::MouseMove {
+                    if let Some(ref di) = self.direct_input {
+                        di.send_mouse_move(x, y, self.cef_modifiers, true);
+                    } else {
+                        pending.push(ViewportInput::MouseMove {
                             x,
                             y,
                             leave: true,
-                        })),
-                    );
+                        });
+                    }
                 }
             }
-            shader::Event::Mouse(mouse::Event::ButtonPressed(btn)) => {
+            Event::Mouse(mouse::Event::ButtonPressed(btn)) => {
                 if let Some(pos) = cursor.position_in(bounds) {
                     let x = pos.x.round() as i32;
                     let y = pos.y.round() as i32;
+                    captured = true;
                     match btn {
                         mouse::Button::Back => {
-                            return (
-                                event::Status::Captured,
-                                Some((self.on_input)(ViewportInput::NavigateBack)),
-                            );
+                            pending.push(ViewportInput::NavigateBack);
                         }
                         mouse::Button::Forward => {
-                            return (
-                                event::Status::Captured,
-                                Some((self.on_input)(ViewportInput::NavigateForward)),
-                            );
+                            pending.push(ViewportInput::NavigateForward);
                         }
                         _ => {
                             let code = match btn {
@@ -773,62 +931,75 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                                 mouse::Button::Right => 3,
                                 _ => 1,
                             };
-                            return (
-                                event::Status::Captured,
-                                Some((self.on_input)(ViewportInput::MouseButton {
-                                    x,
-                                    y,
-                                    button: code,
-                                    pressed: true,
-                                })),
-                            );
+                            pending.push(ViewportInput::MouseButton {
+                                x,
+                                y,
+                                button: code,
+                                pressed: true,
+                            });
                         }
                     }
                 }
             }
-            shader::Event::Mouse(mouse::Event::ButtonReleased(btn)) => {
+            Event::Mouse(mouse::Event::ButtonReleased(btn)) => {
                 if let Some(pos) = cursor.position_in(bounds) {
                     let x = pos.x.round() as i32;
                     let y = pos.y.round() as i32;
+                    captured = true;
                     let code = match btn {
                         mouse::Button::Middle => 2,
                         mouse::Button::Right => 3,
                         _ => 1,
                     };
-                    return (
-                        event::Status::Captured,
-                        Some((self.on_input)(ViewportInput::MouseButton {
-                            x,
-                            y,
-                            button: code,
-                            pressed: false,
-                        })),
-                    );
+                    pending.push(ViewportInput::MouseButton {
+                        x,
+                        y,
+                        button: code,
+                        pressed: false,
+                    });
                 }
             }
-            shader::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 if let Some(pos) = cursor.position_in(bounds) {
                     let x = pos.x.round() as i32;
                     let y = pos.y.round() as i32;
-                    let (fx, fy) = match delta {
+                    let (fx, fy) = match *delta {
                         mouse::ScrollDelta::Lines { x, y } => (x * 120.0, y * 120.0),
                         mouse::ScrollDelta::Pixels { x, y } => (x, y),
                     };
                     state.scroll_rem_x += fx;
                     state.scroll_rem_y += fy;
-                    let dx = state.scroll_rem_x.trunc() as i32;
-                    let dy = state.scroll_rem_y.trunc() as i32;
-                    state.scroll_rem_x -= dx as f32;
-                    state.scroll_rem_y -= dy as f32;
-                    if dx != 0 || dy != 0 {
-                        return (
-                            event::Status::Captured,
-                            Some((self.on_input)(ViewportInput::MouseWheel { x, y, dx, dy })),
-                        );
+                    let now = std::time::Instant::now();
+                    // Coalesce high-frequency touchpad pixel-scroll streams (~120-240Hz)
+                    // and forward directly to CEF without rebuilding the Iced chrome widget tree.
+                    let ready = state
+                        .last_wheel_sent
+                        .map(|prev| now.duration_since(prev).as_millis() >= 4)
+                        .unwrap_or(true);
+                    if ready {
+                        let dx = state.scroll_rem_x.trunc() as i32;
+                        let dy = state.scroll_rem_y.trunc() as i32;
+                        state.scroll_rem_x -= dx as f32;
+                        state.scroll_rem_y -= dy as f32;
+                        if dx != 0 || dy != 0 {
+                            state.last_wheel_sent = Some(now);
+                            captured = true;
+                            if !self.ctrl_held {
+                                if let Some(ref di) = self.direct_input {
+                                    di.send_mouse_wheel(x, y, dx, dy, self.cef_modifiers);
+                                } else {
+                                    pending.push(ViewportInput::MouseWheel { x, y, dx, dy });
+                                }
+                            } else {
+                                pending.push(ViewportInput::MouseWheel { x, y, dx, dy });
+                            }
+                        }
+                    } else {
+                        captured = true;
                     }
                 }
             }
-            shader::Event::Keyboard(keyboard::Event::KeyPressed {
+            Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
                 physical_key,
                 modifiers,
@@ -866,6 +1037,7 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                                 | keyboard::key::Code::KeyH
                                 | keyboard::key::Code::KeyI
                                 | keyboard::key::Code::KeyM
+                                | keyboard::key::Code::KeyT
                         )
                     ) || matches!(key, keyboard::Key::Named(keyboard::key::Named::Tab))))
                     || (modifiers.control() && modifiers.alt())
@@ -888,58 +1060,73 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                                         | "Q" | "=" | "+" | "-" | "_" | "0" | ","
                                 )
                             )));
-                if is_browser_shortcut {
-                    return (event::Status::Ignored, None);
-                }
-                let (vk, ch) = iced_key_to_vk(&key);
-                if vk != 0 {
-                    shell.publish((self.on_input)(ViewportInput::KeyEvent {
-                        kind: 0,
-                        vk,
-                        ch,
-                        native: {
-                            let native = native_key_code(&physical_key);
-                            PRESSED_NATIVE.with(|t| {
-                                let mut table = t.get();
-                                table[(vk & 0xFF) as usize] = native;
-                                t.set(table);
-                            });
-                            native
-                        },
-                    }));
-                }
-                if let Some(txt) = text {
-                    for c in txt.chars() {
-                        if !c.is_control() || c == '\r' || c == '\t' {
-                            shell.publish((self.on_input)(ViewportInput::KeyEvent {
-                                kind: 2,
-                                vk: c as i32,
-                                ch: c as u16,
-                                native: 0,
-                            }));
+                if !is_browser_shortcut {
+                    captured = true;
+                    let (vk, ch) = iced_key_to_vk(key);
+                    if vk != 0 {
+                        pending.push(ViewportInput::KeyEvent {
+                            kind: 0,
+                            vk,
+                            ch,
+                            native: {
+                                let native = native_key_code(physical_key);
+                                PRESSED_NATIVE.with(|t| {
+                                    let mut table = t.get();
+                                    table[(vk & 0xFF) as usize] = native;
+                                    t.set(table);
+                                });
+                                native
+                            },
+                        });
+                    }
+                    if let Some(txt) = text {
+                        for c in txt.chars() {
+                            if !c.is_control() || c == '\r' || c == '\t' {
+                                pending.push(ViewportInput::KeyEvent {
+                                    kind: 2,
+                                    vk: c as i32,
+                                    ch: c as u16,
+                                    native: 0,
+                                });
+                            }
                         }
                     }
                 }
-                return (event::Status::Captured, None);
             }
-            shader::Event::Keyboard(keyboard::Event::KeyReleased { key, .. }) if self.focused => {
-                let (vk, ch) = iced_key_to_vk(&key);
+            Event::Keyboard(keyboard::Event::KeyReleased { key, .. }) if self.focused => {
+                let (vk, ch) = iced_key_to_vk(key);
                 if vk != 0 {
-                    return (
-                        event::Status::Captured,
-                        Some((self.on_input)(ViewportInput::KeyEvent {
-                            kind: 1,
-                            vk,
-                            ch,
-                            native: PRESSED_NATIVE.with(|t| t.get()[(vk & 0xFF) as usize]),
-                        })),
-                    );
+                    captured = true;
+                    pending.push(ViewportInput::KeyEvent {
+                        kind: 1,
+                        vk,
+                        ch,
+                        native: PRESSED_NATIVE.with(|t| t.get()[(vk & 0xFF) as usize]),
+                    });
                 }
             }
             _ => {}
         }
 
-        (event::Status::Ignored, None)
+        if pending.is_empty() {
+            if captured {
+                Some(Action::capture())
+            } else {
+                None
+            }
+        } else {
+            let input = if pending.len() == 1 {
+                pending.pop().unwrap()
+            } else {
+                ViewportInput::Batch(pending)
+            };
+            let action = Action::publish((self.on_input)(input));
+            Some(if captured {
+                action.and_capture()
+            } else {
+                action
+            })
+        }
     }
 
     fn draw(
@@ -966,4 +1153,449 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
             mouse::Interaction::None
         }
     }
+}
+
+fn accel_wgpu_format(accel: &AcceleratedFrame, srgb: bool) -> wgpu::TextureFormat {
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    {
+        match accel.format {
+            cef::sys::cef_color_type_t::CEF_COLOR_TYPE_RGBA_8888 => {
+                if srgb {
+                    wgpu::TextureFormat::Rgba8UnormSrgb
+                } else {
+                    wgpu::TextureFormat::Rgba8Unorm
+                }
+            }
+            _ => {
+                if srgb {
+                    wgpu::TextureFormat::Bgra8UnormSrgb
+                } else {
+                    wgpu::TextureFormat::Bgra8Unorm
+                }
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        let _ = accel;
+        if srgb {
+            wgpu::TextureFormat::Bgra8UnormSrgb
+        } else {
+            wgpu::TextureFormat::Bgra8Unorm
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn import_zero_copy_texture(
+    device: &wgpu::Device,
+    accel: AcceleratedFrame,
+    wgpu_format: wgpu::TextureFormat,
+) -> Result<wgpu::Texture, String> {
+    use ash::vk;
+    use std::os::fd::{AsRawFd, IntoRawFd};
+    use wgpu::hal::api::Vulkan;
+
+    if accel.planes.is_empty() || accel.width == 0 || accel.height == 0 {
+        return Err("Empty DMA-BUF planes or zero dimensions".into());
+    }
+
+    let vk_format = match wgpu_format {
+        wgpu::TextureFormat::Bgra8UnormSrgb => vk::Format::B8G8R8A8_SRGB,
+        wgpu::TextureFormat::Bgra8Unorm => vk::Format::B8G8R8A8_UNORM,
+        wgpu::TextureFormat::Rgba8UnormSrgb => vk::Format::R8G8B8A8_SRGB,
+        wgpu::TextureFormat::Rgba8Unorm => vk::Format::R8G8B8A8_UNORM,
+        other => return Err(format!("Unsupported zero-copy texture format: {other:?}")),
+    };
+
+    let size = wgpu::Extent3d {
+        width: accel.width,
+        height: accel.height,
+        depth_or_array_layers: 1,
+    };
+
+    struct VkImportGuard {
+        device: ash::Device,
+        image: vk::Image,
+        memory: vk::DeviceMemory,
+    }
+    impl Drop for VkImportGuard {
+        fn drop(&mut self) {
+            unsafe {
+                if self.image != vk::Image::null() {
+                    self.device.destroy_image(self.image, None);
+                }
+                if self.memory != vk::DeviceMemory::null() {
+                    self.device.free_memory(self.memory, None);
+                }
+            }
+        }
+    }
+
+    let hal_texture = unsafe {
+        let Some(hal_device) = device.as_hal::<Vulkan>() else {
+            return Err("Active wgpu backend is not Vulkan".into());
+        };
+        let exts = hal_device.enabled_device_extensions();
+        if !exts.contains(&ash::khr::external_memory_fd::NAME)
+            || !exts.contains(&ash::ext::external_memory_dma_buf::NAME)
+        {
+            return Err(
+                "Vulkan device missing VK_KHR_external_memory_fd / VK_EXT_external_memory_dma_buf"
+                    .into(),
+            );
+        }
+        let has_drm_mod = exts.contains(&ash::ext::image_drm_format_modifier::NAME);
+
+        let raw_device = hal_device.raw_device().clone();
+        let raw_instance = hal_device.shared_instance().raw_instance();
+        let phys_device = hal_device.raw_physical_device();
+        let gpu_props = raw_instance.get_physical_device_properties(phys_device);
+        let gpu_name = std::ffi::CStr::from_ptr(gpu_props.device_name.as_ptr())
+            .to_string_lossy()
+            .into_owned();
+
+        const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
+        let use_explicit_mod = has_drm_mod && accel.modifier != DRM_FORMAT_MOD_INVALID;
+
+        let plane_layouts: Vec<vk::SubresourceLayout> = accel
+            .planes
+            .iter()
+            .map(|p| vk::SubresourceLayout {
+                offset: p.offset,
+                row_pitch: u64::from(p.stride),
+                ..Default::default()
+            })
+            .collect();
+
+        let mut external_memory = vk::ExternalMemoryImageCreateInfo::default()
+            .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+        let mut modifier_info = vk::ImageDrmFormatModifierExplicitCreateInfoEXT::default()
+            .drm_format_modifier(accel.modifier)
+            .plane_layouts(&plane_layouts);
+
+        let image = if use_explicit_mod {
+            let image_info = vk::ImageCreateInfo::default()
+                .image_type(vk::ImageType::TYPE_2D)
+                .format(vk_format)
+                .extent(vk::Extent3D {
+                    width: accel.width,
+                    height: accel.height,
+                    depth: 1,
+                })
+                .mip_levels(1)
+                .array_layers(1)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .tiling(vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT)
+                .usage(vk::ImageUsageFlags::SAMPLED)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE)
+                .push_next(&mut modifier_info)
+                .push_next(&mut external_memory);
+            raw_device
+                .create_image(&image_info, None)
+                .map_err(|e| format!("vkCreateImage (DRM modifier 0x{:x} on {gpu_name}) failed: {e:?}", accel.modifier))?
+        } else {
+            let tiling = if accel.modifier == 0 {
+                vk::ImageTiling::LINEAR
+            } else {
+                vk::ImageTiling::OPTIMAL
+            };
+            let image_info = vk::ImageCreateInfo::default()
+                .image_type(vk::ImageType::TYPE_2D)
+                .format(vk_format)
+                .extent(vk::Extent3D {
+                    width: accel.width,
+                    height: accel.height,
+                    depth: 1,
+                })
+                .mip_levels(1)
+                .array_layers(1)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .tiling(tiling)
+                .usage(vk::ImageUsageFlags::SAMPLED)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE)
+                .push_next(&mut external_memory);
+            raw_device
+                .create_image(&image_info, None)
+                .map_err(|e| format!("vkCreateImage ({tiling:?} on {gpu_name}) failed: {e:?}"))?
+        };
+
+        static LOGGED_IMPORT_INFO: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        if !LOGGED_IMPORT_INFO.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!(
+                "[ixo][gpu] True Zero-Copy DMA-BUF direct bind: GPU='{gpu_name}', drm_mod_ext={has_drm_mod}, modifier=0x{:x}, planes={}, stride={}, {}x{}, format={:?}",
+                accel.modifier,
+                accel.planes.len(),
+                accel.planes[0].stride,
+                accel.width,
+                accel.height,
+                wgpu_format
+            );
+        }
+
+        let mut guard = VkImportGuard {
+            device: raw_device.clone(),
+            image,
+            memory: vk::DeviceMemory::null(),
+        };
+
+        let reqs = raw_device.get_image_memory_requirements(image);
+        let ext_fd_fn = ash::khr::external_memory_fd::Device::new(raw_instance, &raw_device);
+        let mut fd_props = vk::MemoryFdPropertiesKHR::default();
+        let primary_fd = accel.planes[0].fd.as_raw_fd();
+        ext_fd_fn
+            .get_memory_fd_properties(
+                vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT,
+                primary_fd,
+                &mut fd_props,
+            )
+            .map_err(|e| format!("vkGetMemoryFdPropertiesKHR failed: {e:?}"))?;
+
+        let mem_props = raw_instance.get_physical_device_memory_properties(phys_device);
+        let type_bits = reqs.memory_type_bits & fd_props.memory_type_bits;
+        let memory_type_index = (0..mem_props.memory_type_count)
+            .find(|i| (type_bits & (1u32 << i)) != 0)
+            .ok_or_else(|| "No compatible Vulkan memory type for DMA-BUF".to_string())?;
+
+        // Duplicate fd for Vulkan ownership transfer (Vulkan consumes fd on successful allocate_memory)
+        let import_fd_owned = accel.planes[0]
+            .fd
+            .try_clone()
+            .map_err(|e| format!("Failed to clone DMA-BUF fd: {e}"))?;
+        let mut import_fd = vk::ImportMemoryFdInfoKHR::default()
+            .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT)
+            .fd(import_fd_owned.as_raw_fd());
+        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image);
+        let alloc_info = vk::MemoryAllocateInfo::default()
+            .allocation_size(reqs.size)
+            .memory_type_index(memory_type_index)
+            .push_next(&mut import_fd)
+            .push_next(&mut dedicated);
+
+        guard.memory = raw_device
+            .allocate_memory(&alloc_info, None)
+            .map_err(|e| format!("vkAllocateMemory (DMA-BUF) failed: {e:?}"))?;
+        let _ = import_fd_owned.into_raw_fd();
+
+        raw_device
+            .bind_image_memory(image, guard.memory, 0)
+            .map_err(|e| format!("vkBindImageMemory (DMA-BUF) failed: {e:?}"))?;
+
+        let owned_image = guard.image;
+        let owned_memory = guard.memory;
+        guard.image = vk::Image::null();
+        guard.memory = vk::DeviceMemory::null();
+
+        let drop_device = raw_device.clone();
+        hal_device.texture_from_raw(
+            owned_image,
+            &wgpu::hal::TextureDescriptor {
+                label: Some("ixo_cef_dmabuf_direct"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu_format,
+                usage: wgpu::wgt::TextureUses::RESOURCE,
+                memory_flags: wgpu::hal::MemoryFlags::empty(),
+                view_formats: vec![],
+            },
+            Some(Box::new(move || {
+                drop_device.destroy_image(owned_image, None);
+                drop_device.free_memory(owned_memory, None);
+            })),
+        )
+    };
+
+    let tex = unsafe {
+        device.create_texture_from_hal::<Vulkan>(
+            hal_texture,
+            &wgpu::TextureDescriptor {
+                label: Some("ixo_cef_dmabuf_direct"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu_format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+        )
+    };
+
+    Ok(tex)
+}
+
+#[cfg(target_os = "windows")]
+fn import_zero_copy_texture(
+    device: &wgpu::Device,
+    accel: AcceleratedFrame,
+    wgpu_format: wgpu::TextureFormat,
+) -> Result<wgpu::Texture, String> {
+    use wgpu::hal::api::Dx12;
+    use windows_dx12::Win32::Foundation::HANDLE;
+    use windows_dx12::Win32::Graphics::Direct3D12::ID3D12Resource;
+
+    if accel.handle == 0 || accel.width == 0 || accel.height == 0 {
+        return Err("Null Windows shared texture handle or zero dimensions".into());
+    }
+
+    let size = wgpu::Extent3d {
+        width: accel.width,
+        height: accel.height,
+        depth_or_array_layers: 1,
+    };
+
+    let hal_texture = unsafe {
+        let Some(hal_device) = device.as_hal::<Dx12>() else {
+            return Err("Active wgpu backend is not DX12".into());
+        };
+        let mut resource: Option<ID3D12Resource> = None;
+        hal_device
+            .raw_device()
+            .OpenSharedHandle(HANDLE(accel.handle as *mut std::ffi::c_void), &mut resource)
+            .map_err(|e| format!("ID3D12Device::OpenSharedHandle failed: {e}"))?;
+        let resource =
+            resource.ok_or_else(|| "OpenSharedHandle returned null ID3D12Resource".to_string())?;
+        <Dx12 as wgpu::hal::Api>::Device::texture_from_raw(
+            resource,
+            wgpu_format,
+            wgpu::TextureDimension::D2,
+            size,
+            1,
+            1,
+        )
+    };
+
+    let tex = unsafe {
+        device.create_texture_from_hal::<Dx12>(
+            hal_texture,
+            &wgpu::TextureDescriptor {
+                label: Some("ixo_cef_dxgi_direct"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu_format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+        )
+    };
+
+    static LOGGED_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !LOGGED_OK.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        eprintln!(
+            "[ixo][gpu] True Zero-Copy DXGI direct bind (Windows DX12, {}x{}, format={:?})",
+            accel.width, accel.height, wgpu_format
+        );
+    }
+    Ok(tex)
+}
+
+#[cfg(target_os = "macos")]
+fn import_zero_copy_texture(
+    device: &wgpu::Device,
+    accel: AcceleratedFrame,
+    wgpu_format: wgpu::TextureFormat,
+) -> Result<wgpu::Texture, String> {
+    use metal::{MTLPixelFormat, MTLStorageMode, MTLTextureType, MTLTextureUsage, TextureDescriptor};
+    use objc::runtime::Object;
+    use objc::{msg_send, sel, sel_impl};
+    use wgpu::hal::api::Metal;
+
+    if accel.io_surface == 0 || accel.width == 0 || accel.height == 0 {
+        return Err("Null macOS IOSurface handle or zero dimensions".into());
+    }
+
+    let pixel_format = match wgpu_format {
+        wgpu::TextureFormat::Bgra8UnormSrgb => MTLPixelFormat::BGRA8Unorm_sRGB,
+        wgpu::TextureFormat::Bgra8Unorm => MTLPixelFormat::BGRA8Unorm,
+        wgpu::TextureFormat::Rgba8UnormSrgb => MTLPixelFormat::RGBA8Unorm_sRGB,
+        wgpu::TextureFormat::Rgba8Unorm => MTLPixelFormat::RGBA8Unorm,
+        other => return Err(format!("Unsupported macOS zero-copy format: {other:?}")),
+    };
+
+    let size = wgpu::Extent3d {
+        width: accel.width,
+        height: accel.height,
+        depth_or_array_layers: 1,
+    };
+
+    let hal_texture = unsafe {
+        let Some(hal_device) = device.as_hal::<Metal>() else {
+            return Err("Active wgpu backend is not Metal".into());
+        };
+        let mtl_desc = TextureDescriptor::new();
+        mtl_desc.set_texture_type(MTLTextureType::D2);
+        mtl_desc.set_pixel_format(pixel_format);
+        mtl_desc.set_width(u64::from(accel.width));
+        mtl_desc.set_height(u64::from(accel.height));
+        mtl_desc.set_mipmap_level_count(1);
+        mtl_desc.set_array_length(1);
+        mtl_desc.set_sample_count(1);
+        mtl_desc.set_usage(MTLTextureUsage::ShaderRead);
+        mtl_desc.set_storage_mode(MTLStorageMode::Managed);
+
+        let raw_dev_ptr = hal_device.raw_device().lock().as_ptr() as *mut Object;
+        let desc_ptr = mtl_desc.as_ptr() as *mut Object;
+        let iosurf_ptr = accel.io_surface as *mut std::ffi::c_void;
+        let raw_tex_ptr: *mut metal::MTLTexture = msg_send![
+            raw_dev_ptr,
+            newTextureWithDescriptor:desc_ptr
+            iosurface:iosurf_ptr
+            plane:0usize
+        ];
+        if raw_tex_ptr.is_null() {
+            return Err("MTLDevice::newTextureWithDescriptor:iosurface:plane: returned null".into());
+        }
+        let mtl_tex = metal::Texture::from_ptr(raw_tex_ptr);
+        <Metal as wgpu::hal::Api>::Device::texture_from_raw(
+            mtl_tex,
+            wgpu_format,
+            MTLTextureType::D2,
+            1,
+            1,
+            wgpu::hal::CopyExtent {
+                width: accel.width,
+                height: accel.height,
+                depth: 1,
+            },
+        )
+    };
+
+    let tex = unsafe {
+        device.create_texture_from_hal::<Metal>(
+            hal_texture,
+            &wgpu::TextureDescriptor {
+                label: Some("ixo_cef_iosurface_direct"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu_format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+        )
+    };
+
+    static LOGGED_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !LOGGED_OK.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        eprintln!(
+            "[ixo][gpu] True Zero-Copy IOSurface direct bind (macOS Metal, {}x{}, format={:?})",
+            accel.width, accel.height, wgpu_format
+        );
+    }
+    Ok(tex)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+fn import_zero_copy_texture(
+    _device: &wgpu::Device,
+    _accel: AcceleratedFrame,
+    _wgpu_format: wgpu::TextureFormat,
+) -> Result<wgpu::Texture, String> {
+    Err("Zero-copy GPU import not implemented on this platform".into())
 }

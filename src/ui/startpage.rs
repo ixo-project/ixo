@@ -220,19 +220,19 @@ impl IxoApp {
                 .align_y(iced::alignment::Vertical::Top)
                 .into()
         } else {
-            Space::with_height(Length::Fixed(225.0)).into()
+            Space::new().height(Length::Fixed(225.0)).into()
         };
 
-        let mut center_col = column![Space::with_height(Length::FillPortion(3))]
+        let mut center_col = column![Space::new().height(Length::FillPortion(3))]
             .spacing(4)
             .align_x(Alignment::Center)
             .width(Length::Fill);
 
         if self.config.startpage.show_logo {
-            center_col = center_col.push(brand).push(Space::with_height(22));
+            center_col = center_col.push(brand).push(Space::new().height(22));
         }
         if self.config.startpage.show_search {
-            center_col = center_col.push(omnibar).push(Space::with_height(24));
+            center_col = center_col.push(omnibar).push(Space::new().height(24));
         }
         if self.config.startpage.show_shortcuts {
             center_col = center_col.push(sc_grid);
@@ -348,13 +348,13 @@ impl IxoApp {
                 }
             }
             if any_card {
-                center_col = center_col.push(Space::with_height(18)).push(recent_row);
+                center_col = center_col.push(Space::new().height(18)).push(recent_row);
             }
         }
         center_col = center_col
-            .push(Space::with_height(10))
+            .push(Space::new().height(10))
             .push(popover_slot)
-            .push(Space::with_height(Length::FillPortion(1)));
+            .push(Space::new().height(Length::FillPortion(1)));
 
         let fg = mouse_area(
             container(center_col)
@@ -404,7 +404,7 @@ impl IxoApp {
         let header = container(
             row![
                 text("DevTools").size(12.5).color(p.text),
-                Space::with_width(Length::Fill),
+                Space::new().width(Length::Fill),
                 button(
                     text(if self.devtools_bottom {
                         "Dock Right"
@@ -449,6 +449,9 @@ impl IxoApp {
             CefViewport::view(
                 u64::MAX - 1,
                 Some(wv.frame_buffer()),
+                Some(wv.direct_input()),
+                self.cef_modifiers(),
+                self.modifiers.control(),
                 self.devtools_focused,
                 Message::DevToolsViewport,
             )
@@ -501,7 +504,16 @@ impl IxoApp {
         } else {
             let tab_id = active.map(|t| t.id).unwrap_or(0);
             let frame = active.and_then(|t| t.webview.as_ref().map(|w| w.frame_buffer()));
-            let vp = CefViewport::view(tab_id, frame, self.viewport_focused, Message::Viewport);
+            let direct_input = active.and_then(|t| t.webview.as_ref().map(|w| w.direct_input()));
+            let vp = CefViewport::view(
+                tab_id,
+                frame,
+                direct_input,
+                self.cef_modifiers(),
+                self.modifiers.control(),
+                self.viewport_focused,
+                Message::Viewport,
+            );
             if self.responsive_mode {
                 let (rw, rh) = self.responsive_size;
                 let preset_btn = |lbl: &'static str, pw: i32, ph: i32| {
@@ -529,7 +541,7 @@ impl IxoApp {
                         preset_btn("Pixel 8", 412, 915),
                         preset_btn("iPad", 768, 1024),
                         preset_btn("Laptop", 1280, 720),
-                        Space::with_width(8),
+                        Space::new().width(8),
                         text(format!("{} × {}", rw, rh)).size(12).color(ACCENT),
                         button(text("Rotate").size(11.5).color(p.text))
                             .on_press(Message::RotateResponsive)
@@ -542,7 +554,7 @@ impl IxoApp {
                                 },
                                 ..button::Style::default()
                             }),
-                        Space::with_width(Length::Fill),
+                        Space::new().width(Length::Fill),
                         Self::svg_btn(
                             self.icons.close.clone(),
                             12.0,
@@ -612,7 +624,7 @@ impl IxoApp {
         let header = container(
             row![
                 text(title_str).size(12).color(p.text_muted),
-                Space::with_width(Length::Fill),
+                Space::new().width(Length::Fill),
                 button(text("Swap").size(11).color(ACCENT))
                     .on_press(Message::SwapSplitPanes)
                     .padding([3, 8])
@@ -654,7 +666,16 @@ impl IxoApp {
             self.view_startpage()
         } else {
             let frame = tab.webview.as_ref().map(|w| w.frame_buffer());
-            CefViewport::view(sid, frame, self.split_focused, Message::SplitViewport)
+            let direct_input = tab.webview.as_ref().map(|w| w.direct_input());
+            CefViewport::view(
+                sid,
+                frame,
+                direct_input,
+                self.cef_modifiers(),
+                self.modifiers.control(),
+                self.split_focused,
+                Message::SplitViewport,
+            )
         };
 
         Some(
