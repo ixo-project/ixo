@@ -11,6 +11,15 @@ use crate::ui::app::{
 };
 use crate::ui::icons;
 
+fn format_mem(bytes: u64) -> String {
+    const MB: u64 = 1 << 20;
+    if bytes >= 1024 * MB {
+        format!("{:.1} GB", bytes as f64 / (1024 * MB) as f64)
+    } else {
+        format!("{} MB", (bytes + MB / 2) / MB)
+    }
+}
+
 impl ShoclawApp {
     pub(super) fn view_horizontal_tabbar(&self) -> Element<'_, Message> {
         let active_id = self.tabs.active_tab_id;
@@ -1065,10 +1074,11 @@ impl ShoclawApp {
                 self.config.tabs.containers.iter().find(|c| c.id == cid)
             });
             let base_chars = ((self.sidebar_width - 96.0) / 7.2).floor().clamp(8.0, 44.0) as usize;
+            let mem_label_chars = if tab.mem_bytes > 0 { 7 } else { 0 };
             let max_title_chars = if tab.is_audio_playing || tab.is_muted {
-                base_chars.saturating_sub(4).max(6)
+                base_chars.saturating_sub(4 + mem_label_chars).max(6)
             } else {
-                base_chars
+                base_chars.saturating_sub(mem_label_chars).max(6)
             };
             let short_title = if tab.title.chars().count() > max_title_chars {
                 format!(
@@ -1297,6 +1307,14 @@ impl ShoclawApp {
                         .size(12.5)
                         .wrapping(text::Wrapping::None),
                 );
+                if tab.mem_bytes > 0 {
+                    title_row = title_row.push(
+                        text(format_mem(tab.mem_bytes))
+                            .size(10.5)
+                            .color(p.text_muted)
+                            .wrapping(text::Wrapping::None),
+                    );
+                }
                 let mut inner = row![
                     button(title_row.spacing(8).align_y(Alignment::Center))
                     .on_press(Message::SwitchTab(tid))

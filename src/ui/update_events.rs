@@ -30,6 +30,9 @@ impl ShoclawApp {
 
                 self.favicon_poll_tick = self.favicon_poll_tick.wrapping_add(1);
                 if self.favicon_poll_tick % 90 == 0 {
+                    for tab in self.tabs.tabs.iter_mut() {
+                        tab.mem_bytes = crate::engine::tab_js_heap(&tab.url);
+                    }
                     let urls: Vec<String> = self.tabs.tabs.iter().map(|t| t.url.clone()).collect();
                     for u in urls {
                         self.favicons.reload_if_cached(&u);
@@ -123,6 +126,18 @@ impl ShoclawApp {
 
     fn handle_global_event(&mut self, ev: Event) -> Task<Message> {
                 self.last_activity_at = Instant::now();
+                if let Event::Window(window::Event::Focused | window::Event::Unfocused) = ev {
+                    let focused = matches!(ev, Event::Window(window::Event::Focused));
+                    let active = self.tabs.active_tab().and_then(|t| t.webview.as_ref());
+                    let split = self
+                        .split_tab_id
+                        .and_then(|sid| self.tabs.get_tab(sid))
+                        .and_then(|t| t.webview.as_ref());
+                    for wv in active.into_iter().chain(split) {
+                        wv.set_window_focus(focused);
+                    }
+                    return Task::none();
+                }
                 if let Event::Window(window::Event::Resized(sz)) = ev {
                     self.window_width = sz.width;
                     self.window_height = sz.height;
