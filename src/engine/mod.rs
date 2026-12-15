@@ -1,5 +1,7 @@
 mod cdp_mem;
+mod efficiency;
 mod page_icon;
+pub use efficiency::set_efficiency_mode;
 #[cfg(windows)]
 mod win_toast;
 
@@ -12,6 +14,8 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
 use cef::{
     rc::Rc as _, wrap_string_visitor, CefStringVisitor, ImplCefStringVisitor, WrapCefStringVisitor,
+    wrap_dev_tools_message_observer, BrowserHost, DevToolsMessageObserver,
+    ImplDevToolsMessageObserver, Registration, WrapDevToolsMessageObserver,
     wrap_app, wrap_client, wrap_context_menu_handler, wrap_display_handler, wrap_download_handler,
     wrap_life_span_handler, wrap_load_handler, wrap_permission_handler, wrap_render_handler,
     wrap_request_handler, wrap_resource_request_handler, App, BeforeDownloadCallback, Browser,
@@ -631,6 +635,19 @@ pub fn detect_display_refresh_rate() -> i32 {
                 }
             }
         }
+        #[cfg(target_os = "windows")]
+        {
+            use windows::Win32::Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS};
+            let mut mode = DEVMODEW {
+                dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+                ..Default::default()
+            };
+            if unsafe { EnumDisplaySettingsW(windows::core::PCWSTR::null(), ENUM_CURRENT_SETTINGS, &mut mode) }.as_bool()
+                && mode.dmDisplayFrequency > 1
+            {
+                return (mode.dmDisplayFrequency as i32).clamp(60, 144);
+            }
+        }
         60
     })
 }
@@ -993,6 +1010,20 @@ pub fn pump_cef_once() {
 
 /// Runs a bounded burst of CEF message-loop ticks (max 2.5ms budget) so heavy
 /// scrolling/compositor tasks finish within a single VSync interval without dropping FPS.
+static FRAME_READY: AtomicBool = AtomicBool::new(false);
+static FRAME_WAKER: iced::futures::task::AtomicWaker = iced::futures::task::AtomicWaker::new();
+
+pub fn frame_ready_stream() -> impl iced::futures::Stream<Item = ()> {
+    iced::futures::stream::poll_fn(|cx| {
+        FRAME_WAKER.register(cx.waker());
+        if FRAME_READY.swap(false, Ordering::AcqRel) {
+            std::task::Poll::Ready(Some(()))
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+}
+
 pub fn pump_cef_burst() {
     #[cfg(not(target_os = "windows"))]
     CEF_PUMP_BUSY.with(|busy| {
@@ -1366,6 +1397,39 @@ wrap_download_handler! {
 struct SendBrowser(Browser);
 unsafe impl Send for SendBrowser {}
 
+struct SendRegistration(#[allow(dead_code)] Registration);
+unsafe impl Send for SendRegistration {}
+
+static DEVTOOLS_REGS: OnceLock<Mutex<std::collections::HashMap<u64, SendRegistration>>> =
+    OnceLock::new();
+
+wrap_dev_tools_message_observer! {
+    struct ShoclawDevToolsObserver;
+
+    impl DevToolsMessageObserver {}
+}
+
+fn install_youtube_ad_filter(tab_id: u64, host: &BrowserHost) {
+    let mut observer = ShoclawDevToolsObserver::new();
+    let Some(reg) = host.add_dev_tools_message_observer(Some(&mut observer)) else {
+        return;
+    };
+    if let Ok(mut regs) = DEVTOOLS_REGS.get_or_init(Default::default).lock() {
+        regs.insert(tab_id, SendRegistration(reg));
+    }
+    let msg = serde_json::json!({
+        "id": 1,
+        "method": "Page.addScriptToEvaluateOnNewDocument",
+        "params": {
+            "source": include_str!("youtube_ads.js"),
+            "runImmediately": true
+        }
+    })
+    .to_string();
+    host.send_dev_tools_message(Some(br#"{"id":0,"method":"Page.enable"}"#));
+    host.send_dev_tools_message(Some(msg.as_bytes()));
+}
+
 wrap_render_handler! {
     struct ShoclawRenderHandler {
         size_slot: Arc<Mutex<(i32, i32)>>,
@@ -1421,6 +1485,8 @@ wrap_render_handler! {
                 if let Ok(mut fb) = self.frame.lock() {
                     if fb.update_from_bgra(buffer, width, height, dirty_rects) {
                         self.frame_gen.store(fb.generation, Ordering::Release);
+                        FRAME_READY.store(true, Ordering::Release);
+                        FRAME_WAKER.wake();
                     }
                 }
             }
@@ -1441,6 +1507,9 @@ wrap_life_span_handler! {
                 let cloned = b.clone();
                 if let Some(host) = cloned.host() {
                     host.was_resized();
+                    if crate::filter::is_global_shield_enabled() {
+                        install_youtube_ad_filter(self.tab_id, &host);
+                    }
                 }
                 if let Ok(mut slot) = self.browser_slot.lock() {
                     *slot = Some(SendBrowser(cloned));
@@ -1544,6 +1613,11 @@ wrap_life_span_handler! {
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
             if let Ok(mut slot) = self.browser_slot.lock() {
                 *slot = None;
+            }
+            if let Some(regs) = DEVTOOLS_REGS.get() {
+                if let Ok(mut regs) = regs.lock() {
+                    regs.remove(&self.tab_id);
+                }
             }
         }
     }
@@ -1888,11 +1962,12 @@ wrap_request_handler! {
 }
 
 fn cef_permission_bits_to_kind(bits: u32) -> Option<SitePermissionKind> {
-    const NOTIFICATIONS: u32 = 1 << 11;
-    const GEOLOCATION: u32 = 1 << 7;
-    const MIC_STREAM: u32 = 1 << 8;
-    const CAMERA_STREAM: u32 = 1 << 3;
-    const CLIPBOARD: u32 = 1 << 4;
+    use cef::sys::cef_permission_request_types_t as P;
+    const NOTIFICATIONS: u32 = P::CEF_PERMISSION_TYPE_NOTIFICATIONS as u32;
+    const GEOLOCATION: u32 = P::CEF_PERMISSION_TYPE_GEOLOCATION as u32;
+    const MIC_STREAM: u32 = P::CEF_PERMISSION_TYPE_MIC_STREAM as u32;
+    const CAMERA_STREAM: u32 = P::CEF_PERMISSION_TYPE_CAMERA_STREAM as u32;
+    const CLIPBOARD: u32 = P::CEF_PERMISSION_TYPE_CLIPBOARD as u32;
     if bits & NOTIFICATIONS != 0 {
         Some(SitePermissionKind::Notifications)
     } else if bits & CAMERA_STREAM != 0 {
@@ -2382,7 +2457,7 @@ impl CefTabHandle {
         });
     }
 
-    pub fn send_key_event(&self, kind: u8, vk: i32, ch: u16, modifiers: u32) {
+    pub fn send_key_event(&self, kind: u8, vk: i32, ch: u16, native: i32, modifiers: u32) {
         self.with_browser(|b| {
             if let Some(host) = b.host() {
                 let mut ke = KeyEvent::default();
@@ -2392,6 +2467,7 @@ impl CefTabHandle {
                     _ => KeyEventType::RAWKEYDOWN,
                 };
                 ke.windows_key_code = vk;
+                ke.native_key_code = native;
                 ke.character = ch;
                 ke.unmodified_character = ch;
                 ke.modifiers = modifiers;

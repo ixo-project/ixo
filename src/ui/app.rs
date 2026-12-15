@@ -380,6 +380,7 @@ pub enum Message {
     ToggleMaximizeWindow,
     CloseWindow,
     WindowIdLoaded(Option<window::Id>),
+    WindowMinimized(Option<bool>),
 }
 
 pub(super) struct CachedIcons {
@@ -650,6 +651,9 @@ pub struct ShoclawApp {
     pub(super) cursor_pos: (f32, f32),
     pub(super) window_width: f32,
     pub(super) window_height: f32,
+    pub(super) window_minimized: bool,
+    pub(super) unfocused_since: Option<Instant>,
+    pub(super) efficiency_on: bool,
     pub(super) pending_resize: Option<(Instant, i32, i32)>,
     pub(super) pending_split_resize: Option<(Instant, i32, i32)>,
     pub(super) favicon_poll_tick: u32,
@@ -669,7 +673,6 @@ pub struct ShoclawApp {
     pub(super) onboarding_anim_at: Instant,
     pub(super) onboarding_launch_anim: Option<Instant>,
     pub(super) last_activity_at: Instant,
-    pub(super) last_seen_frame_gen: u64,
     pub(super) last_battery_check: Instant,
     pub(super) last_idle_hibernate_check: Instant,
     pub(super) on_battery: bool,
@@ -1216,6 +1219,9 @@ impl ShoclawApp {
             cursor_pos: (0.0, 0.0),
             window_width: 1280.0,
             window_height: 820.0,
+            window_minimized: false,
+            unfocused_since: None,
+            efficiency_on: false,
             pending_resize: None,
             pending_split_resize: None,
             favicon_poll_tick: 0,
@@ -1235,7 +1241,6 @@ impl ShoclawApp {
             onboarding_anim_at: Instant::now(),
             onboarding_launch_anim: None,
             last_activity_at: Instant::now(),
-            last_seen_frame_gen: 0,
             last_battery_check: Instant::now(),
             last_idle_hibernate_check: Instant::now(),
             on_battery: crate::engine::is_on_battery_power(),
@@ -1284,6 +1289,9 @@ impl ShoclawApp {
         };
         Subscription::batch([
             tick_sub,
+            Subscription::run(|| {
+                iced::futures::StreamExt::map(crate::engine::frame_ready_stream(), |_| Message::Tick)
+            }),
             iced::event::listen_with(|ev, status, _| match &ev {
                 Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
                     LAST_CURSOR_X.store(position.x.to_bits(), Ordering::Relaxed);
@@ -1732,24 +1740,6 @@ impl ShoclawApp {
         }
     }
 
-    pub(super) fn combined_visible_frame_gen(&self) -> u64 {
-        let mut sum = 0u64;
-        if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
-            sum = sum.wrapping_add(wv.frame_generation());
-        }
-        if let Some(sid) = self.split_tab_id {
-            if let Some(wv) = self.tabs.get_tab(sid).and_then(|t| t.webview.as_ref()) {
-                sum = sum.wrapping_add(wv.frame_generation());
-            }
-        }
-        if self.devtools_open {
-            if let Some(ref dt) = self.devtools_webview {
-                sum = sum.wrapping_add(dt.frame_generation());
-            }
-        }
-        sum
-    }
-
     pub(super) fn is_high_rate_needed(&self) -> bool {
         !self.config.general.onboarding_completed
             || self.onboarding_launch_anim.is_some()
@@ -1774,6 +1764,40 @@ impl ShoclawApp {
             || self.last_activity_at.elapsed().as_millis() < 600
     }
 
+    pub(super) fn query_window_minimized(&self) -> Task<Message> {
+        match self.window_id {
+            Some(wid) => window::get_minimized(wid).map(Message::WindowMinimized),
+            None => Task::none(),
+        }
+    }
+
+    pub(super) fn set_window_minimized(&mut self, minimized: bool) {
+        if minimized == self.window_minimized {
+            return;
+        }
+        self.window_minimized = minimized;
+        self.update_efficiency();
+        let active = self.tabs.active_tab().and_then(|t| t.webview.as_ref());
+        let split = self
+            .split_tab_id
+            .and_then(|sid| self.tabs.get_tab(sid))
+            .and_then(|t| t.webview.as_ref());
+        for wv in active.into_iter().chain(split) {
+            wv.set_hidden(minimized);
+        }
+    }
+
+    pub(super) fn update_efficiency(&mut self) {
+        let idle = self
+            .unfocused_since
+            .is_some_and(|t| t.elapsed() >= std::time::Duration::from_secs(30));
+        let want = self.window_minimized || idle;
+        if want != self.efficiency_on {
+            self.efficiency_on = want;
+            crate::engine::set_efficiency_mode(want);
+        }
+    }
+
     pub(super) fn sync_tab_visibility(&mut self) {
         let active_id = self.tabs.active_tab_id;
         let split_id = self.split_tab_id;
@@ -1794,7 +1818,7 @@ impl ShoclawApp {
             }
             if let Some(ref wv) = tab.webview {
                 if is_visible {
-                    wv.set_hidden(false);
+                    wv.set_hidden(self.window_minimized);
                 } else {
                     if want_thumbs && !self.hover_thumbs.contains_key(&tab.id) {
                         if let Some(thumb) = make_tab_thumbnail(&wv.frame_buffer()) {
@@ -2405,6 +2429,10 @@ impl ShoclawApp {
         match message {
             Message::WindowIdLoaded(id) => {
                 self.window_id = id;
+                Task::none()
+            }
+            Message::WindowMinimized(Some(minimized)) => {
+                self.set_window_minimized(minimized);
                 Task::none()
             }
             _ => Task::none(),

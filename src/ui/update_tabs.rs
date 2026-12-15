@@ -287,9 +287,9 @@ impl ShoclawApp {
                             crate::engine::pump_cef_once();
                         }
                     }
-                    ViewportInput::KeyEvent { kind, vk, ch } => {
+                    ViewportInput::KeyEvent { kind, vk, ch, native } => {
                         if let Some(ref wv) = self.devtools_webview {
-                            wv.send_key_event(kind, vk, ch, mods);
+                            wv.send_key_event(kind, vk, ch, native, mods);
                         }
                     }
                     ViewportInput::NavigateBack | ViewportInput::NavigateForward => {}
@@ -744,7 +744,7 @@ impl ShoclawApp {
                             wv.go_forward();
                         }
                     }
-                    ViewportInput::KeyEvent { kind, vk, ch } => {
+                    ViewportInput::KeyEvent { kind, vk, ch, native } => {
                         if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
                             if kind == 0
                                 && self.modifiers.control()
@@ -766,7 +766,7 @@ impl ShoclawApp {
                                     }
                                 }
                             }
-                            wv.send_key_event(kind, vk, ch, mods);
+                            wv.send_key_event(kind, vk, ch, native, mods);
                         }
                     }
                 }
@@ -832,7 +832,7 @@ impl ShoclawApp {
                             wv.go_forward();
                         }
                     }
-                    ViewportInput::KeyEvent { kind, vk, ch } => {
+                    ViewportInput::KeyEvent { kind, vk, ch, native } => {
                         if let Some(wv) = self.tabs.get_tab(sid).and_then(|t| t.webview.as_ref()) {
                             if kind == 0
                                 && self.modifiers.control()
@@ -852,7 +852,7 @@ impl ShoclawApp {
                                     }
                                 }
                             }
-                            wv.send_key_event(kind, vk, ch, mods);
+                            wv.send_key_event(kind, vk, ch, native, mods);
                         }
                     }
                 }

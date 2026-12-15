@@ -21,11 +21,6 @@ impl ShoclawApp {
     fn handle_tick(&mut self) -> Task<Message> {
                 crate::engine::pump_cef_burst();
                 self.drain_engine_events();
-                let fg = self.combined_visible_frame_gen();
-                if fg != self.last_seen_frame_gen {
-                    self.last_seen_frame_gen = fg;
-                    self.last_activity_at = Instant::now();
-                }
                 self.tick_sidebar_anim();
 
                 self.favicon_poll_tick = self.favicon_poll_tick.wrapping_add(1);
@@ -121,6 +116,10 @@ impl ShoclawApp {
                         }
                     }
                 }
+                if self.favicon_poll_tick % 10 == 0 {
+                    self.update_efficiency();
+                    return self.query_window_minimized();
+                }
                 Task::none()
     }
 
@@ -136,6 +135,8 @@ impl ShoclawApp {
                     for wv in active.into_iter().chain(split) {
                         wv.set_window_focus(focused);
                     }
+                    self.unfocused_since = if focused { None } else { Some(Instant::now()) };
+                    self.update_efficiency();
                     return Task::none();
                 }
                 if let Event::Window(window::Event::Resized(sz)) = ev {

@@ -16,7 +16,7 @@ pub enum ViewportInput {
     MouseWheel { x: i32, y: i32, dx: i32, dy: i32 },
     NavigateBack,
     NavigateForward,
-    KeyEvent { kind: u8, vk: i32, ch: u16 },
+    KeyEvent { kind: u8, vk: i32, ch: u16, native: i32 },
 }
 
 const WGSL_SHADER: &str = r#"
@@ -503,6 +503,110 @@ impl Default for ViewportState {
     }
 }
 
+thread_local! {
+    static PRESSED_NATIVE: std::cell::Cell<[i32; 256]> = const { std::cell::Cell::new([0; 256]) };
+}
+
+fn native_key_code(physical: &keyboard::key::Physical) -> i32 {
+    use keyboard::key::Code as C;
+    let keyboard::key::Physical::Code(code) = physical else {
+        return 0;
+    };
+    let (win, xkb, mac): (u32, u32, u32) = match code {
+        C::KeyA => (0x1E, 38, 0x00),
+        C::KeyB => (0x30, 56, 0x0B),
+        C::KeyC => (0x2E, 54, 0x08),
+        C::KeyD => (0x20, 40, 0x02),
+        C::KeyE => (0x12, 26, 0x0E),
+        C::KeyF => (0x21, 41, 0x03),
+        C::KeyG => (0x22, 42, 0x05),
+        C::KeyH => (0x23, 43, 0x04),
+        C::KeyI => (0x17, 31, 0x22),
+        C::KeyJ => (0x24, 44, 0x26),
+        C::KeyK => (0x25, 45, 0x28),
+        C::KeyL => (0x26, 46, 0x25),
+        C::KeyM => (0x32, 58, 0x2E),
+        C::KeyN => (0x31, 57, 0x2D),
+        C::KeyO => (0x18, 32, 0x1F),
+        C::KeyP => (0x19, 33, 0x23),
+        C::KeyQ => (0x10, 24, 0x0C),
+        C::KeyR => (0x13, 27, 0x0F),
+        C::KeyS => (0x1F, 39, 0x01),
+        C::KeyT => (0x14, 28, 0x11),
+        C::KeyU => (0x16, 30, 0x20),
+        C::KeyV => (0x2F, 55, 0x09),
+        C::KeyW => (0x11, 25, 0x0D),
+        C::KeyX => (0x2D, 53, 0x07),
+        C::KeyY => (0x15, 29, 0x10),
+        C::KeyZ => (0x2C, 52, 0x06),
+        C::Digit1 => (0x02, 10, 0x12),
+        C::Digit2 => (0x03, 11, 0x13),
+        C::Digit3 => (0x04, 12, 0x14),
+        C::Digit4 => (0x05, 13, 0x15),
+        C::Digit5 => (0x06, 14, 0x17),
+        C::Digit6 => (0x07, 15, 0x16),
+        C::Digit7 => (0x08, 16, 0x1A),
+        C::Digit8 => (0x09, 17, 0x1C),
+        C::Digit9 => (0x0A, 18, 0x19),
+        C::Digit0 => (0x0B, 19, 0x1D),
+        C::Escape => (0x01, 9, 0x35),
+        C::Minus => (0x0C, 20, 0x1B),
+        C::Equal => (0x0D, 21, 0x18),
+        C::Backspace => (0x0E, 22, 0x33),
+        C::Tab => (0x0F, 23, 0x30),
+        C::BracketLeft => (0x1A, 34, 0x21),
+        C::BracketRight => (0x1B, 35, 0x1E),
+        C::Enter => (0x1C, 36, 0x24),
+        C::ControlLeft => (0x1D, 37, 0x3B),
+        C::Semicolon => (0x27, 47, 0x29),
+        C::Quote => (0x28, 48, 0x27),
+        C::Backquote => (0x29, 49, 0x32),
+        C::ShiftLeft => (0x2A, 50, 0x38),
+        C::Backslash => (0x2B, 51, 0x2A),
+        C::Comma => (0x33, 59, 0x2B),
+        C::Period => (0x34, 60, 0x2F),
+        C::Slash => (0x35, 61, 0x2C),
+        C::ShiftRight => (0x36, 62, 0x3C),
+        C::AltLeft => (0x38, 64, 0x3A),
+        C::Space => (0x39, 65, 0x31),
+        C::CapsLock => (0x3A, 66, 0x39),
+        C::F1 => (0x3B, 67, 0x7A),
+        C::F2 => (0x3C, 68, 0x78),
+        C::F3 => (0x3D, 69, 0x63),
+        C::F4 => (0x3E, 70, 0x76),
+        C::F5 => (0x3F, 71, 0x60),
+        C::F6 => (0x40, 72, 0x61),
+        C::F7 => (0x41, 73, 0x62),
+        C::F8 => (0x42, 74, 0x64),
+        C::F9 => (0x43, 75, 0x65),
+        C::F10 => (0x44, 76, 0x6D),
+        C::F11 => (0x57, 95, 0x67),
+        C::F12 => (0x58, 96, 0x6F),
+        C::ControlRight => (0xE01D, 105, 0x3E),
+        C::AltRight => (0xE038, 108, 0x3D),
+        C::Home => (0xE047, 110, 0x73),
+        C::ArrowUp => (0xE048, 111, 0x7E),
+        C::PageUp => (0xE049, 112, 0x74),
+        C::ArrowLeft => (0xE04B, 113, 0x7B),
+        C::ArrowRight => (0xE04D, 114, 0x7C),
+        C::End => (0xE04F, 115, 0x77),
+        C::ArrowDown => (0xE050, 116, 0x7D),
+        C::PageDown => (0xE051, 117, 0x79),
+        C::Insert => (0xE052, 118, 0x72),
+        C::Delete => (0xE053, 119, 0x75),
+        C::SuperLeft => (0xE05B, 133, 0x37),
+        C::SuperRight => (0xE05C, 134, 0x36),
+        _ => return 0,
+    };
+    if cfg!(target_os = "windows") {
+        win as i32
+    } else if cfg!(target_os = "macos") {
+        mac as i32
+    } else {
+        xkb as i32
+    }
+}
+
 fn iced_key_to_vk(key: &keyboard::Key) -> (i32, u16) {
     use keyboard::key::Named;
     match key {
@@ -787,6 +891,15 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                         kind: 0,
                         vk,
                         ch,
+                        native: {
+                            let native = native_key_code(&physical_key);
+                            PRESSED_NATIVE.with(|t| {
+                                let mut table = t.get();
+                                table[(vk & 0xFF) as usize] = native;
+                                t.set(table);
+                            });
+                            native
+                        },
                     }));
                 }
                 if let Some(txt) = text {
@@ -796,6 +909,7 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                                 kind: 2,
                                 vk: c as i32,
                                 ch: c as u16,
+                                native: 0,
                             }));
                         }
                     }
@@ -811,6 +925,7 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                             kind: 1,
                             vk,
                             ch,
+                            native: PRESSED_NATIVE.with(|t| t.get()[(vk & 0xFF) as usize]),
                         })),
                     );
                 }
