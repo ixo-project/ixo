@@ -50,16 +50,18 @@ impl ShoclawApp {
             Message::UrlSubmitted => {
                 self.url_focused = false;
                 self.url_selected_all = false;
+                self.viewport_focused = true;
                 let items = self.build_suggestions();
                 if self.suggest_open && !items.is_empty() {
                     let idx = self.suggest_selected.min(items.len() - 1);
-                    return Ok(self.update(Message::ActivateSuggestion(idx)));
+                    let _ = self.update(Message::ActivateSuggestion(idx));
+                    return Ok(text_input::focus(text_input::Id::new("__shoclaw_unfocus__")));
                 }
                 let q = self.url_input.clone();
                 if !q.trim().is_empty() {
                     self.navigate_active(&q);
                 }
-                Task::none()
+                text_input::focus(text_input::Id::new("__shoclaw_unfocus__"))
             }
             Message::ActivateSuggestion(idx) => {
                 let items = self.build_suggestions();
@@ -250,6 +252,19 @@ impl ShoclawApp {
                     .and_then(|t| crate::ui::favicon_cache::extract_host(&t.url))
                 {
                     self.site_prefs.set_permission(&host, kind, state);
+                    if kind == SitePermissionKind::Notifications {
+                        let allowed = state == PermissionState::Allow;
+                        for tab in &self.tabs.tabs {
+                            if let Some(ref wv) = tab.webview {
+                                if crate::filter::extract_host_lower(&tab.url)
+                                    .map(|h| h == host)
+                                    .unwrap_or(false)
+                                {
+                                    wv.resolve_notification_permission(allowed);
+                                }
+                            }
+                        }
+                    }
                 }
                 Task::none()
             }

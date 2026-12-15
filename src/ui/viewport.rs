@@ -720,11 +720,26 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
             }
             shader::Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
+                physical_key,
                 modifiers,
                 text,
                 ..
             }) if self.focused => {
-                // Never swallow browser-level shortcuts (F12, F5, Ctrl+Shift+*, Ctrl+T/W/L/B/H/J/D/R)
+                // Never swallow browser-level shortcuts (F12, F5, Alt+1..9/Left/Right, Ctrl+1..9/Shift+*/T/W/L/B/H/J/D/R/F/Q)
+                let is_digit_phys = matches!(
+                    physical_key,
+                    keyboard::key::Physical::Code(
+                        keyboard::key::Code::Digit1
+                            | keyboard::key::Code::Digit2
+                            | keyboard::key::Code::Digit3
+                            | keyboard::key::Code::Digit4
+                            | keyboard::key::Code::Digit5
+                            | keyboard::key::Code::Digit6
+                            | keyboard::key::Code::Digit7
+                            | keyboard::key::Code::Digit8
+                            | keyboard::key::Code::Digit9
+                    )
+                );
                 let is_browser_shortcut = matches!(
                     key,
                     keyboard::Key::Named(
@@ -732,14 +747,25 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                     )
                 ) || (modifiers.control() && modifiers.shift())
                     || (modifiers.control() && modifiers.alt())
+                    || (modifiers.alt()
+                        && (is_digit_phys
+                            || matches!(
+                                key,
+                                keyboard::Key::Named(
+                                    keyboard::key::Named::ArrowLeft
+                                        | keyboard::key::Named::ArrowRight
+                                )
+                            )))
                     || (modifiers.control()
-                        && matches!(
-                            key.as_ref(),
-                            keyboard::Key::Character(
-                                "t" | "T" | "w" | "W" | "l" | "L" | "b" | "B" | "h" | "H" | "j"
-                                    | "J" | "d" | "D" | "r" | "R"
-                            )
-                        ));
+                        && (is_digit_phys
+                            || matches!(
+                                key.as_ref(),
+                                keyboard::Key::Character(
+                                    "t" | "T" | "w" | "W" | "l" | "L" | "b" | "B" | "h" | "H"
+                                        | "j" | "J" | "d" | "D" | "r" | "R" | "f" | "F" | "q"
+                                        | "Q" | "=" | "+" | "-" | "_" | "0" | ","
+                                )
+                            )));
                 if is_browser_shortcut {
                     return (event::Status::Ignored, None);
                 }

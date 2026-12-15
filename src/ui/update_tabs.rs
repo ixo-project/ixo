@@ -747,14 +747,23 @@ impl ShoclawApp {
                     ViewportInput::KeyEvent { kind, vk, ch } => {
                         if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
                             if kind == 0
-                                && vk == 0x56
                                 && self.modifiers.control()
                                 && !self.modifiers.alt()
                                 && !self.modifiers.shift()
                             {
-                                if let Some(png) = crate::engine::read_os_clipboard_image_png() {
-                                    wv.paste_png_image(&png);
-                                    return Ok(Task::none());
+                                if vk == 0x43 || vk == 0x58 {
+                                    // Ctrl+C / Ctrl+X: also mirror selected text to Wayland/X11 clipboard
+                                    wv.copy_selection_to_os_clipboard();
+                                } else if vk == 0x56 {
+                                    // Ctrl+V: prefer PNG screenshot, else Wayland/X11 text clipboard
+                                    if let Some(png) = crate::engine::read_os_clipboard_image_png() {
+                                        wv.paste_png_image(&png);
+                                        return Ok(Task::none());
+                                    }
+                                    if let Some(txt) = crate::engine::read_os_clipboard_text() {
+                                        wv.paste_text(&txt);
+                                        return Ok(Task::none());
+                                    }
                                 }
                             }
                             wv.send_key_event(kind, vk, ch, mods);
@@ -826,14 +835,21 @@ impl ShoclawApp {
                     ViewportInput::KeyEvent { kind, vk, ch } => {
                         if let Some(wv) = self.tabs.get_tab(sid).and_then(|t| t.webview.as_ref()) {
                             if kind == 0
-                                && vk == 0x56
                                 && self.modifiers.control()
                                 && !self.modifiers.alt()
                                 && !self.modifiers.shift()
                             {
-                                if let Some(png) = crate::engine::read_os_clipboard_image_png() {
-                                    wv.paste_png_image(&png);
-                                    return Ok(Task::none());
+                                if vk == 0x43 || vk == 0x58 {
+                                    wv.copy_selection_to_os_clipboard();
+                                } else if vk == 0x56 {
+                                    if let Some(png) = crate::engine::read_os_clipboard_image_png() {
+                                        wv.paste_png_image(&png);
+                                        return Ok(Task::none());
+                                    }
+                                    if let Some(txt) = crate::engine::read_os_clipboard_text() {
+                                        wv.paste_text(&txt);
+                                        return Ok(Task::none());
+                                    }
                                 }
                             }
                             wv.send_key_event(kind, vk, ch, mods);

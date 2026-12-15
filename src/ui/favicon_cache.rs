@@ -40,6 +40,9 @@ fn cache_path_for_host(host: &str) -> PathBuf {
     if host == "github.com" || host.ends_with(".github.com") {
         return dir.join("github.com_dark.png");
     }
+    if host == "duckduckgo.com" || host.ends_with(".duckduckgo.com") {
+        return dir.join("duckduckgo.com_transparent.png");
+    }
     dir.join(format!("{}.png", safe))
 }
 
@@ -166,6 +169,14 @@ impl FaviconCache {
 
     pub fn get_or_fetch(&mut self, url: &str) -> Option<image::Handle> {
         let host = extract_host(url)?;
+        if host == "duckduckgo.com" || host.ends_with(".duckduckgo.com") {
+            if let Some((_, h)) = self.handles.get(&host) {
+                return Some(h.clone());
+            }
+            let handle = crate::ui::icons::icon_handle(crate::ui::icons::ENGINE_DUCKDUCKGO, 24);
+            self.handles.insert(host, (1, handle.clone()));
+            return Some(handle);
+        }
         let path = cache_path_for_host(&host);
         if let Some(sig) = file_signature(&path) {
             if let Some((cached_sig, h)) = self.handles.get(&host) {
@@ -189,6 +200,9 @@ impl FaviconCache {
 
     pub fn cache_from_url(&mut self, page_url: &str, icon_url: &str) {
         if let Some(host) = extract_host(page_url) {
+            if host == "duckduckgo.com" || host.ends_with(".duckduckgo.com") {
+                return;
+            }
             // Evict any previous fallback handle so the real site favicon replaces it
             self.handles.remove(&host);
             if icon_url.starts_with("data:image/") {
@@ -247,17 +261,20 @@ impl FaviconCache {
             if host_owned == "github.com" || host_owned.ends_with(".github.com") {
                 candidates.push("https://github.githubassets.com/favicons/favicon-dark.png".to_string());
             }
+            if host_owned == "web.whatsapp.com" || host_owned.ends_with(".whatsapp.com") {
+                candidates.push("https://static.whatsapp.net/rsrc.php/v4/yz/r/ujTY9i_Jhs1.png".to_string());
+            }
             if let Some(u) = explicit_url {
                 candidates.push(u);
             }
-            // Prefer the site's own icons BEFORE Google S2 fallback
-            candidates.push(format!("https://{}/apple-touch-icon.png", host_owned));
+            // Prefer transparent PNG/ICO favicons & Google S2 before opaque iOS apple-touch-icon
             candidates.push(format!("https://{}/favicon.png", host_owned));
             candidates.push(format!("https://{}/favicon.ico", host_owned));
             candidates.push(format!(
                 "https://www.google.com/s2/favicons?domain={}&sz=64",
                 host_owned
             ));
+            candidates.push(format!("https://{}/apple-touch-icon.png", host_owned));
             let referer = format!("https://{}/", host_owned);
             for target in candidates {
                 let Ok(out) = std::process::Command::new("curl")
