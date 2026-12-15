@@ -1,78 +1,73 @@
-# Ixo Browser
+<p align="center">
+  <img src="assets/icon.png" alt="Ixo Browser" width="112" />
+</p>
 
-A native Rust web browser built with **Iced (`wgpu`)** for the desktop chrome and **CEF (Chromium Embedded Framework)** for web rendering — with zero Electron or Node.js runtime overhead.
+<h1 align="center">Ixo Browser</h1>
 
-> **Status:** `v1.0.0-beta` — Active development across Linux, Windows, and macOS.
+<p align="center">
+  An ultra-lightweight, cross-platform, GPU-accelerated native Rust web browser built with <strong>Iced 0.14 (<code>wgpu 27</code>)</strong> and <strong>CEF (Chromium Embedded Framework)</strong> — zero Electron, zero Node.js runtime overhead.
+</p>
+
+<p align="center">
+  <strong>Status:</strong> <code>v1.1.0-beta</code> · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
+</p>
 
 ---
 
-## What Ixo Does
+## Highlights
 
-- **Native Rust UI (`iced` + `wgpu`):** All browser chrome (tabs, sidebar, URL bar, popovers, startpage, settings, onboarding) is rendered natively in Rust rather than in a second Chromium/Electron instance.
-- **Tab Hibernation & Memory Controls:**
-  - Automatically unloads inactive tabs above the active-tab limit or after an idle timeout, keeping tabs open in the strip and reloading on click.
-  - **Audio Guard** prevents hibernating tabs that are actively playing audio.
-  - **Never Hibernate Sites** whitelist lets you protect sites like `web.whatsapp.com` or `discord.com` from automatic hibernation.
-  - **Normal / Eco / Auto-Eco on Battery** modes adjust frame-rate caps (matching monitor refresh rate on AC, capping at 60Hz on Eco/battery), hover previews, and active tab slots.
+- **Pure-Rust GPU UI (`iced 0.14` + `wgpu 27`):** Every piece of browser chrome (tabs, vertical/horizontal/compact/zen sidebar, URL bar, startpage, popovers, settings, onboarding, and Glance) is rendered natively in Rust.
+- **Cross-Platform True Zero-Copy GPU Rendering (`on_accelerated_paint`):**
+  - **Linux:** Direct Vulkan DMA-BUF import (`ash` + `wgpu-hal` with DRM format modifiers).
+  - **Windows:** Direct DX12 / DXGI shared texture import (`ID3D12Device::OpenSharedHandle`).
+  - **macOS:** Direct Metal `IOSurface` texture import.
+  - **Built-in Compatibility Kill-Switch:** Experiencing black screens or driver glitches? Toggle **Switch to Compatibility Mode** in `ixo://settings` → *Memory & Performance* (or set `IXO_ZERO_COPY=0`) to switch back to standard CPU-to-GPU `on_paint` (and OpenGL on Windows to save ~60 MB RAM).
+- **Glance Mode (`Shift + Click`):**
+  - `Shift + Left-Click` any link (or right-click → **Open Link in Glance**) to peek at pages in a frameless, animated floating preview card without cluttering your tab bar.
+  - Floating side action buttons to **Expand to Tab** (promotes the live webview directly into the tab bar with **zero reload**), **Reload**, or **Close** (`Esc` or click outside — immediately frees 100% of preview RAM).
+- **Aggressive Tab Hibernation & Power Efficiency:**
+  - Automatically unloads inactive tabs above the active-tab limit or after an idle timeout, keeping tabs in the strip at **0 MB** until clicked.
+  - **Audio Guard** protects tabs actively playing audio; **Never Hibernate Sites** whitelist protects chosen domains.
+  - **Unfocused Window Auto-Throttle:** Drops background silent tabs to `20 FPS` when unfocused (e.g. inactive workspace) and restores full display refresh rate (`60–144 Hz`) immediately on focus.
+  - **Normal / Eco / Auto-Eco on Battery** modes + automatic Windows EcoQoS efficiency mode.
 - **Built-in Content Shield (`adblock-rust`):**
-  - Network-layer ad & tracker blocking powered by Brave's Rust `adblock` engine with per-site toggles and automatic background caching of EasyList & EasyPrivacy filter lists.
-- **Encrypted Local Password Vault:**
-  - Credentials are encrypted with **AES-256-GCM** using a master key stored in the native OS Keyring (Linux Secret Service/KWallet, Windows Credential Manager, macOS Keychain), with **Argon2id** hashing for Primary Password protection and CSV import/export.
-- **Crash-Safe Local Storage:**
-  - History and bookmarks are stored in a local **SQLite (WAL mode)** database (`ixo.db`) with automatic one-time migration from legacy JSON files.
-- **Flexible Workspace UI:**
-  - **Layouts:** Vertical sidebar, Horizontal top tabs, Compact icon rail, or Hidden (Zen) mode.
-  - **Themes & Customization:** System / Light / Dark UI & webpage color scheme, custom accent colors, startpage wallpapers, tab groups/containers, split-pane view, and docked/resizable DevTools.
-  - **First-Run Onboarding:** Lightweight native welcome flow shown once on fresh installs (`0` Chromium tabs spawned until completed).
+  - Network-layer ad & tracker blocking with per-site toggles and automatic background caching of EasyList & EasyPrivacy filter lists.
+- **Encrypted Local Password Vault & Crash-Safe Storage:**
+  - Passwords encrypted with **AES-256-GCM** using a master key stored in the native OS Keyring (Linux Secret Service/KWallet, Windows Credential Manager, macOS Keychain) + **Argon2id** Primary Password hashing and CSV import/export.
+  - History and bookmarks stored in local **SQLite (WAL mode)** (`ixo.db`); session restore persists open tabs, recently closed tabs (`Ctrl+Shift+T`), and window size/maximized state.
+- **Flexible Workspace & Dark Mode:**
+  - **Layouts:** Vertical sidebar, Horizontal top tabs, Compact icon rail, or Hidden (Zen) mode, plus Split View and docked resizable DevTools (`F12`).
+  - **Native Dark Scheme:** Automatically advertises `prefers-color-scheme: dark` to websites when Ixo is in dark mode.
 
 ---
-
-## Our Focus
-
-Ixo aims to be a full Chromium-compatible browser that stays quiet when you are not looking at it. In order of priority:
-
-1. **Low idle cost:** no CPU, GPU or power spent on pages and windows you cannot see.
-2. **Responsiveness when it matters:** full display refresh rate for games and animations, and no extra work for static pages.
-3. **Privacy by default:** built-in blocking and a local-only encrypted vault, with no account and no sync service.
-4. **Cross-platform parity:** the same behavior on Linux, Windows and macOS wherever the OS allows it.
-
-## Why Ixo
-
-- **Paint-driven rendering:** the native UI redraws only when Chromium actually produces a new frame, instead of polling at the monitor rate. A static page costs almost nothing, and a 30 FPS video redraws at 30 FPS.
-- **Real background pausing:** minimizing the window hides the active tab from Chromium (`document.visibilityState` becomes `hidden`), so painting stops while audio keeps playing.
-- **Automatic efficiency mode (Windows):** when the window is minimized, or unfocused for 30 seconds, Ixo applies EcoQoS and idle priority to itself and every CEF child process and trims their working sets. Normal priority returns on restore or focus. macOS App Nap covers the same case natively.
-- **Display-matched frame rate:** the web frame rate follows the monitor refresh rate (60-144 Hz) on Linux and Windows, so WebGL games are not capped at 60 FPS. Eco mode and battery mode still cap at 60.
-- **YouTube ad stripping:** with the shield on, a document-start script removes ad placements from YouTube player data, on top of network-level blocking.
-- **Game-ready input:** key events carry the native per-OS key code, so `KeyboardEvent.code` (WASD, arrows) works in browser games.
-- **Permission prompts that work:** camera, microphone, geolocation, clipboard and notification requests go through a per-site prompt and are remembered per site.
 
 ## Benchmarks
 
-Measured on `v1.0.0-beta.3` release builds with a fresh profile. Test machine: Windows 11, NVIDIA GeForce RTX 3050 Laptop GPU, 1920x1080 at 144 Hz, `gl` UI backend. CPU figures are CPU seconds used per 10 seconds of wall time, so `10 s` equals one full core.
+### Linux Head-to-Head (`v1.1.0-beta`, Wayland, Hybrid Intel UHD + RTX 3050 Laptop)
+Measured with PSS (Proportional Set Size from `/proc/*/smaps_rollup`) and 10-second CPU averages on the same pages with fresh sessions:
 
-| Scenario | Before | After |
-|---|---|---|
-| YouTube playing, window visible: browser main thread | 5.83 s | 1.22 s |
-| YouTube playing, window minimized: browser main thread | 5.36 s | 0.44 s |
-| YouTube playing, minimized: private working set, all processes | 460 MB (visible) | 166-185 MB |
-| WebGL Aquarium (`webglsamples.org`): page frame rate | 65 FPS | 111-160 FPS |
-| YouTube player response: ad placement fields | present | removed |
+| Scenario | Ixo (`v1.1.0-beta`) | Brave | Firefox |
+| :--- | :--- | :--- | :--- |
+| **Startpage (Idle)** | **413.7 MB** · 2.5% CPU (Peak 5%) | 583.5 MB · 2.1% CPU (Peak 15%) | 828.1 MB · 9.9% CPU (Peak 14%) |
+| **Animated Portfolio Page (Unfocused)** | **541.9 MB** · **74.9% CPU** (Peak 84%) | 647.8 MB · 199.2% CPU (Peak 213%) | 922.9 MB · 126.6% CPU (Peak 147%) |
 
-Notes:
+### Windows Efficiency & Frame-Rate Baseline
+Measured on Windows 11 (RTX 3050 Laptop GPU, 1920×1080 @ 144 Hz, CPU seconds per 10s wall time):
 
-- "Before" is the previous `v1.0.0-beta.3` build without paint-driven redraw, minimize detection and efficiency mode. "After" is the current `main`.
-- Video playback was verified to continue while minimized (`currentTime` kept advancing).
-- At 144 FPS a WebGL game uses more CPU than at 60 FPS, because each frame is still copied from the GPU to the CPU and back (see the zero-copy limitation below).
-- These numbers come from one machine and are not a comparison with other browsers.
+| Scenario | Before Paint-Driven / EcoQoS | After |
+| :--- | :--- | :--- |
+| Video playing, window visible (main thread) | 5.83 s | **1.22 s** |
+| Video playing, window minimized (main thread) | 5.36 s | **0.44 s** |
+| Video playing, minimized (private working set, all processes) | 460 MB (visible) | **166–185 MB** |
+| WebGL Aquarium (`webglsamples.org`) | 65 FPS | **111–160 FPS** |
 
 ---
 
 ## Honest Notes & Current Limitations
 
-- **Chromium Engine Baseline:** Because Ixo renders webpages using CEF (Chromium 158), active webpages still use standard Chromium renderer memory. Ixo lowers total RAM compared to running many live tabs by using a native Rust UI, strict renderer caps, `was_hidden` background pausing, and automatic tab hibernation — not by replacing Blink/V8.
-- **Zero-Copy GPU Textures (`on_accelerated_paint`):** Ixo currently uses 2D partial dirty-rect GPU uploads (`on_paint` → `wgpu`), which works reliably across Linux, Windows, and macOS. True zero-copy DMA-BUF / DXGI / IOSurface texture import is planned for `v1.1.0` alongside an upgrade from `iced 0.13` (`wgpu 0.19`) to `iced 0.14+`.
-- **Platform Gaps:** Automatic efficiency mode is Windows-only, and refresh rate detection is not implemented on macOS yet (macOS stays at 60 FPS).
-- **Unsigned Beta Binaries:** Pre-release builds are not yet signed with paid Windows EV/OV or Apple Developer ID certificates, so Windows SmartScreen or macOS Gatekeeper may show a first-run warning. Every release includes a `SHA256SUMS.txt` checksum file for verification.
+- **Chromium Engine Baseline:** Because Ixo renders webpages with CEF (Chromium 158), a single heavy web app still uses standard Chromium renderer memory. Ixo's RAM advantage comes from its pure-Rust UI, strict renderer caps, `was_hidden` background pausing, and automatic 0 MB tab hibernation across many open tabs.
+- **Zero-Copy Driver Sensitivity:** True zero-copy GPU texture sharing depends on OS/GPU drivers (Vulkan DMA-BUF on Linux, DX12 on Windows, Metal on macOS). If a specific GPU driver exhibits flicker or a blank viewport, switch to **Compatibility Mode** in `ixo://settings` (or launch with `IXO_ZERO_COPY=0`).
+- **Unsigned Beta Binaries:** Pre-release builds are not yet signed with paid Windows EV/OV or Apple Developer ID certificates, so Windows SmartScreen or macOS Gatekeeper may show a first-run warning. Every release includes a `SHA256SUMS.txt` checksum file.
 
 ---
 
@@ -102,9 +97,9 @@ Download the latest release for your OS from [GitHub Releases](https://github.co
 
 ### Windows (64-bit)
 
-- **Setup Wizard (recommended):** Download and run `Ixo-Setup-*-x64.exe`. Supports per-user or system-wide install, Start Menu shortcuts, Windows Default Apps (`http`/`https`) registration, and a clean uninstaller.
-  - *SmartScreen note:* If Windows SmartScreen warns on unsigned beta builds, click **More info → Run anyway**.
-- **Portable Archive:** Extract `ixo-*-windows-x86_64-portable.zip` and run `ixo.exe` directly without modifying the registry.
+- **Setup Wizard (recommended):** Download and run `Ixo-Setup-*-x64.exe`. Displays the MIT License agreement, supports per-user or system-wide install, Start Menu shortcuts, Windows Default Apps (`http`/`https`) registration, and a clean uninstaller.
+  - *SmartScreen note:* On unsigned beta builds, click **More info → Run anyway**.
+- **Portable Archive:** Extract `ixo-*-windows-x86_64-portable.zip` and run `ixo.exe` directly.
 
 ### macOS
 
@@ -118,7 +113,7 @@ Download the latest release for your OS from [GitHub Releases](https://github.co
 
 ### Prerequisites
 
-- **Rust** stable toolchain (`rustup`)
+- **Rust** stable toolchain (`rustup`, Rust 1.88+)
 - **Linux system libraries:** `libxkbcommon-dev`, `libwayland-dev`, `libvulkan-dev`, `libnss3`, `libnspr4`, `libatk1.0-0`, `libatk-bridge2.0-0`, `libcups2`, `libdrm2`, `libgbm1`, `libasound2`
 - **CEF SDK:** Automatically downloaded on build or pointed to via `CEF_PATH` (e.g. `~/.local/share/cef`)
 
@@ -127,8 +122,8 @@ Download the latest release for your OS from [GitHub Releases](https://github.co
 ```bash
 git clone https://github.com/ryhndastra/ixo.git
 cd ixo
-cargo test
-cargo build --release
+cargo test --locked
+cargo build --release --locked
 ```
 
 To build clean-room platform installers locally, see [packaging/README.md](packaging/README.md).
@@ -140,11 +135,12 @@ To build clean-room platform installers locally, see [packaging/README.md](packa
 ```text
 src/
 ├── config.rs          # TOML configuration & OS-native config paths
-├── engine/            # CEF lifecycle, OSR rendering, sandbox & input forwarding
+├── engine/            # CEF lifecycle, 3-OS zero-copy OSR, direct input & sandbox
 ├── filter/            # Native adblock-rust Content Shield & EasyList/EasyPrivacy sync
 ├── storage/           # SQLite (history, bookmarks), AES-256-GCM vault, downloads, session
-├── tab/               # Tab manager, groups, LRU hibernation, audio guard & whitelist
-└── ui/                # Iced UI modules (chrome, startpage, overlays, settings, onboarding, viewport)
+├── tab/               # Tab manager, groups, LRU hibernation, audio guard & Glance promotion
+└── ui/                # Iced 0.14 UI modules (chrome, startpage, overlays, Glance, settings, viewport)
+vendor/wgpu-hal/       # Minimal wgpu-hal 27 patch enabling Vulkan DMA-BUF DRM modifiers
 packaging/             # Clean-room Linux (.rpm/.deb/.tar.gz/.AppImage), Windows (Inno Setup), macOS (.dmg)
 ```
 
