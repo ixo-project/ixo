@@ -68,6 +68,7 @@ pub enum EngineEvent {
         playing: bool,
     },
     OpenUrlInNewTab(String),
+    OpenInGlance(String),
     DownloadUpdated(DownloadEntry),
     OfferSavePassword {
         origin: String,
@@ -1371,6 +1372,13 @@ wrap_display_handler! {
                 }
                 return 1;
             }
+            if let Some(glance_url) = text.strip_prefix("__IXO_GLANCE__:") {
+                let trimmed = glance_url.trim();
+                if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+                    let _ = self.tx.send(EngineEvent::OpenInGlance(trimmed.to_string()));
+                }
+                return 1;
+            }
             if let Some(clip_payload) = text.strip_prefix("__IXO_CLIP__:") {
                 if let Ok(clip_text) = serde_json::from_str::<String>(clip_payload) {
                     if !clip_text.is_empty() {
@@ -1923,6 +1931,10 @@ wrap_life_span_handler! {
                         return 1;
                     }
                 }
+                if target_disposition == WindowOpenDisposition::NEW_WINDOW && user_gesture != 0 {
+                    let _ = self.tx.send(EngineEvent::OpenInGlance(s));
+                    return 1;
+                }
                 let _ = self.tx.send(EngineEvent::OpenUrlInNewTab(s));
                 return 1;
             }
@@ -2092,6 +2104,21 @@ wrap_load_handler! {
                         }
                         setInterval(checkAudio, 1500);
                         checkAudio();
+                    }
+                    if (!window.__ixoGlanceHooked) {
+                        window.__ixoGlanceHooked = true;
+                        document.addEventListener('click', function(e) {
+                            if (!e.shiftKey || e.button !== 0 || e.ctrlKey || e.metaKey || e.altKey) return;
+                            var el = e.target;
+                            while (el && el.tagName !== 'A') el = el.parentElement;
+                            if (!el || !el.href) return;
+                            var href = el.href;
+                            if (href.startsWith('http://') || href.startsWith('https://')) {
+                                e.preventDefault();
+                                e.stopImmediatePropagation();
+                                (window.__ixoLog || console.log)('__IXO_GLANCE__:' + href);
+                            }
+                        }, true);
                     }
                 })();"#,
             );
