@@ -114,7 +114,19 @@ fn extract_embedded_png_from_ico(bytes: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
+fn reencode_webp_as_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let decoded = ::image::load_from_memory(bytes).ok()?;
+    let mut out = Vec::new();
+    decoded
+        .write_to(&mut std::io::Cursor::new(&mut out), ::image::ImageOutputFormat::Png)
+        .ok()?;
+    Some(out)
+}
+
 fn decode_or_rasterize_favicon(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        return reencode_webp_as_png(bytes);
+    }
     if let Some(png) = extract_embedded_png_from_ico(bytes) {
         return Some(png);
     }
@@ -260,9 +272,6 @@ impl FaviconCache {
             let mut candidates = Vec::new();
             if host_owned == "github.com" || host_owned.ends_with(".github.com") {
                 candidates.push("https://github.githubassets.com/favicons/favicon-dark.png".to_string());
-            }
-            if host_owned == "web.whatsapp.com" || host_owned.ends_with(".whatsapp.com") {
-                candidates.push("https://static.whatsapp.net/rsrc.php/v4/yz/r/ujTY9i_Jhs1.png".to_string());
             }
             if let Some(u) = explicit_url {
                 candidates.push(u);

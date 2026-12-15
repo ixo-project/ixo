@@ -8,7 +8,7 @@ description = "Ultra-lightweight, cross-platform, GPU-accelerated native Rust br
 [dependencies]
 iced = { version = "0.13", features = ["wgpu", "image", "svg", "canvas", "advanced", "tokio"] }
 resvg = "0.42"
-image = { version = "0.24", default-features = false, features = ["png"] }
+image = { version = "0.24", default-features = false, features = ["png", "webp"] }
 rfd = "0.15"
 chrono = "0.4"
 cef = "158.1"
