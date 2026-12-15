@@ -1,5 +1,25 @@
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::mpsc;
+use std::time::Duration;
+
+const MAX_IPC_LINE_BYTES: u64 = 4096;
+const IPC_READ_TIMEOUT: Duration = Duration::from_secs(2);
+const ACCEPTED_SCHEMES: [&str; 5] = ["http://", "https://", "file://", "shoclaw://", "view-source:"];
+
+fn read_forwarded_target<R: Read>(source: R) -> Option<String> {
+    let mut line = String::new();
+    BufReader::new(source.take(MAX_IPC_LINE_BYTES))
+        .read_line(&mut line)
+        .ok()?;
+    let target = line.trim();
+    let lower = target.to_ascii_lowercase();
+    if target.chars().any(char::is_control)
+        || !ACCEPTED_SCHEMES.iter().any(|scheme| lower.starts_with(scheme))
+    {
+        return None;
+    }
+    Some(target.to_string())
+}
 
 /// Attempt to forward a URL to an already-running Shoclaw instance.
 /// Returns `true` if another instance received the URL (caller should exit).
@@ -43,12 +63,9 @@ pub fn start_ipc_server() -> mpsc::Receiver<String> {
     if let Ok(listener) = UnixListener::bind(&sock_path) {
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let reader = BufReader::new(stream);
-                for line in reader.lines().flatten() {
-                    let trimmed = line.trim().to_string();
-                    if !trimmed.is_empty() {
-                        let _ = tx.send(trimmed);
-                    }
+                let _ = stream.set_read_timeout(Some(IPC_READ_TIMEOUT));
+                if let Some(target) = read_forwarded_target(stream) {
+                    let _ = tx.send(target);
                 }
             }
         });
@@ -67,12 +84,9 @@ pub fn start_ipc_server() -> mpsc::Receiver<String> {
         }
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let reader = BufReader::new(stream);
-                for line in reader.lines().flatten() {
-                    let trimmed = line.trim().to_string();
-                    if !trimmed.is_empty() {
-                        let _ = tx.send(trimmed);
-                    }
+                let _ = stream.set_read_timeout(Some(IPC_READ_TIMEOUT));
+                if let Some(target) = read_forwarded_target(stream) {
+                    let _ = tx.send(target);
                 }
             }
         });
@@ -114,4 +128,30 @@ pub fn reveal_file_in_folder(path: &str) {
     let _ = std::process::Command::new("open")
         .args(["-R", path])
         .spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_forwarded_target;
+    use std::io::Cursor;
+
+    #[test]
+    fn accepts_a_single_web_url() {
+        assert_eq!(
+            read_forwarded_target(Cursor::new("https://example.com/a\n")).as_deref(),
+            Some("https://example.com/a")
+        );
+    }
+
+    #[test]
+    fn rejects_http_request_lines_and_unknown_schemes() {
+        assert!(read_forwarded_target(Cursor::new("POST / HTTP/1.1\r\nHost: x\r\n\r\nhttps://evil.test")).is_none());
+        assert!(read_forwarded_target(Cursor::new("javascript:alert(1)\n")).is_none());
+        assert!(read_forwarded_target(Cursor::new("")).is_none());
+    }
+
+    #[test]
+    fn rejects_control_characters() {
+        assert!(read_forwarded_target(Cursor::new("https://a.test/\u{1b}[0m\n")).is_none());
+    }
 }
