@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Instant;
 
-use iced::widget::{column, container, image, mouse_area, row, stack, text_input, Space};
+use iced::widget::{column, container, image, mouse_area, row, stack, Space};
 use iced::{window, Background, Color, Element, Event, Length, Subscription, Task, Theme};
 
 use crate::browser::navigation;
@@ -82,6 +82,20 @@ pub(super) struct PendingSitePermission {
     pub(super) kind: SitePermissionKind,
     pub(super) media_mask: u32,
     pub(super) remember: bool,
+}
+
+pub(super) struct GlanceState {
+    pub(super) tab_id: u64,
+    pub(super) url: String,
+    pub(super) title: String,
+    pub(super) can_go_back: bool,
+    pub(super) can_go_forward: bool,
+    pub(super) is_loading: bool,
+    pub(super) webview: Option<CefTabHandle>,
+    pub(super) size: (i32, i32),
+    pub(super) copied_feedback_at: Option<Instant>,
+    pub(super) opened_at: Instant,
+    pub(super) closing_at: Option<Instant>,
 }
 
 #[derive(Debug, Clone)]
@@ -309,6 +323,7 @@ pub enum Message {
     SettingKeepAudioAwake(bool),
     SettingKeepPinnedAwake(bool),
     SettingHardwareAcceleration(bool),
+    SettingZeroCopyGpu(bool),
     SettingSmoothScrolling(bool),
     SettingEcoMode(bool),
     SettingAutoEcoOnBattery(bool),
@@ -375,12 +390,22 @@ pub enum Message {
     StopOrReload,
     Viewport(ViewportInput),
     SplitViewport(ViewportInput),
+    OpenInGlance(String),
+    CloseGlance,
+    ExpandGlanceToTab,
+    GlanceBack,
+    GlanceForward,
+    GlanceReload,
+    GlanceCopyUrl,
+    GlanceViewport(ViewportInput),
+    GlanceNoop,
     DragWindow,
     MinimizeWindow,
     ToggleMaximizeWindow,
     CloseWindow,
     WindowIdLoaded(Option<window::Id>),
     WindowMinimized(Option<bool>),
+    WindowMaximized(bool),
 }
 
 pub(super) struct CachedIcons {
@@ -533,7 +558,7 @@ pub struct IxoApp {
     pub(super) url_input: String,
     pub(super) url_focused: bool,
     pub(super) startpage_query: String,
-    pub(super) url_input_id: text_input::Id,
+    pub(super) url_input_id: iced::widget::Id,
     pub(super) url_selected_all: bool,
     pub(super) viewport_size: (i32, i32),
     pub(super) split_viewport_size: (i32, i32),
@@ -582,7 +607,7 @@ pub struct IxoApp {
     pub(super) shield_pulse_at: Option<Instant>,
     pub(super) find_bar_open: bool,
     pub(super) find_query: String,
-    pub(super) find_input_id: text_input::Id,
+    pub(super) find_input_id: iced::widget::Id,
     pub(super) pending_focus_window: bool,
     pub(super) settings_category: SettingsCategory,
     pub(super) settings_search: String,
@@ -652,6 +677,7 @@ pub struct IxoApp {
     pub(super) window_width: f32,
     pub(super) window_height: f32,
     pub(super) window_minimized: bool,
+    pub(super) window_maximized: bool,
     pub(super) unfocused_since: Option<Instant>,
     pub(super) efficiency_on: bool,
     pub(super) pending_resize: Option<(Instant, i32, i32)>,
@@ -661,6 +687,7 @@ pub struct IxoApp {
     pub(super) dl_completed_at: Option<Instant>,
     pub(super) chrome_ctx_menu: Option<(ChromeContextMenu, f32, f32)>,
     pub(super) closed_tabs: Vec<String>,
+    pub(super) glance: Option<GlanceState>,
     pub(super) dl_pop_anim: Option<(Instant, bool)>,
     pub(super) dl_pop_progress: f32,
     pub(super) container_modal_open: bool,
@@ -982,6 +1009,26 @@ impl IxoApp {
         let (engine_tx, engine_rx) = mpsc::channel();
         let (suggest_tx, suggest_rx) = mpsc::channel();
         let (devtools_tx, devtools_rx) = mpsc::channel();
+        let saved_raw = SessionState::load_raw();
+        let init_closed_tabs = saved_raw
+            .as_ref()
+            .map(|s| s.closed_tabs.clone())
+            .unwrap_or_default();
+        let init_maximized = saved_raw
+            .as_ref()
+            .map(|s| s.window_maximized)
+            .unwrap_or(false);
+        let init_win_w = saved_raw
+            .as_ref()
+            .and_then(|s| s.window_width)
+            .filter(|&w| w >= 640.0 && w <= 7680.0)
+            .unwrap_or(1280.0);
+        let init_win_h = saved_raw
+            .as_ref()
+            .and_then(|s| s.window_height)
+            .filter(|&h| h >= 420.0 && h <= 4320.0)
+            .unwrap_or(820.0);
+
         let mut tabs = TabManager::new(config.performance.max_active_tabs);
         let layout = UiLayout::new(config.general.sidebar_mode);
         let init_sb_w = if config.tabs.tab_layout == TabLayout::Horizontal {
@@ -1101,7 +1148,7 @@ impl IxoApp {
             url_input: format_display_url(&start_url),
             url_focused: false,
             startpage_query: String::new(),
-            url_input_id: text_input::Id::new("ixo-url-input"),
+            url_input_id: iced::widget::Id::new("ixo-url-input"),
             url_selected_all: false,
             viewport_size: (1024, 720),
             split_viewport_size: (512, 720),
@@ -1150,7 +1197,7 @@ impl IxoApp {
             shield_pulse_at: None,
             find_bar_open: false,
             find_query: String::new(),
-            find_input_id: text_input::Id::new("ixo-find-input"),
+            find_input_id: iced::widget::Id::new("ixo-find-input"),
             pending_focus_window: false,
             settings_category: SettingsCategory::HomeStartup,
             settings_search: String::new(),
@@ -1217,9 +1264,10 @@ impl IxoApp {
             drag_thumb: None,
             drag_split_target: false,
             cursor_pos: (0.0, 0.0),
-            window_width: 1280.0,
-            window_height: 820.0,
+            window_width: init_win_w,
+            window_height: init_win_h,
             window_minimized: false,
+            window_maximized: init_maximized,
             unfocused_since: None,
             efficiency_on: false,
             pending_resize: None,
@@ -1228,7 +1276,8 @@ impl IxoApp {
             dl_anim_started_at: None,
             dl_completed_at: None,
             chrome_ctx_menu: None,
-            closed_tabs: Vec::new(),
+            closed_tabs: init_closed_tabs,
+            glance: None,
             dl_pop_anim: None,
             dl_pop_progress: 0.0,
             container_modal_open: false,
@@ -1256,7 +1305,7 @@ impl IxoApp {
             }
         }
 
-        let task = window::get_oldest().map(Message::WindowIdLoaded);
+        let task = window::oldest().map(Message::WindowIdLoaded);
         (app, task)
     }
 
@@ -1638,6 +1687,93 @@ impl IxoApp {
         m
     }
 
+    pub(super) fn open_glance(&mut self, url: &str) {
+        let trimmed = url.trim();
+        if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+            return;
+        }
+        // Destroy any existing Glance preview first so 0 MB lingers.
+        self.finalize_close_glance();
+        self.web_ctx_menu = None;
+        self.chrome_ctx_menu = None;
+        self.tab_menu_id = None;
+        self.app_menu_open = false;
+
+        let tab_id = self.tabs.reserve_tab_id();
+        let gw = ((self.window_width * 0.80).clamp(500.0, 1360.0).round()) as i32;
+        let gh = ((self.window_height * 0.85).clamp(360.0, 980.0).round()) as i32;
+        let webview = CefTabHandle::create(tab_id, trimmed, gw, gh, self.engine_tx.clone()).ok();
+        self.favicons.get_or_fetch(trimmed);
+        let initial_title = trimmed
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .split('/')
+            .next()
+            .unwrap_or(trimmed)
+            .to_string();
+        self.viewport_focused = false;
+        self.split_focused = false;
+        self.url_focused = false;
+        self.glance = Some(GlanceState {
+            tab_id,
+            url: trimmed.to_string(),
+            title: initial_title,
+            can_go_back: false,
+            can_go_forward: false,
+            is_loading: true,
+            webview,
+            size: (gw, gh),
+            copied_feedback_at: None,
+            opened_at: Instant::now(),
+            closing_at: None,
+        });
+    }
+
+    pub(super) fn close_glance(&mut self) {
+        if let Some(ref mut g) = self.glance {
+            if g.closing_at.is_none() {
+                g.closing_at = Some(Instant::now());
+            }
+        }
+    }
+
+    pub(super) fn finalize_close_glance(&mut self) {
+        if let Some(mut g) = self.glance.take() {
+            if let Some(wv) = g.webview.take() {
+                wv.close_now();
+            }
+            self.viewport_focused = true;
+        }
+    }
+
+    pub(super) fn expand_glance_to_tab(&mut self) {
+        let Some(mut g) = self.glance.take() else {
+            return;
+        };
+        let wv = g.webview.take();
+        if let Some(ref handle) = wv {
+            let (vw, vh) = self.viewport_size;
+            handle.resize(vw.max(320), vh.max(240));
+            handle.set_hidden(false);
+        }
+        let (new_id, _) = self.tabs.promote_live_tab(
+            g.tab_id,
+            g.url.clone(),
+            g.title,
+            wv,
+            g.can_go_back,
+            g.can_go_forward,
+            g.is_loading,
+        );
+        self.url_input = format_display_url(&g.url);
+        self.viewport_focused = true;
+        self.split_focused = false;
+        self.url_focused = false;
+        let _ = new_id;
+        self.sync_tab_visibility();
+        self.save_session();
+    }
+
     pub(super) fn save_session(&self) {
         if self.config.privacy.history_mode == "never" {
             return;
@@ -1659,6 +1795,18 @@ impl IxoApp {
                 })
                 .collect(),
             active_index: active_idx,
+            closed_tabs: self.closed_tabs.clone(),
+            window_width: if self.window_maximized {
+                SessionState::load_raw().and_then(|s| s.window_width)
+            } else {
+                Some(self.window_width)
+            },
+            window_height: if self.window_maximized {
+                SessionState::load_raw().and_then(|s| s.window_height)
+            } else {
+                Some(self.window_height)
+            },
+            window_maximized: self.window_maximized,
         };
         state.save();
     }
@@ -1714,19 +1862,30 @@ impl IxoApp {
 
     pub(super) fn apply_performance_mode(&mut self) {
         let eco = self.effective_eco_mode();
-        let fps = if eco {
+        let base_fps = if eco {
             60
         } else {
             crate::engine::detect_display_refresh_rate()
         };
-        crate::engine::set_target_frame_rate(fps);
+        let unfocused = self.unfocused_since.is_some();
+        crate::engine::set_target_frame_rate(base_fps);
         for t in &self.tabs.tabs {
             if let Some(ref wv) = t.webview {
-                wv.set_windowless_frame_rate(fps);
+                let tab_fps = if unfocused && !t.is_audio_playing {
+                    20
+                } else {
+                    base_fps
+                };
+                wv.set_windowless_frame_rate(tab_fps);
+            }
+        }
+        if let Some(ref g) = self.glance {
+            if let Some(ref wv) = g.webview {
+                wv.set_windowless_frame_rate(if unfocused { 20 } else { base_fps });
             }
         }
         if let Some(ref dt) = self.devtools_webview {
-            dt.set_windowless_frame_rate(fps);
+            dt.set_windowless_frame_rate(if unfocused { 20 } else { base_fps });
         }
         self.tabs.max_active_tabs = if eco {
             self.config.performance.max_active_tabs.min(2).max(1)
@@ -1761,12 +1920,21 @@ impl IxoApp {
                 .and_then(|id| self.tabs.get_tab(id))
                 .map(|t| t.is_loading)
                 .unwrap_or(false)
-            || self.last_activity_at.elapsed().as_millis() < 1200
+            || self
+                .glance
+                .as_ref()
+                .map(|g| {
+                    g.is_loading
+                        || g.opened_at.elapsed().as_millis() < 260
+                        || g.closing_at.is_some()
+                })
+                .unwrap_or(false)
+            || (cfg!(target_os = "macos") && self.last_activity_at.elapsed().as_millis() < 1200)
     }
 
     pub(super) fn query_window_minimized(&self) -> Task<Message> {
         match self.window_id {
-            Some(wid) => window::get_minimized(wid).map(Message::WindowMinimized),
+            Some(wid) => window::is_minimized(wid).map(Message::WindowMinimized),
             None => Task::none(),
         }
     }
@@ -2240,6 +2408,12 @@ impl IxoApp {
         while let Ok(ev) = self.engine_rx.try_recv() {
             match ev {
                 EngineEvent::TitleChanged { tab_id, title } => {
+                    if let Some(ref mut g) = self.glance {
+                        if g.tab_id == tab_id && !title.is_empty() {
+                            g.title = title.clone();
+                            continue;
+                        }
+                    }
                     if let Some(tab) = self.tabs.get_tab_mut(tab_id) {
                         if tab.title != title {
                             tab.title = title.clone();
@@ -2249,6 +2423,13 @@ impl IxoApp {
                     }
                 }
                 EngineEvent::UrlChanged { tab_id, url } => {
+                    if let Some(ref mut g) = self.glance {
+                        if g.tab_id == tab_id {
+                            g.url = url.clone();
+                            self.favicons.get_or_fetch(&url);
+                            continue;
+                        }
+                    }
                     let mut title = url.clone();
                     if let Some(tab) = self.tabs.get_tab_mut(tab_id) {
                         if tab.url != url {
@@ -2274,6 +2455,14 @@ impl IxoApp {
                     can_go_back,
                     can_go_forward,
                 } => {
+                    if let Some(ref mut g) = self.glance {
+                        if g.tab_id == tab_id {
+                            g.is_loading = is_loading;
+                            g.can_go_back = can_go_back;
+                            g.can_go_forward = can_go_forward;
+                            continue;
+                        }
+                    }
                     if let Some(tab) = self.tabs.get_tab_mut(tab_id) {
                         tab.is_loading = is_loading;
                         tab.can_go_back = can_go_back;
@@ -2281,6 +2470,12 @@ impl IxoApp {
                     }
                 }
                 EngineEvent::FaviconChanged { tab_id, icon_url } => {
+                    if let Some(ref g) = self.glance {
+                        if g.tab_id == tab_id {
+                            self.favicons.cache_from_url(&g.url, &icon_url);
+                            continue;
+                        }
+                    }
                     if let Some(u) = self.tabs.get_tab(tab_id).map(|t| t.url.clone()) {
                         self.favicons.cache_from_url(&u, &icon_url);
                     }
@@ -2289,6 +2484,9 @@ impl IxoApp {
                     if let Some(tab) = self.tabs.get_tab_mut(tab_id) {
                         tab.is_audio_playing = playing;
                     }
+                }
+                EngineEvent::OpenInGlance(url) => {
+                    self.open_glance(&url);
                 }
                 EngineEvent::OpenUrlInNewTab(url) => {
                     if self.config.tabs.switch_to_new_tab {
@@ -2429,10 +2627,20 @@ impl IxoApp {
         match message {
             Message::WindowIdLoaded(id) => {
                 self.window_id = id;
+                if let Some(wid) = id {
+                    return window::is_maximized(wid).map(Message::WindowMaximized);
+                }
                 Task::none()
             }
             Message::WindowMinimized(Some(minimized)) => {
                 self.set_window_minimized(minimized);
+                Task::none()
+            }
+            Message::WindowMaximized(maximized) => {
+                if self.window_maximized != maximized {
+                    self.window_maximized = maximized;
+                    self.save_session();
+                }
                 Task::none()
             }
             _ => Task::none(),
@@ -2459,7 +2667,7 @@ impl IxoApp {
         let content_area: Element<'_, Message> = if let Some(dt) = self.view_devtools_pane() {
             if self.devtools_bottom {
                 let dt_sash = mouse_area(
-                    container(Space::new(Length::Fill, Length::Fixed(4.0)))
+                    container(Space::new().width(Length::Fill).height(Length::Fixed(4.0)))
                         .width(Length::Fill)
                         .height(Length::Fixed(4.0))
                         .style(move |_| container::Style {
@@ -2479,7 +2687,7 @@ impl IxoApp {
                     .into()
             } else {
                 let dt_sash = mouse_area(
-                    container(Space::new(Length::Fixed(4.0), Length::Fill))
+                    container(Space::new().width(Length::Fixed(4.0)).height(Length::Fill))
                         .width(Length::Fixed(4.0))
                         .height(Length::Fill)
                         .style(move |_| container::Style {
@@ -2509,7 +2717,7 @@ impl IxoApp {
         {
             Some(
                 mouse_area(
-                    container(Space::new(Length::Fixed(4.0), Length::Fill))
+                    container(Space::new().width(Length::Fixed(4.0)).height(Length::Fill))
                         .width(Length::Fixed(4.0))
                         .height(Length::Fill)
                         .style(move |_| container::Style {
@@ -2611,6 +2819,9 @@ impl IxoApp {
         }
         if let Some(find_bar) = self.view_find_bar_overlay() {
             layers = layers.push(find_bar);
+        }
+        if let Some(glance_modal) = self.view_glance_overlay() {
+            layers = layers.push(glance_modal);
         }
         if let Some(ext_modal) = self.view_external_protocol_modal() {
             layers = layers.push(ext_modal);

@@ -265,6 +265,8 @@ pub struct PerformanceConfig {
     #[serde(default = "default_true")]
     pub hardware_acceleration: bool,
     #[serde(default = "default_true")]
+    pub zero_copy_gpu: bool,
+    #[serde(default = "default_true")]
     pub smooth_scrolling: bool,
     #[serde(default)]
     pub eco_mode: bool,
@@ -290,6 +292,7 @@ impl Default for PerformanceConfig {
             keep_audio_awake: true,
             keep_pinned_awake: true,
             hardware_acceleration: true,
+            zero_copy_gpu: true,
             smooth_scrolling: true,
             eco_mode: false,
             auto_eco_on_battery: true,

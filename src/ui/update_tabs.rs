@@ -1,6 +1,5 @@
 use std::time::Instant;
 
-use iced::widget::text_input;
 use iced::{clipboard, window, Task};
 
 use crate::config::{SidebarMode, TabLayout};
@@ -16,6 +15,130 @@ impl IxoApp {
                 self.chrome_ctx_menu = None;
                 if let Some(u) = self.closed_tabs.pop() {
                     self.open_tab_with_url(&u);
+                    self.save_session();
+                }
+                Task::none()
+            }
+            Message::OpenInGlance(url) => {
+                self.open_glance(&url);
+                Task::none()
+            }
+            Message::CloseGlance => {
+                self.close_glance();
+                Task::none()
+            }
+            Message::ExpandGlanceToTab => {
+                self.expand_glance_to_tab();
+                Task::none()
+            }
+            Message::GlanceBack => {
+                if let Some(wv) = self.glance.as_ref().and_then(|g| g.webview.as_ref()) {
+                    wv.go_back();
+                }
+                Task::none()
+            }
+            Message::GlanceForward => {
+                if let Some(wv) = self.glance.as_ref().and_then(|g| g.webview.as_ref()) {
+                    wv.go_forward();
+                }
+                Task::none()
+            }
+            Message::GlanceReload => {
+                if let Some(ref g) = self.glance {
+                    if let Some(ref wv) = g.webview {
+                        if g.is_loading {
+                            wv.stop();
+                        } else {
+                            wv.reload();
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::GlanceCopyUrl => {
+                if let Some(ref mut g) = self.glance {
+                    let u = g.url.clone();
+                    g.copied_feedback_at = Some(Instant::now());
+                    crate::engine::write_os_clipboard_text(&u);
+                    return Ok(iced::clipboard::write(u));
+                }
+                Task::none()
+            }
+            Message::GlanceNoop => Task::none(),
+            Message::GlanceViewport(inp) => {
+                self.last_activity_at = Instant::now();
+                let mods = self.cef_modifiers();
+                match inp {
+                    ViewportInput::Resize(w, h) => {
+                        if let Some(ref mut g) = self.glance {
+                            // Suppress CEF resize during open/close animations so Chromium never
+                            // re-layouts mid-transition (keeps animation silky at 0% extra load).
+                            let animating =
+                                g.closing_at.is_some() || g.opened_at.elapsed().as_millis() < 260;
+                            if !animating && g.size != (w, h) {
+                                g.size = (w, h);
+                                if let Some(ref wv) = g.webview {
+                                    wv.resize(w, h);
+                                }
+                            }
+                        }
+                    }
+                    ViewportInput::MouseMove { x, y, leave } => {
+                        if let Some(wv) = self.glance.as_ref().and_then(|g| g.webview.as_ref()) {
+                            wv.send_mouse_move(x, y, mods, leave);
+                        }
+                    }
+                    ViewportInput::MouseButton {
+                        x,
+                        y,
+                        button,
+                        pressed,
+                    } => {
+                        let bit = match button {
+                            2 => 1 << 5,
+                            3 => 1 << 6,
+                            _ => 1 << 4,
+                        };
+                        if pressed {
+                            self.mouse_buttons_mask |= bit;
+                        } else {
+                            self.mouse_buttons_mask &= !bit;
+                        }
+                        let clicks = self.next_click_count(x, y, button, pressed);
+                        let mods = self.cef_modifiers();
+                        if let Some(wv) = self.glance.as_ref().and_then(|g| g.webview.as_ref()) {
+                            wv.send_mouse_click(x, y, button, !pressed, clicks, mods);
+                            crate::engine::pump_cef_once();
+                        }
+                    }
+                    ViewportInput::MouseWheel { x, y, dx, dy } => {
+                        if let Some(wv) = self.glance.as_ref().and_then(|g| g.webview.as_ref()) {
+                            wv.send_mouse_wheel(x, y, dx, dy, mods);
+                            crate::engine::pump_cef_once();
+                        }
+                    }
+                    ViewportInput::NavigateBack => {
+                        if let Some(wv) = self.glance.as_ref().and_then(|g| g.webview.as_ref()) {
+                            wv.go_back();
+                        }
+                    }
+                    ViewportInput::NavigateForward => {
+                        if let Some(wv) = self.glance.as_ref().and_then(|g| g.webview.as_ref()) {
+                            wv.go_forward();
+                        }
+                    }
+                    ViewportInput::KeyEvent { kind, vk, ch, native } => {
+                        if let Some(wv) = self.glance.as_ref().and_then(|g| g.webview.as_ref()) {
+                            wv.send_key_event(kind, vk, ch, native, mods);
+                        }
+                    }
+                    ViewportInput::Batch(items) => {
+                        let tasks: Vec<Task<Message>> = items
+                            .into_iter()
+                            .map(|item| self.update(Message::GlanceViewport(item)))
+                            .collect();
+                        return Ok(Task::batch(tasks));
+                    }
                 }
                 Task::none()
             }
@@ -34,7 +157,7 @@ impl IxoApp {
                 self.save_session();
                 self.url_focused = true;
                 self.url_selected_all = false;
-                text_input::focus(self.url_input_id.clone())
+                iced::widget::operation::focus(self.url_input_id.clone())
             }
             Message::OpenAddContainerModal => {
                 self.chrome_ctx_menu = None;
@@ -169,6 +292,14 @@ impl IxoApp {
                     .map(|t| t.id)
                     .collect();
                 for tid in to_close {
+                    if let Some(t) = self.tabs.get_tab(tid) {
+                        if !is_internal_page(&t.url) && !t.url.is_empty() {
+                            self.closed_tabs.push(t.url.clone());
+                            if self.closed_tabs.len() > 25 {
+                                self.closed_tabs.remove(0);
+                            }
+                        }
+                    }
                     if self.split_tab_id == Some(tid) {
                         self.split_tab_id = None;
                     }
@@ -292,6 +423,13 @@ impl IxoApp {
                             wv.send_key_event(kind, vk, ch, native, mods);
                         }
                     }
+                    ViewportInput::Batch(items) => {
+                        let tasks: Vec<Task<Message>> = items
+                            .into_iter()
+                            .map(|item| self.update(Message::DevToolsViewport(item)))
+                            .collect();
+                        return Ok(Task::batch(tasks));
+                    }
                     ViewportInput::NavigateBack | ViewportInput::NavigateForward => {}
                 }
                 Task::none()
@@ -354,7 +492,7 @@ impl IxoApp {
                 };
                 self.open_tab_with_url(&target);
                 self.url_focused = true;
-                text_input::focus(self.url_input_id.clone())
+                iced::widget::operation::focus(self.url_input_id.clone())
             }
             Message::SwitchTab(id) => {
                 self.tab_menu_id = None;
@@ -440,6 +578,14 @@ impl IxoApp {
                     return Ok(Task::none());
                 }
                 for tid in to_close {
+                    if let Some(t) = self.tabs.get_tab(tid) {
+                        if !is_internal_page(&t.url) && !t.url.is_empty() {
+                            self.closed_tabs.push(t.url.clone());
+                            if self.closed_tabs.len() > 25 {
+                                self.closed_tabs.remove(0);
+                            }
+                        }
+                    }
                     if self.split_tab_id == Some(tid) {
                         self.split_tab_id = None;
                     }
@@ -769,6 +915,13 @@ impl IxoApp {
                             wv.send_key_event(kind, vk, ch, native, mods);
                         }
                     }
+                    ViewportInput::Batch(items) => {
+                        let tasks: Vec<Task<Message>> = items
+                            .into_iter()
+                            .map(|item| self.update(Message::Viewport(item)))
+                            .collect();
+                        return Ok(Task::batch(tasks));
+                    }
                 }
                 Task::none()
             }
@@ -855,6 +1008,13 @@ impl IxoApp {
                             wv.send_key_event(kind, vk, ch, native, mods);
                         }
                     }
+                    ViewportInput::Batch(items) => {
+                        let tasks: Vec<Task<Message>> = items
+                            .into_iter()
+                            .map(|item| self.update(Message::SplitViewport(item)))
+                            .collect();
+                        return Ok(Task::batch(tasks));
+                    }
                 }
                 Task::none()
             }
@@ -872,7 +1032,12 @@ impl IxoApp {
             }
             Message::ToggleMaximizeWindow => {
                 if let Some(wid) = self.window_id {
-                    return Ok(window::toggle_maximize(wid));
+                    self.window_maximized = !self.window_maximized;
+                    self.save_session();
+                    return Ok(Task::batch([
+                        window::toggle_maximize(wid),
+                        window::is_maximized(wid).map(Message::WindowMaximized),
+                    ]));
                 }
                 Task::none()
             }

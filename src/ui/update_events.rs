@@ -1,6 +1,5 @@
 use std::time::Instant;
 
-use iced::widget::text_input;
 use iced::{window, Event, Task};
 
 use crate::config::{SidebarMode, TabLayout};
@@ -20,6 +19,13 @@ impl IxoApp {
 
     fn handle_tick(&mut self) -> Task<Message> {
                 crate::engine::pump_cef_burst();
+                if let Some(ref g) = self.glance {
+                    if let Some(closed_at) = g.closing_at {
+                        if closed_at.elapsed().as_millis() >= 160 {
+                            self.finalize_close_glance();
+                        }
+                    }
+                }
                 self.drain_engine_events();
                 self.tick_sidebar_anim();
 
@@ -137,6 +143,17 @@ impl IxoApp {
                     }
                     self.unfocused_since = if focused { None } else { Some(Instant::now()) };
                     self.update_efficiency();
+                    self.apply_performance_mode();
+                    if focused {
+                        let active = self.tabs.active_tab().and_then(|t| t.webview.as_ref());
+                        let split = self
+                            .split_tab_id
+                            .and_then(|sid| self.tabs.get_tab(sid))
+                            .and_then(|t| t.webview.as_ref());
+                        for wv in active.into_iter().chain(split) {
+                            wv.invalidate_view();
+                        }
+                    }
                     return Task::none();
                 }
                 if let Event::Window(window::Event::Resized(sz)) = ev {
@@ -144,6 +161,10 @@ impl IxoApp {
                     self.window_height = sz.height;
                     if self.sidebar_anim.is_none() && self.drawer_anim.is_none() {
                         self.sync_viewport_after_layout_change();
+                    }
+                    self.save_session();
+                    if let Some(wid) = self.window_id {
+                        return window::is_maximized(wid).map(Message::WindowMaximized);
                     }
                     return Task::none();
                 } else if let Event::Mouse(iced::mouse::Event::CursorMoved { position }) = ev {
@@ -402,8 +423,8 @@ impl IxoApp {
                         if !was_focused {
                             self.url_selected_all = true;
                             return Task::batch([
-                                text_input::focus(self.url_input_id.clone()),
-                                text_input::select_all(self.url_input_id.clone()),
+                                iced::widget::operation::focus(self.url_input_id.clone()),
+                                iced::widget::operation::select_all(self.url_input_id.clone()),
                             ]);
                         }
                         self.url_selected_all = false;
@@ -458,10 +479,14 @@ impl IxoApp {
                             self.container_modal_open = false;
                             return Task::none();
                         }
+                        if self.glance.is_some() {
+                            self.close_glance();
+                            return Task::none();
+                        }
                         if self.url_focused {
                             if self.url_selected_all {
                                 self.url_selected_all = false;
-                                return text_input::move_cursor_to_end(self.url_input_id.clone());
+                                return iced::widget::operation::move_cursor_to_end(self.url_input_id.clone());
                             } else {
                                 self.url_focused = false;
                                 self.url_selected_all = false;
@@ -472,7 +497,7 @@ impl IxoApp {
                                     .map(|t| t.url.clone())
                                     .unwrap_or_default();
                                 self.url_input = format_display_url(&active_url);
-                                return text_input::focus(text_input::Id::new("__ixo_unfocus__"));
+                                return iced::widget::operation::focus(iced::widget::Id::new("__ixo_unfocus__"));
                             }
                         }
                         self.tab_menu_id = None;
@@ -538,6 +563,9 @@ impl IxoApp {
                             Physical::Code(Code::KeyM) => {
                                 return self.update(Message::ToggleResponsiveMode)
                             }
+                            Physical::Code(Code::KeyT) => {
+                                return self.update(Message::ReopenClosedTab)
+                            }
                             _ => {}
                         }
                     } else if matches!(
@@ -569,7 +597,7 @@ impl IxoApp {
                                     self.viewport_focused = false;
                                     self.split_focused = false;
                                     self.url_focused = true;
-                                    return text_input::focus(self.url_input_id.clone());
+                                    return iced::widget::operation::focus(self.url_input_id.clone());
                                 }
                                 "d" | "D" => {
                                     self.popover_anchor_x = 0.0;

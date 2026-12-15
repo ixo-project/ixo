@@ -1,12 +1,12 @@
 [package]
 name = "ixo"
-version = "1.0.0-beta.6"
+version = "1.1.0-beta"
 edition = "2021"
 authors = ["sho"]
 description = "Ultra-lightweight, cross-platform, GPU-accelerated native Rust browser"
 
 [dependencies]
-iced = { version = "0.13", features = ["wgpu", "image", "svg", "canvas", "advanced", "tokio"] }
+iced = { version = "0.14", features = ["wgpu", "image", "svg", "canvas", "advanced", "tokio"] }
 resvg = "0.42"
 image = { version = "0.24", default-features = false, features = ["png", "webp"] }
 rfd = "0.15"
@@ -33,8 +33,19 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 
+[target.'cfg(target_os = "linux")'.dependencies]
+ash = "0.38"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+metal = "0.32"
+objc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.52", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_EnhancedStorage", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem"] }
+windows_dx12 = { package = "windows", version = "0.58", features = ["Win32_Foundation", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi_Common", "Win32_System_Threading"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+[patch.crates-io]
+wgpu-hal = { path = "vendor/wgpu-hal" }

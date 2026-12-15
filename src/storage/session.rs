@@ -14,8 +14,18 @@ pub struct SessionTab {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SessionState {
+    #[serde(default)]
     pub tabs: Vec<SessionTab>,
+    #[serde(default)]
     pub active_index: usize,
+    #[serde(default)]
+    pub closed_tabs: Vec<String>,
+    #[serde(default)]
+    pub window_width: Option<f32>,
+    #[serde(default)]
+    pub window_height: Option<f32>,
+    #[serde(default)]
+    pub window_maximized: bool,
 }
 
 impl SessionState {
@@ -23,9 +33,13 @@ impl SessionState {
         data_dir().join("session.json")
     }
 
-    pub fn load() -> Option<Self> {
+    pub fn load_raw() -> Option<Self> {
         let content = fs::read_to_string(Self::file_path()).ok()?;
-        let state = serde_json::from_str::<SessionState>(&content).ok()?;
+        serde_json::from_str::<SessionState>(&content).ok()
+    }
+
+    pub fn load() -> Option<Self> {
+        let state = Self::load_raw()?;
         if state.tabs.is_empty() {
             None
         } else {

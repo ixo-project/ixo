@@ -35,7 +35,7 @@ fn settings_input_style(
     move |_, status| text_input::Style {
         background: Background::Color(p.input_bg),
         border: Border {
-            color: if matches!(status, text_input::Status::Focused) {
+            color: if matches!(status, text_input::Status::Focused { .. }) {
                 accent
             } else {
                 p.border
@@ -78,7 +78,7 @@ impl IxoApp {
             .spacing(4)
             .padding([24, 16])
             .width(Length::Fixed(218.0));
-        nav = nav.push(Space::with_height(10));
+        nav = nav.push(Space::new().height(10));
 
         let is_searching = !self.settings_search.trim().is_empty();
         for &(cat, label) in CATEGORIES {
@@ -221,7 +221,7 @@ impl IxoApp {
             .width(Length::Fill);
 
         let header_divider =
-            container(Space::new(Length::Fill, Length::Fixed(1.0))).style(move |_| {
+            container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(move |_| {
                 container::Style {
                     background: Some(Background::Color(p.divider)),
                     ..container::Style::default()
@@ -236,7 +236,7 @@ impl IxoApp {
             });
 
         let sticky_header_overlay =
-            row![sticky_header_inner, Space::with_width(Length::Fixed(12.0))]
+            row![sticky_header_inner, Space::new().width(Length::Fixed(12.0))]
                 .width(Length::Fill);
 
         let scrollable_body = scrollable(
@@ -372,7 +372,7 @@ impl IxoApp {
         let box_ctl = container(
             row![
                 text(value).size(13).color(p.text),
-                Space::with_width(12),
+                Space::new().width(12),
                 button(text("−").size(13).color(p.text))
                     .on_press(dec_msg)
                     .padding([3, 9])
@@ -398,7 +398,7 @@ impl IxoApp {
 
         row![
             text(label).size(13).color(p.text),
-            Space::with_width(Length::Fill),
+            Space::new().width(Length::Fill),
             box_ctl,
         ]
         .align_y(Alignment::Center)
@@ -463,7 +463,7 @@ impl IxoApp {
                 let jump = button(
                     row![
                         text(title).size(13.5).color(p.text),
-                        Space::with_width(Length::Fill),
+                        Space::new().width(Length::Fill),
                         text("Open Section ->").size(12).color(self.ui_accent()),
                     ]
                     .align_y(Alignment::Center),
@@ -619,7 +619,7 @@ impl IxoApp {
                         .content_fit(ContentFit::Cover)
                         .into()
                 } else {
-                    Space::new(Length::Fill, Length::Fill).into()
+                    Space::new().width(Length::Fill).height(Length::Fill).into()
                 },
                 Message::SettingWallpaper("bg2".to_string()),
                 None,
@@ -636,7 +636,7 @@ impl IxoApp {
                         .content_fit(ContentFit::Cover)
                         .into()
                 } else {
-                    Space::new(Length::Fill, Length::Fill).into()
+                    Space::new().width(Length::Fill).height(Length::Fill).into()
                 },
                 Message::SettingWallpaper("bg1".to_string()),
                 None,
@@ -646,7 +646,7 @@ impl IxoApp {
                 accent,
                 "Obsidian / Theme".to_string(),
                 wp == "obsidian" || wp == "none" || wp == "dark",
-                container(Space::new(Length::Fill, Length::Fill))
+                container(Space::new().width(Length::Fill).height(Length::Fill))
                     .style(move |_| container::Style {
                         background: Some(Background::Color(p.page_bg)),
                         ..container::Style::default()
@@ -660,7 +660,7 @@ impl IxoApp {
                 accent,
                 "Pure Black".to_string(),
                 wp == "pure_black",
-                container(Space::new(Length::Fill, Length::Fill))
+                container(Space::new().width(Length::Fill).height(Length::Fill))
                     .style(|_| container::Style {
                         background: Some(Background::Color(Color::BLACK)),
                         ..container::Style::default()
@@ -752,7 +752,7 @@ impl IxoApp {
                 break;
             }
             for _ in count..3 {
-                r = r.push(Space::with_width(Length::FillPortion(1)));
+                r = r.push(Space::new().width(Length::FillPortion(1)));
             }
             wallpaper_grid = wallpaper_grid.push(r);
         }
@@ -772,7 +772,7 @@ impl IxoApp {
                         })
                         .size(13)
                         .color(p.text),
-                        Space::with_width(Length::Fill),
+                        Space::new().width(Length::Fill),
                         self.primary_btn("Make Default", Message::SettingMakeDefaultBrowser),
                     ]
                     .align_y(Alignment::Center),
@@ -876,7 +876,7 @@ impl IxoApp {
                     ),
                     row![
                         text("Shortcut rows").size(13).color(p.text),
-                        Space::with_width(Length::Fill),
+                        Space::new().width(Length::Fill),
                         self.pill_btn("1 Row", rows_val == 1, Message::SettingShortcutRows(1)),
                         self.pill_btn("2 Rows", rows_val == 2, Message::SettingShortcutRows(2)),
                         self.pill_btn("All", rows_val == 0, Message::SettingShortcutRows(0)),
@@ -890,15 +890,15 @@ impl IxoApp {
                         Message::SettingShowRecentActivity,
                     ),
                     row![
-                        checkbox("Visited pages", self.config.startpage.recent_visited)
+                        checkbox(self.config.startpage.recent_visited).label("Visited pages")
                             .on_toggle(Message::SettingRecentVisited)
                             .size(16)
                             .style(Self::themed_checkbox_style(accent, p.is_light)),
-                        checkbox("Bookmarks", self.config.startpage.recent_bookmarks)
+                        checkbox(self.config.startpage.recent_bookmarks).label("Bookmarks")
                             .on_toggle(Message::SettingRecentBookmarks)
                             .size(16)
                             .style(Self::themed_checkbox_style(accent, p.is_light)),
-                        checkbox("Most recent download", self.config.startpage.recent_download)
+                        checkbox(self.config.startpage.recent_download).label("Most recent download")
                             .on_toggle(Message::SettingRecentDownload)
                             .size(16)
                             .style(Self::themed_checkbox_style(accent, p.is_light)),
@@ -951,7 +951,7 @@ impl IxoApp {
                 );
             }
             for _ in chunk.len()..4 {
-                r = r.push(Space::with_width(Length::FillPortion(1)));
+                r = r.push(Space::new().width(Length::FillPortion(1)));
             }
             grid = grid.push(r);
         }
@@ -960,13 +960,13 @@ impl IxoApp {
         for (idx, eng) in self.config.search.engines.iter().enumerate() {
             let row_item = container(
                 row![
-                    checkbox("", eng.enabled)
+                    checkbox(eng.enabled)
                         .on_toggle(move |_| Message::SettingToggleSearchEngineEnabled(idx))
                         .size(16)
                         .style(Self::themed_checkbox_style(accent, p.is_light)),
                     self.engine_visual(&eng.url_template, 16.0),
                     text(eng.name.clone()).size(13).color(p.text),
-                    Space::with_width(Length::Fill),
+                    Space::new().width(Length::Fill),
                     container(text(eng.keyword.clone()).size(11.5).color(p.text_muted))
                         .padding([4, 8])
                         .style(move |_| container::Style {
@@ -1079,19 +1079,19 @@ impl IxoApp {
                     text("Choose which local suggestions appear while typing in the URL bar:")
                         .size(12)
                         .color(p.text_muted),
-                    checkbox("Browsing history", self.config.search.suggest_history)
+                    checkbox(self.config.search.suggest_history).label("Browsing history")
                         .on_toggle(Message::SettingSuggestHistory)
                         .size(16)
                         .style(Self::themed_checkbox_style(accent, p.is_light)),
-                    checkbox("Bookmarks", self.config.search.suggest_bookmarks)
+                    checkbox(self.config.search.suggest_bookmarks).label("Bookmarks")
                         .on_toggle(Message::SettingSuggestBookmarks)
                         .size(16)
                         .style(Self::themed_checkbox_style(accent, p.is_light)),
-                    checkbox("Open tabs (switch directly)", self.config.search.suggest_open_tabs)
+                    checkbox(self.config.search.suggest_open_tabs).label("Open tabs (switch directly)")
                         .on_toggle(Message::SettingSuggestTabs)
                         .size(16)
                         .style(Self::themed_checkbox_style(accent, p.is_light)),
-                    checkbox("Startpage shortcuts", self.config.search.suggest_shortcuts)
+                    checkbox(self.config.search.suggest_shortcuts).label("Startpage shortcuts")
                         .on_toggle(Message::SettingSuggestShortcuts)
                         .size(16)
                         .style(Self::themed_checkbox_style(accent, p.is_light)),
@@ -1212,7 +1212,7 @@ impl IxoApp {
                     cookies_col = cookies_col.push(
                         row![
                             text(host).size(12.5).color(p.text),
-                            Space::with_width(Length::Fill),
+                            Space::new().width(Length::Fill),
                             button(text("Re-enable Shield").size(11.5).color(accent))
                                 .on_press(Message::SettingReenableShieldHost(h_reenable))
                                 .padding([4, 10])
@@ -1390,7 +1390,7 @@ impl IxoApp {
                 pw_card = pw_card.push(
                     row![
                         text(origin.clone()).size(12.5).color(p.text),
-                        Space::with_width(Length::Fill),
+                        Space::new().width(Length::Fill),
                         button(text("Remove").size(11.5).color(Color::from_rgb8(0xf8, 0x71, 0x71)))
                             .on_press(Message::SettingRemovePwException(o_rem))
                             .padding([4, 8])
@@ -1432,7 +1432,7 @@ impl IxoApp {
                 })
                 .size(12.5)
                 .color(p.text_muted),
-                Space::with_width(Length::Fill),
+                Space::new().width(Length::Fill),
                 button(text("Set Primary Password…").size(12.5).color(p.text))
                     .on_press(Message::SettingTogglePwLock)
                     .padding([7, 14])
@@ -1557,7 +1557,7 @@ impl IxoApp {
                     column![
                         container(
                             row![
-                                container(Space::new(Length::Fixed(4.0), Length::Fixed(4.0)))
+                                container(Space::new().width(Length::Fixed(4.0)).height(Length::Fixed(4.0)))
                                     .style(move |_| container::Style {
                                         background: Some(Background::Color(accent)),
                                         border: Border {
@@ -1566,7 +1566,7 @@ impl IxoApp {
                                         },
                                         ..container::Style::default()
                                     }),
-                                container(Space::new(Length::Fill, Length::Fixed(5.0))).style(
+                                container(Space::new().width(Length::Fill).height(Length::Fixed(5.0))).style(
                                     move |_| container::Style {
                                         background: Some(Background::Color(pill_col)),
                                         border: Border {
@@ -1591,7 +1591,7 @@ impl IxoApp {
                             column![
                                 container(
                                     column![
-                                        container(Space::new(Length::Fixed(34.0), Length::Fixed(4.0)))
+                                        container(Space::new().width(Length::Fixed(34.0)).height(Length::Fixed(4.0)))
                                             .style(move |_| container::Style {
                                                 background: Some(Background::Color(accent)),
                                                 border: Border {
@@ -1600,7 +1600,7 @@ impl IxoApp {
                                                 },
                                                 ..container::Style::default()
                                             }),
-                                        container(Space::new(Length::Fill, Length::Fixed(3.0)))
+                                        container(Space::new().width(Length::Fill).height(Length::Fixed(3.0)))
                                             .style(move |_| container::Style {
                                                 background: Some(Background::Color(bar_col)),
                                                 border: Border {
@@ -1623,7 +1623,7 @@ impl IxoApp {
                                     },
                                     ..container::Style::default()
                                 }),
-                                container(Space::new(Length::Fixed(46.0), Length::Fixed(3.0))).style(
+                                container(Space::new().width(Length::Fixed(46.0)).height(Length::Fixed(3.0))).style(
                                     move |_| container::Style {
                                         background: Some(Background::Color(bar_col)),
                                         border: Border {
@@ -1653,7 +1653,7 @@ impl IxoApp {
             let preview: Element<'_, Message> = if id == "system" {
                 row![
                     container(mini_pane(false)).width(Length::FillPortion(1)).height(Length::Fill),
-                    container(Space::new(Length::Fixed(1.0), Length::Fill)).style(move |_| {
+                    container(Space::new().width(Length::Fixed(1.0)).height(Length::Fill)).style(move |_| {
                         container::Style {
                             background: Some(Background::Color(p.border_strong)),
                             ..container::Style::default()
@@ -1713,7 +1713,7 @@ impl IxoApp {
             accent_row = accent_row.push(
                 button(
                     row![
-                        container(Space::new(Length::Fixed(10.0), Length::Fixed(10.0))).style(
+                        container(Space::new().width(Length::Fixed(10.0)).height(Length::Fixed(10.0))).style(
                             move |_| container::Style {
                                 background: Some(Background::Color(if active {
                                     Color::BLACK
@@ -1930,7 +1930,7 @@ impl IxoApp {
         let mini_viewport = |accent: Color| -> Element<'_, Message> {
             container(
                 column![
-                    container(Space::new(Length::Fill, Length::Fixed(14.0))).style(move |_| {
+                    container(Space::new().width(Length::Fill).height(Length::Fixed(14.0))).style(move |_| {
                         container::Style {
                             background: Some(Background::Color(p.surface)),
                             border: Border {
@@ -1941,7 +1941,7 @@ impl IxoApp {
                             ..container::Style::default()
                         }
                     }),
-                    container(Space::new(Length::Fixed(28.0), Length::Fixed(3.0))).style(
+                    container(Space::new().width(Length::Fixed(28.0)).height(Length::Fixed(3.0))).style(
                         move |_| container::Style {
                             background: Some(Background::Color(accent)),
                             border: Border {
@@ -1951,7 +1951,7 @@ impl IxoApp {
                             ..container::Style::default()
                         },
                     ),
-                    container(Space::new(Length::Fill, Length::Fixed(3.0))).style(move |_| {
+                    container(Space::new().width(Length::Fill).height(Length::Fixed(3.0))).style(move |_| {
                         container::Style {
                             background: Some(Background::Color(p.border_strong)),
                             border: Border {
@@ -1977,7 +1977,7 @@ impl IxoApp {
         let horiz_diag = column![
             container(
                 row![
-                    container(Space::new(Length::Fixed(24.0), Length::Fixed(7.0))).style(
+                    container(Space::new().width(Length::Fixed(24.0)).height(Length::Fixed(7.0))).style(
                         move |_| container::Style {
                             background: Some(Background::Color(Color::from_rgba(
                                 accent.r, accent.g, accent.b, 0.28
@@ -1990,7 +1990,7 @@ impl IxoApp {
                             ..container::Style::default()
                         },
                     ),
-                    container(Space::new(Length::Fixed(20.0), Length::Fixed(7.0))).style(move |_| {
+                    container(Space::new().width(Length::Fixed(20.0)).height(Length::Fixed(7.0))).style(move |_| {
                         container::Style {
                             background: Some(Background::Color(p.pill_bg)),
                             border: Border {
@@ -2000,7 +2000,7 @@ impl IxoApp {
                             ..container::Style::default()
                         }
                     }),
-                    container(Space::new(Length::Fixed(20.0), Length::Fixed(7.0))).style(move |_| {
+                    container(Space::new().width(Length::Fixed(20.0)).height(Length::Fixed(7.0))).style(move |_| {
                         container::Style {
                             background: Some(Background::Color(p.pill_bg)),
                             border: Border {
@@ -2022,7 +2022,7 @@ impl IxoApp {
                 ..container::Style::default()
             }),
             container(
-                container(Space::new(Length::Fixed(48.0), Length::Fixed(5.0)))
+                container(Space::new().width(Length::Fixed(48.0)).height(Length::Fixed(5.0)))
                     .style(move |_| container::Style {
                         background: Some(Background::Color(p.input_bg)),
                         border: Border {
@@ -2047,7 +2047,7 @@ impl IxoApp {
         let vert_diag = row![
             container(
                 column![
-                    container(Space::new(Length::Fill, Length::Fixed(6.0))).style(move |_| {
+                    container(Space::new().width(Length::Fill).height(Length::Fixed(6.0))).style(move |_| {
                         container::Style {
                             background: Some(Background::Color(Color::from_rgba(
                                 accent.r, accent.g, accent.b, 0.28
@@ -2060,7 +2060,7 @@ impl IxoApp {
                             ..container::Style::default()
                         }
                     }),
-                    container(Space::new(Length::Fill, Length::Fixed(6.0))).style(move |_| {
+                    container(Space::new().width(Length::Fill).height(Length::Fixed(6.0))).style(move |_| {
                         container::Style {
                             background: Some(Background::Color(p.pill_bg)),
                             border: Border {
@@ -2070,7 +2070,7 @@ impl IxoApp {
                             ..container::Style::default()
                         }
                     }),
-                    container(Space::new(Length::Fill, Length::Fixed(6.0))).style(move |_| {
+                    container(Space::new().width(Length::Fill).height(Length::Fixed(6.0))).style(move |_| {
                         container::Style {
                             background: Some(Background::Color(p.pill_bg)),
                             border: Border {
@@ -2092,7 +2092,7 @@ impl IxoApp {
             }),
             column![
                 container(
-                    container(Space::new(Length::Fixed(38.0), Length::Fixed(5.0))).style(move |_| {
+                    container(Space::new().width(Length::Fixed(38.0)).height(Length::Fixed(5.0))).style(move |_| {
                         container::Style {
                             background: Some(Background::Color(p.input_bg)),
                             border: Border {
@@ -2119,7 +2119,7 @@ impl IxoApp {
         let compact_diag = row![
             container(
                 column![
-                    container(Space::new(Length::Fixed(7.0), Length::Fixed(7.0))).style(move |_| {
+                    container(Space::new().width(Length::Fixed(7.0)).height(Length::Fixed(7.0))).style(move |_| {
                         container::Style {
                             background: Some(Background::Color(Color::from_rgba(
                                 accent.r, accent.g, accent.b, 0.28
@@ -2132,7 +2132,7 @@ impl IxoApp {
                             ..container::Style::default()
                         }
                     }),
-                    container(Space::new(Length::Fixed(7.0), Length::Fixed(7.0))).style(move |_| {
+                    container(Space::new().width(Length::Fixed(7.0)).height(Length::Fixed(7.0))).style(move |_| {
                         container::Style {
                             background: Some(Background::Color(p.pill_bg)),
                             border: Border {
@@ -2142,7 +2142,7 @@ impl IxoApp {
                             ..container::Style::default()
                         }
                     }),
-                    container(Space::new(Length::Fixed(7.0), Length::Fixed(7.0))).style(move |_| {
+                    container(Space::new().width(Length::Fixed(7.0)).height(Length::Fixed(7.0))).style(move |_| {
                         container::Style {
                             background: Some(Background::Color(p.pill_bg)),
                             border: Border {
@@ -2165,7 +2165,7 @@ impl IxoApp {
             }),
             column![
                 container(
-                    container(Space::new(Length::Fixed(42.0), Length::Fixed(5.0))).style(move |_| {
+                    container(Space::new().width(Length::Fixed(42.0)).height(Length::Fixed(5.0))).style(move |_| {
                         container::Style {
                             background: Some(Background::Color(p.input_bg)),
                             border: Border {
@@ -2190,7 +2190,7 @@ impl IxoApp {
         .into();
 
         let zen_diag = column![
-            container(Space::new(Length::Fill, Length::Fixed(3.0))).style(move |_| {
+            container(Space::new().width(Length::Fill).height(Length::Fixed(3.0))).style(move |_| {
                 container::Style {
                     background: Some(Background::Color(accent)),
                     ..container::Style::default()
@@ -2211,7 +2211,7 @@ impl IxoApp {
             );
             if idx > 0 {
                 cont_list = cont_list.push(
-                    container(Space::new(Length::Fill, Length::Fixed(1.0))).style(move |_| {
+                    container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(move |_| {
                         container::Style {
                             background: Some(Background::Color(p.divider)),
                             ..container::Style::default()
@@ -2222,7 +2222,7 @@ impl IxoApp {
             let row_el = row![
                 image(ico).width(Length::Fixed(16.0)).height(Length::Fixed(16.0)),
                 text(cp.name.clone()).size(13).color(p.text),
-                Space::with_width(Length::Fill),
+                Space::new().width(Length::Fill),
                 button(text("Edit").size(11.5).color(p.text))
                     .on_press(Message::OpenEditContainerModal(cid_edit))
                     .padding([4, 10])
@@ -2362,7 +2362,7 @@ impl IxoApp {
                             .color(p.text_muted),
                         ]
                         .spacing(2),
-                        Space::with_width(Length::Fill),
+                        Space::new().width(Length::Fill),
                         self.pill_btn(
                             format!("Normal ({}Hz)", crate::engine::detect_display_refresh_rate()),
                             !self.effective_eco_mode(),
@@ -2412,6 +2412,55 @@ impl IxoApp {
                         self.config.performance.hardware_acceleration,
                         Message::SettingHardwareAcceleration,
                     ),
+                    container(
+                        row![
+                            column![
+                                text(if crate::engine::is_zero_copy_gpu_enabled() {
+                                    "Zero-Copy GPU Rendering — Active"
+                                } else {
+                                    "Compatibility Rendering — Active"
+                                })
+                                .size(13)
+                                .color(p.text),
+                                text(if self.config.performance.zero_copy_gpu != crate::engine::is_zero_copy_gpu_enabled() {
+                                    "Restart Ixo to apply the new GPU rendering mode."
+                                } else if self.config.performance.zero_copy_gpu {
+                                    "Experiencing black screens, flickering, or GPU glitches? Click the button to switch back to standard compatibility rendering (CPU upload / OpenGL on Windows)."
+                                } else {
+                                    "Standard compatibility rendering is active. Click the button to re-enable Zero-Copy GPU rendering (Vulkan DMA-BUF on Linux / DX12 on Windows)."
+                                })
+                                .size(11.5)
+                                .color(if self.config.performance.zero_copy_gpu != crate::engine::is_zero_copy_gpu_enabled() {
+                                    accent
+                                } else {
+                                    p.text_muted
+                                }),
+                            ]
+                            .spacing(3)
+                            .width(Length::Fill),
+                            self.pill_btn(
+                                if self.config.performance.zero_copy_gpu {
+                                    "Switch to Compatibility Mode".to_string()
+                                } else {
+                                    "Enable Zero-Copy GPU".to_string()
+                                },
+                                !self.config.performance.zero_copy_gpu,
+                                Message::SettingZeroCopyGpu(!self.config.performance.zero_copy_gpu),
+                            ),
+                        ]
+                        .spacing(12)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([10, 12])
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(p.surface)),
+                        border: Border {
+                            color: p.border,
+                            width: 1.0,
+                            radius: 8.0.into(),
+                        },
+                        ..container::Style::default()
+                    }),
                     self.toggle_row(
                         "Use smooth scrolling (applied on restart)",
                         "",
@@ -2455,7 +2504,7 @@ impl IxoApp {
                                     container(
                                         row![
                                             text(host.clone()).size(12).color(p.text),
-                                            Space::with_width(Length::Fill),
+                                            Space::new().width(Length::Fill),
                                             button(text("Remove").size(11.5).color(p.text_muted))
                                                 .on_press(Message::SettingRemoveNeverHibernateHost(h_rem))
                                                 .padding([3, 8])
@@ -2509,17 +2558,13 @@ impl IxoApp {
                         },
                         ..container::Style::default()
                     }),
-                    checkbox(
-                        "Select a container for each new tab",
-                        self.config.tabs.select_container_on_new_tab,
-                    )
+                    checkbox(self.config.tabs.select_container_on_new_tab)
+                        .label("Select a container for each new tab")
                     .on_toggle(Message::SettingSelectContainerOnNewTab)
                     .size(16)
                     .style(Self::themed_checkbox_style(accent, p.is_light)),
-                    checkbox(
-                        "Don't use containers for links opened from external apps",
-                        self.config.tabs.exclude_external_links_from_containers,
-                    )
+                    checkbox(self.config.tabs.exclude_external_links_from_containers)
+                        .label("Don't use containers for links opened from external apps")
                     .on_toggle(Message::SettingExcludeExternalContainers)
                     .size(16)
                     .style(Self::themed_checkbox_style(accent, p.is_light)),
@@ -2580,7 +2625,7 @@ impl IxoApp {
             ref_col = ref_col.push(
                 row![
                     text(action).size(13).color(p.text),
-                    Space::with_width(Length::Fill),
+                    Space::new().width(Length::Fill),
                     container(text(keys).size(11.5).color(p.text_muted))
                         .padding([4, 10])
                         .style(move |_| container::Style {

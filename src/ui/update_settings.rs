@@ -680,6 +680,19 @@ impl IxoApp {
                 let _ = self.config.save();
                 Task::none()
             }
+            Message::SettingZeroCopyGpu(v) => {
+                self.config.performance.zero_copy_gpu = v;
+                let _ = self.config.save();
+                self.settings_status_toast = Some(
+                    if v {
+                        "Zero-Copy GPU enabled — restart Ixo to apply"
+                    } else {
+                        "Switched to Compatibility Rendering — restart Ixo to apply"
+                    }
+                    .to_string(),
+                );
+                Task::none()
+            }
             Message::SettingSmoothScrolling(v) => {
                 self.config.performance.smooth_scrolling = v;
                 let _ = self.config.save();

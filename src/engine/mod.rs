@@ -18,7 +18,8 @@ use cef::{
     ImplDevToolsMessageObserver, Registration, WrapDevToolsMessageObserver,
     wrap_app, wrap_client, wrap_context_menu_handler, wrap_display_handler, wrap_download_handler,
     wrap_life_span_handler, wrap_load_handler, wrap_permission_handler, wrap_render_handler,
-    wrap_request_handler, wrap_resource_request_handler, App, BeforeDownloadCallback, Browser,
+    wrap_request_handler, wrap_resource_request_handler, AcceleratedPaintInfo, App,
+    BeforeDownloadCallback, Browser,
     BrowserSettings, Callback, CefString, CefStringList, Client, CommandLine, ContextMenuHandler,
     ContextMenuParams, DisplayHandler, DownloadHandler, DownloadItem, DownloadItemCallback, Frame,
     ImplApp, ImplBeforeDownloadCallback, ImplBrowser, ImplBrowserHost, ImplClient, ImplCommandLine,
@@ -67,6 +68,7 @@ pub enum EngineEvent {
         playing: bool,
     },
     OpenUrlInNewTab(String),
+    OpenInGlance(String),
     DownloadUpdated(DownloadEntry),
     OfferSavePassword {
         origin: String,
@@ -103,11 +105,82 @@ pub enum EngineEvent {
     },
 }
 
-/// Shared BGRA frame buffer written by CEF's `on_paint` and uploaded directly to GPU `Bgra8UnormSrgb` texture.
+#[cfg(target_os = "linux")]
+pub struct AcceleratedPlane {
+    pub fd: std::os::fd::OwnedFd,
+    pub stride: u32,
+    pub offset: u64,
+}
+
+#[cfg(target_os = "linux")]
+pub struct AcceleratedFrame {
+    pub planes: Vec<AcceleratedPlane>,
+    pub format: cef::sys::cef_color_type_t,
+    pub modifier: u64,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[cfg(target_os = "windows")]
+pub struct AcceleratedFrame {
+    pub handle: usize,
+    pub format: cef::sys::cef_color_type_t,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for AcceleratedFrame {
+    fn drop(&mut self) {
+        if self.handle != 0 {
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(
+                    windows::Win32::Foundation::HANDLE(self.handle as isize),
+                );
+            }
+            self.handle = 0;
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub struct AcceleratedFrame {
+    pub io_surface: usize,
+    pub format: cef::sys::cef_color_type_t,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn CFRetain(cf: *const std::ffi::c_void) -> *const std::ffi::c_void;
+    fn CFRelease(cf: *const std::ffi::c_void);
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for AcceleratedFrame {
+    fn drop(&mut self) {
+        if self.io_surface != 0 {
+            unsafe {
+                CFRelease(self.io_surface as *const std::ffi::c_void);
+            }
+            self.io_surface = 0;
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+pub struct AcceleratedFrame {
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Shared frame buffer written by CEF's `on_paint` or `on_accelerated_paint` and rendered to GPU texture.
 pub struct FrameBuffer {
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
+    pub accelerated: Option<AcceleratedFrame>,
     pub generation: u64,
     pub edge_rgb: [f32; 3],
     pub dirty_y_min: u32,
@@ -123,6 +196,7 @@ impl Default for FrameBuffer {
             width: 0,
             height: 0,
             bgra: Vec::new(),
+            accelerated: None,
             generation: 0,
             edge_rgb: [0.055, 0.067, 0.09],
             dirty_y_min: u32::MAX,
@@ -430,14 +504,72 @@ pub fn write_os_clipboard_text(text: &str) {
     }
 }
 
+static ZERO_COPY_GPU_ENABLED: OnceLock<bool> = OnceLock::new();
+
+pub fn is_zero_copy_gpu_enabled() -> bool {
+    *ZERO_COPY_GPU_ENABLED.get_or_init(|| {
+        if !cfg!(any(target_os = "linux", target_os = "windows", target_os = "macos")) {
+            return false;
+        }
+        if let Ok(val) = std::env::var("IXO_ZERO_COPY") {
+            let v = val.trim().to_ascii_lowercase();
+            return !matches!(v.as_str(), "0" | "false" | "off" | "no");
+        }
+        if std::env::var_os("IXO_SOFTWARE_RENDER").is_some() {
+            return false;
+        }
+        let cfg = crate::config::Config::load();
+        cfg.performance.hardware_acceleration && cfg.performance.zero_copy_gpu
+    })
+}
+
 pub fn init_platform_env() {
+    let zero_copy = is_zero_copy_gpu_enabled();
     #[cfg(target_os = "linux")]
-    if std::env::var_os("__NV_DISABLE_EXPLICIT_SYNC").is_none() {
-        std::env::set_var("__NV_DISABLE_EXPLICIT_SYNC", "1");
+    {
+        if std::env::var_os("__NV_DISABLE_EXPLICIT_SYNC").is_none() {
+            std::env::set_var("__NV_DISABLE_EXPLICIT_SYNC", "1");
+        }
+        if zero_copy {
+            if std::env::var_os("WGPU_BACKEND").is_none() {
+                std::env::set_var("WGPU_BACKEND", "vulkan");
+            }
+            // Match Chromium/Wayland's primary iGPU on hybrid laptops (Intel/AMD + NVIDIA)
+            // so DMA-BUF modifiers and memory belong to the same physical GPU.
+            if std::env::var_os("WGPU_POWER_PREF").is_none() {
+                std::env::set_var("WGPU_POWER_PREF", "low");
+            }
+            // Workaround upstream CEF #4313 on AMD/Mesa Wayland (DCC modifier failure).
+            if std::env::var_os("AMD_DEBUG").is_none() {
+                std::env::set_var("AMD_DEBUG", "nodcc");
+            }
+            eprintln!("[ixo][gpu] Render mode: Zero-Copy GPU (Linux Vulkan DMA-BUF, no fallback)");
+        } else {
+            eprintln!("[ixo][gpu] Render mode: Compatibility (CPU->GPU on_paint)");
+        }
     }
     #[cfg(target_os = "windows")]
-    if std::env::var_os("WGPU_BACKEND").is_none() {
-        std::env::set_var("WGPU_BACKEND", "gl");
+    {
+        if std::env::var_os("WGPU_BACKEND").is_none() {
+            if zero_copy {
+                std::env::set_var("WGPU_BACKEND", "dx12");
+            } else {
+                std::env::set_var("WGPU_BACKEND", "gl");
+            }
+        }
+        if zero_copy {
+            eprintln!("[ixo][gpu] Render mode: Zero-Copy GPU (Windows DX12 DXGI, no fallback)");
+        } else {
+            eprintln!("[ixo][gpu] Render mode: Compatibility (OpenGL + CPU->GPU on_paint)");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if zero_copy {
+            eprintln!("[ixo][gpu] Render mode: Zero-Copy GPU (macOS Metal IOSurface, no fallback)");
+        } else {
+            eprintln!("[ixo][gpu] Render mode: Compatibility (CPU->GPU on_paint)");
+        }
     }
 }
 
@@ -457,12 +589,43 @@ wrap_app! {
             if let Some(cmd) = command_line {
                 let cfg = crate::config::Config::load();
                 cmd.append_switch(Some(&CefString::from("enable-smooth-scrolling")));
+                if cfg.appearance.theme != "light" {
+                    cmd.append_switch(Some(&CefString::from("force-dark-mode")));
+                }
+                if cfg.performance.hardware_acceleration
+                    && std::env::var_os("IXO_SOFTWARE_RENDER").is_none()
+                {
+                    cmd.append_switch(Some(&CefString::from("enable-gpu-rasterization")));
+                    cmd.append_switch(Some(&CefString::from("enable-zero-copy")));
+                }
                 if cfg!(target_os = "linux") && !cef_sandbox_enabled() {
                     cmd.append_switch(Some(&CefString::from("disable-gpu-sandbox")));
                 }
                 #[cfg(target_os = "linux")]
                 {
-                    cmd.append_switch(Some(&CefString::from("disable-vulkan")));
+                    if is_zero_copy_gpu_enabled() {
+                        cmd.append_switch_with_value(
+                            Some(&CefString::from("use-gl")),
+                            Some(&CefString::from("angle")),
+                        );
+                        cmd.append_switch_with_value(
+                            Some(&CefString::from("use-angle")),
+                            Some(&CefString::from("gl-egl")),
+                        );
+                        let ozone = std::env::var("IXO_OZONE").unwrap_or_else(|_| {
+                            if std::env::var_os("DISPLAY").is_some() {
+                                "x11".to_string()
+                            } else {
+                                "wayland".to_string()
+                            }
+                        });
+                        cmd.append_switch_with_value(
+                            Some(&CefString::from("ozone-platform")),
+                            Some(&CefString::from(ozone.as_str())),
+                        );
+                    } else {
+                        cmd.append_switch(Some(&CefString::from("disable-vulkan")));
+                    }
                     cmd.append_switch(Some(&CefString::from("disable-accelerated-video-decode")));
                     cmd.append_switch_with_value(
                         Some(&CefString::from("disable-features")),
@@ -1209,6 +1372,13 @@ wrap_display_handler! {
                 }
                 return 1;
             }
+            if let Some(glance_url) = text.strip_prefix("__IXO_GLANCE__:") {
+                let trimmed = glance_url.trim();
+                if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+                    let _ = self.tx.send(EngineEvent::OpenInGlance(trimmed.to_string()));
+                }
+                return 1;
+            }
             if let Some(clip_payload) = text.strip_prefix("__IXO_CLIP__:") {
                 if let Ok(clip_text) = serde_json::from_str::<String>(clip_payload) {
                     if !clip_text.is_empty() {
@@ -1490,6 +1660,13 @@ wrap_render_handler! {
             width: c_int,
             height: c_int,
         ) {
+            if is_zero_copy_gpu_enabled() {
+                static LOGGED_ON_PAINT: AtomicBool = AtomicBool::new(false);
+                if !LOGGED_ON_PAINT.swap(true, Ordering::Relaxed) {
+                    eprintln!("[ixo][gpu] WARNING: CEF invoked on_paint while Zero-Copy GPU mode is active (ignoring CPU frame; no fallback)");
+                }
+                return;
+            }
             if type_ == PaintElementType::VIEW {
                 if let Ok(mut fb) = self.frame.lock() {
                     if fb.update_from_bgra(buffer, width, height, dirty_rects) {
@@ -1510,6 +1687,134 @@ wrap_render_handler! {
                             }
                         }
                     }
+                }
+            }
+        }
+
+        fn on_accelerated_paint(
+            &self,
+            _browser: Option<&mut Browser>,
+            type_: PaintElementType,
+            _dirty_rects: Option<&[Rect]>,
+            info: Option<&AcceleratedPaintInfo>,
+        ) {
+            if type_ != PaintElementType::VIEW || !is_zero_copy_gpu_enabled() {
+                return;
+            }
+            let Some(info) = info else {
+                return;
+            };
+            let w = info.extra.coded_size.width as u32;
+            let h = info.extra.coded_size.height as u32;
+            if w == 0 || h == 0 {
+                return;
+            }
+
+            #[cfg(target_os = "linux")]
+            let accel_opt: Option<AcceleratedFrame> = {
+                use std::os::fd::BorrowedFd;
+                let mut planes = Vec::with_capacity(info.plane_count as usize);
+                let mut ok = info.plane_count > 0;
+                for p in info.planes.get(..info.plane_count as usize).unwrap_or_default() {
+                    if p.fd < 0 || p.stride == 0 {
+                        ok = false;
+                        break;
+                    }
+                    match unsafe { BorrowedFd::borrow_raw(p.fd) }.try_clone_to_owned() {
+                        Ok(owned_fd) => planes.push(AcceleratedPlane {
+                            fd: owned_fd,
+                            stride: p.stride,
+                            offset: p.offset,
+                        }),
+                        Err(err) => {
+                            eprintln!("[ixo][gpu] Failed to dup DMA-BUF fd: {err}");
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if ok && !planes.is_empty() {
+                    Some(AcceleratedFrame {
+                        planes,
+                        format: *info.format.as_ref(),
+                        modifier: info.modifier,
+                        width: w,
+                        height: h,
+                    })
+                } else {
+                    None
+                }
+            };
+
+            #[cfg(target_os = "windows")]
+            let accel_opt: Option<AcceleratedFrame> = {
+                use windows::Win32::Foundation::{
+                    DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE,
+                };
+                use windows::Win32::System::Threading::GetCurrentProcess;
+                if info.shared_texture_handle.is_null() {
+                    None
+                } else {
+                    let mut dup = HANDLE::default();
+                    let proc = unsafe { GetCurrentProcess() };
+                    let res = unsafe {
+                        DuplicateHandle(
+                            proc,
+                            HANDLE(info.shared_texture_handle as isize),
+                            proc,
+                            &mut dup,
+                            0,
+                            false,
+                            DUPLICATE_SAME_ACCESS,
+                        )
+                    };
+                    if res.is_ok() && dup.0 != 0 {
+                        Some(AcceleratedFrame {
+                            handle: dup.0 as usize,
+                            format: *info.format.as_ref(),
+                            width: w,
+                            height: h,
+                        })
+                    } else {
+                        eprintln!("[ixo][gpu] Failed to duplicate Windows shared texture handle");
+                        None
+                    }
+                }
+            };
+
+            #[cfg(target_os = "macos")]
+            let accel_opt: Option<AcceleratedFrame> = {
+                if info.shared_texture_io_surface.is_null() {
+                    None
+                } else {
+                    unsafe {
+                        CFRetain(info.shared_texture_io_surface);
+                    }
+                    Some(AcceleratedFrame {
+                        io_surface: info.shared_texture_io_surface as usize,
+                        format: *info.format.as_ref(),
+                        width: w,
+                        height: h,
+                    })
+                }
+            };
+
+            #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+            let accel_opt: Option<AcceleratedFrame> = None;
+
+            if let Some(accel) = accel_opt {
+                static LOGGED_FIRST: AtomicBool = AtomicBool::new(false);
+                if !LOGGED_FIRST.swap(true, Ordering::Relaxed) {
+                    eprintln!("[ixo][gpu] First Zero-Copy frame received from CEF ({w}x{h})");
+                }
+                if let Ok(mut fb) = self.frame.lock() {
+                    fb.width = w;
+                    fb.height = h;
+                    fb.accelerated = Some(accel);
+                    fb.generation = fb.generation.wrapping_add(1);
+                    self.frame_gen.store(fb.generation, Ordering::Release);
+                    FRAME_READY.store(true, Ordering::Release);
+                    FRAME_WAKER.wake();
                 }
             }
         }
@@ -1625,6 +1930,10 @@ wrap_life_span_handler! {
                         let _ = self.tx.send(EngineEvent::AdBlocked { tab_id: self.tab_id, count: c });
                         return 1;
                     }
+                }
+                if target_disposition == WindowOpenDisposition::NEW_WINDOW && user_gesture != 0 {
+                    let _ = self.tx.send(EngineEvent::OpenInGlance(s));
+                    return 1;
                 }
                 let _ = self.tx.send(EngineEvent::OpenUrlInNewTab(s));
                 return 1;
@@ -1795,6 +2104,21 @@ wrap_load_handler! {
                         }
                         setInterval(checkAudio, 1500);
                         checkAudio();
+                    }
+                    if (!window.__ixoGlanceHooked) {
+                        window.__ixoGlanceHooked = true;
+                        document.addEventListener('click', function(e) {
+                            if (!e.shiftKey || e.button !== 0 || e.ctrlKey || e.metaKey || e.altKey) return;
+                            var el = e.target;
+                            while (el && el.tagName !== 'A') el = el.parentElement;
+                            if (!el || !el.href) return;
+                            var href = el.href;
+                            if (href.startsWith('http://') || href.startsWith('https://')) {
+                                e.preventDefault();
+                                e.stopImmediatePropagation();
+                                (window.__ixoLog || console.log)('__IXO_GLANCE__:' + href);
+                            }
+                        }, true);
                     }
                 })();"#,
             );
@@ -2341,6 +2665,39 @@ fn build_notification_bridge_js(host: &str) -> String {
     )
 }
 
+/// Lightweight cloneable handle for forwarding high-frequency mouse/wheel input directly
+/// from `CefViewport::update` to `CefBrowserHost` without triggering Iced chrome `view()` rebuilds.
+#[derive(Clone)]
+pub struct DirectInputHandle {
+    browser: Arc<Mutex<Option<SendBrowser>>>,
+}
+
+impl DirectInputHandle {
+    pub fn send_mouse_move(&self, x: i32, y: i32, modifiers: u32, leave: bool) {
+        if let Ok(guard) = self.browser.lock() {
+            if let Some(ref sb) = *guard {
+                if let Some(host) = sb.0.host() {
+                    let me = MouseEvent { x, y, modifiers };
+                    host.send_mouse_move_event(Some(&me), if leave { 1 } else { 0 });
+                }
+            }
+        }
+    }
+
+    pub fn send_mouse_wheel(&self, x: i32, y: i32, dx: i32, dy: i32, modifiers: u32) {
+        if let Ok(guard) = self.browser.lock() {
+            if let Some(ref sb) = *guard {
+                if let Some(host) = sb.0.host() {
+                    let me = MouseEvent { x, y, modifiers };
+                    host.send_mouse_wheel_event(Some(&me), dx, dy);
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        pump_cef_once();
+    }
+}
+
 pub struct CefTabHandle {
     pub tab_id: u64,
     browser: Arc<Mutex<Option<SendBrowser>>>,
@@ -2368,12 +2725,15 @@ impl CefTabHandle {
         let frame_gen = Arc::new(AtomicU64::new(0));
 
         #[cfg(target_os = "windows")]
-        let window_info =
+        let mut window_info =
             WindowInfo::default().set_as_windowless(cef::sys::HWND(std::ptr::null_mut()));
         #[cfg(target_os = "macos")]
-        let window_info = WindowInfo::default().set_as_windowless(std::ptr::null_mut());
+        let mut window_info = WindowInfo::default().set_as_windowless(std::ptr::null_mut());
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        let window_info = WindowInfo::default().set_as_windowless(0);
+        let mut window_info = WindowInfo::default().set_as_windowless(0);
+        if is_zero_copy_gpu_enabled() {
+            window_info.shared_texture_enabled = 1;
+        }
         let render_handler =
             IxoRenderHandler::new(size_slot.clone(), frame.clone(), frame_gen.clone());
         let context_menu_handler = IxoContextMenuHandler::new(tab_id, tx.clone());
@@ -2427,6 +2787,12 @@ impl CefTabHandle {
     pub fn frame_buffer(&self) -> Arc<Mutex<FrameBuffer>> {
         let _ = self.frame_gen.load(Ordering::Relaxed);
         self.frame.clone()
+    }
+
+    pub fn direct_input(&self) -> DirectInputHandle {
+        DirectInputHandle {
+            browser: self.browser.clone(),
+        }
     }
 
     pub fn resize(&self, w: i32, h: i32) {
@@ -2715,7 +3081,15 @@ impl CefTabHandle {
     pub fn set_windowless_frame_rate(&self, fps: i32) {
         self.with_browser(|b| {
             if let Some(host) = b.host() {
-                host.set_windowless_frame_rate(fps.clamp(15, 240));
+                host.set_windowless_frame_rate(fps.clamp(5, 240));
+            }
+        });
+    }
+
+    pub fn invalidate_view(&self) {
+        self.with_browser(|b| {
+            if let Some(host) = b.host() {
+                host.invalidate(PaintElementType::VIEW);
             }
         });
     }

@@ -1,6 +1,5 @@
 use std::time::Instant;
 
-use iced::widget::text_input;
 use iced::{clipboard, Task};
 
 use crate::config::ShortcutConfig;
@@ -39,12 +38,12 @@ impl IxoApp {
                 if !was_focused {
                     self.url_selected_all = true;
                     Task::batch([
-                        text_input::focus(self.url_input_id.clone()),
-                        text_input::select_all(self.url_input_id.clone()),
+                        iced::widget::operation::focus(self.url_input_id.clone()),
+                        iced::widget::operation::select_all(self.url_input_id.clone()),
                     ])
                 } else {
                     self.url_selected_all = false;
-                    text_input::focus(self.url_input_id.clone())
+                    iced::widget::operation::focus(self.url_input_id.clone())
                 }
             }
             Message::UrlSubmitted => {
@@ -55,13 +54,13 @@ impl IxoApp {
                 if self.suggest_open && !items.is_empty() {
                     let idx = self.suggest_selected.min(items.len() - 1);
                     let _ = self.update(Message::ActivateSuggestion(idx));
-                    return Ok(text_input::focus(text_input::Id::new("__ixo_unfocus__")));
+                    return Ok(iced::widget::operation::focus(iced::widget::Id::new("__ixo_unfocus__")));
                 }
                 let q = self.url_input.clone();
                 if !q.trim().is_empty() {
                     self.navigate_active(&q);
                 }
-                text_input::focus(text_input::Id::new("__ixo_unfocus__"))
+                iced::widget::operation::focus(iced::widget::Id::new("__ixo_unfocus__"))
             }
             Message::ActivateSuggestion(idx) => {
                 let items = self.build_suggestions();
@@ -175,12 +174,12 @@ impl IxoApp {
                     self.url_focused = false;
                     self.url_selected_all = false;
                     self.suggest_open = false;
-                    text_input::focus(text_input::Id::new("__ixo_unfocus__"))
+                    iced::widget::operation::focus(iced::widget::Id::new("__ixo_unfocus__"))
                 } else {
                     self.url_focused = true;
                     self.viewport_focused = false;
                     self.split_focused = false;
-                    text_input::focus(self.url_input_id.clone())
+                    iced::widget::operation::focus(self.url_input_id.clone())
                 }
             }
             Message::SelectSearchEngine(tmpl) => {
@@ -199,7 +198,7 @@ impl IxoApp {
                     self.url_focused = true;
                     self.viewport_focused = false;
                     self.split_focused = false;
-                    text_input::focus(self.url_input_id.clone())
+                    iced::widget::operation::focus(self.url_input_id.clone())
                 }
             }
             Message::ToggleSiteShieldPopover => {
@@ -469,7 +468,7 @@ impl IxoApp {
             Message::OpenFindBar => {
                 self.app_menu_open = false;
                 self.find_bar_open = true;
-                text_input::focus(self.find_input_id.clone())
+                iced::widget::operation::focus(self.find_input_id.clone())
             }
             Message::CloseFindBar => {
                 self.find_bar_open = false;
@@ -990,8 +989,8 @@ impl IxoApp {
                     self.viewport_focused = false;
                     self.split_focused = false;
                     return Ok(Task::batch([
-                        text_input::focus(self.url_input_id.clone()),
-                        text_input::select_all(self.url_input_id.clone()),
+                        iced::widget::operation::focus(self.url_input_id.clone()),
+                        iced::widget::operation::select_all(self.url_input_id.clone()),
                     ]));
                 }
                 Task::none()
@@ -1017,7 +1016,7 @@ impl IxoApp {
             Message::UrlBarClipboardPaste(Some(txt)) => {
                 self.url_input = txt.trim().to_string();
                 self.url_focused = true;
-                text_input::focus(self.url_input_id.clone())
+                iced::widget::operation::focus(self.url_input_id.clone())
             }
             Message::UrlBarClipboardPaste(None) => Task::none(),
             Message::UrlBarClipboardPasteAndGo(Some(txt)) => {
@@ -1033,15 +1032,15 @@ impl IxoApp {
             Message::UrlBarDelete => {
                 self.chrome_ctx_menu = None;
                 self.url_input.clear();
-                text_input::focus(self.url_input_id.clone())
+                iced::widget::operation::focus(self.url_input_id.clone())
             }
             Message::UrlBarSelectAll => {
                 self.chrome_ctx_menu = None;
                 self.url_focused = true;
                 self.url_selected_all = true;
                 Task::batch([
-                    text_input::focus(self.url_input_id.clone()),
-                    text_input::select_all(self.url_input_id.clone()),
+                    iced::widget::operation::focus(self.url_input_id.clone()),
+                    iced::widget::operation::select_all(self.url_input_id.clone()),
                 ])
             }
             Message::ToggleBookmarksToolbar => {

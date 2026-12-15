@@ -37,6 +37,55 @@ impl TabManager {
         })
     }
 
+    pub fn reserve_tab_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    /// Promotes a live Glance preview directly into the tab list next to the active tab
+    /// using its existing tab ID and live `CefTabHandle` (zero reload).
+    pub fn promote_live_tab(
+        &mut self,
+        id: u64,
+        url: String,
+        title: String,
+        webview: Option<crate::engine::CefTabHandle>,
+        can_go_back: bool,
+        can_go_forward: bool,
+        is_loading: bool,
+    ) -> (u64, Vec<u64>) {
+        if self.next_id <= id {
+            self.next_id = id + 1;
+        }
+        if let Some(active_id) = self.active_tab_id {
+            if let Some(active_tab) = self.get_tab_mut(active_id) {
+                active_tab.mark_idle();
+            }
+        }
+        let mut tab = Tab::new(id, url);
+        if !title.is_empty() {
+            tab.title = title;
+        }
+        tab.webview = webview;
+        tab.can_go_back = can_go_back;
+        tab.can_go_forward = can_go_forward;
+        tab.is_loading = is_loading;
+        tab.mark_active();
+
+        if let Some(pos) = self
+            .active_tab_id
+            .and_then(|aid| self.tabs.iter().position(|t| t.id == aid))
+        {
+            self.tabs.insert((pos + 1).min(self.tabs.len()), tab);
+        } else {
+            self.tabs.push(tab);
+        }
+        self.active_tab_id = Some(id);
+        let hibernated = self.enforce_hibernation_limit();
+        (id, hibernated)
+    }
+
     /// Creates a new tab, marks it active, and hibernates any excess inactive tabs.
     /// Returns a tuple of (new_tab_id, Vec<hibernated_tab_ids>).
     pub fn create_tab(&mut self, url: impl Into<String>) -> (u64, Vec<u64>) {
@@ -520,5 +569,56 @@ mod tests {
         assert!(manager.get_tab(other_id).unwrap().is_sleeping());
         assert!(manager.is_url_protected_from_hibernation("https://canary.discord.com/channels/@me"));
         assert!(!manager.is_url_protected_from_hibernation("https://notdiscord.com/"));
+    }
+
+    #[test]
+    fn test_glance_reserve_id_and_zero_reload_promotion() {
+        let mut manager = TabManager::new(3);
+        let (t1, _) = manager.create_tab("https://example.com/");
+        let (t2, _) = manager.create_tab("https://example.org/");
+        let _ = manager.switch_to_tab(t1);
+
+        // Opening Glance reserves an ID without mutating the tab bar
+        let glance_id = manager.reserve_tab_id();
+        assert_eq!(manager.tab_count(), 2);
+        assert_eq!(manager.active_tab_id, Some(t1));
+
+        // Expanding Glance promotes the live tab directly next to the active tab with the same ID
+        let (promoted_id, _) = manager.promote_live_tab(
+            glance_id,
+            "https://example.net/article".to_string(),
+            "Preview Article".to_string(),
+            None,
+            true,
+            false,
+            false,
+        );
+        assert_eq!(promoted_id, glance_id);
+        assert_eq!(manager.tab_count(), 3);
+        assert_eq!(manager.active_tab_id, Some(glance_id));
+        assert_eq!(manager.tabs[0].id, t1);
+        assert_eq!(manager.tabs[1].id, glance_id);
+        assert_eq!(manager.tabs[2].id, t2);
+        let promoted = manager.get_tab(glance_id).unwrap();
+        assert_eq!(promoted.title, "Preview Article");
+        assert!(promoted.can_go_back);
+        assert!(!promoted.can_go_forward);
+        assert_eq!(promoted.state, TabState::Active);
+    }
+
+    #[test]
+    fn test_glance_close_leaves_tab_manager_untouched() {
+        let mut manager = TabManager::new(3);
+        let (t1, _) = manager.create_tab("https://example.com/");
+        let glance_id = manager.reserve_tab_id();
+
+        // Dismissing Glance without promoting leaves tab list & active tab untouched
+        assert!(manager.get_tab(glance_id).is_none());
+        assert_eq!(manager.tab_count(), 1);
+        assert_eq!(manager.active_tab_id, Some(t1));
+
+        // Subsequent new tabs never collide with the reserved Glance ID
+        let (t2, _) = manager.create_tab("https://example.org/");
+        assert!(t2 > glance_id);
     }
 }

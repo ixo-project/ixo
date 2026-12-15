@@ -38,7 +38,7 @@ impl IxoApp {
             let is_active = active_id == Some(tab.id);
             let tid = tab.id;
             let pill: Element<'_, Message> = if dragged_tid == Some(tid) {
-                container(Space::new(Length::Fixed(34.0), Length::Fixed(30.0)))
+                container(Space::new().width(Length::Fixed(34.0)).height(Length::Fixed(30.0)))
                     .style(move |_| container::Style {
                         background: Some(Background::Color(Color::from_rgba(
                             accent.r, accent.g, accent.b, 0.07,
@@ -93,7 +93,7 @@ impl IxoApp {
             let is_hovered = self.hovered_tab == Some(tab.id);
             let tid = tab.id;
             if dragged_tid == Some(tid) {
-                let slot = container(Space::new(Length::Fixed(reg_w), Length::Fixed(30.0)))
+                let slot = container(Space::new().width(Length::Fixed(reg_w)).height(Length::Fixed(30.0)))
                     .style(move |_| container::Style {
                         background: Some(Background::Color(Color::from_rgba(
                             accent.r, accent.g, accent.b, 0.07,
@@ -225,7 +225,7 @@ impl IxoApp {
             .on_right_press(Message::OpenChromeMenu(ChromeContextMenu::NewTabBtn)),
         );
 
-        let drag_gap = mouse_area(Space::new(Length::Fill, Length::Fixed(30.0)))
+        let drag_gap = mouse_area(Space::new().width(Length::Fill).height(Length::Fixed(30.0)))
             .on_press(Message::DragWindow)
             .on_right_press(Message::OpenChromeMenu(ChromeContextMenu::SidebarEmpty));
 
@@ -500,10 +500,10 @@ impl IxoApp {
         .on_press(Message::UrlBarFocused)
         .on_right_press(Message::OpenChromeMenu(ChromeContextMenu::UrlBar));
 
-        let drag_spacer_l = mouse_area(Space::new(Length::FillPortion(1), Length::Fixed(30.0)))
+        let drag_spacer_l = mouse_area(Space::new().width(Length::FillPortion(1)).height(Length::Fixed(30.0)))
             .on_press(Message::DragWindow)
             .on_right_press(Message::OpenChromeMenu(ChromeContextMenu::Topbar));
-        let drag_spacer_r = mouse_area(Space::new(Length::FillPortion(1), Length::Fixed(30.0)))
+        let drag_spacer_r = mouse_area(Space::new().width(Length::FillPortion(1)).height(Length::Fixed(30.0)))
             .on_press(Message::DragWindow)
             .on_right_press(Message::OpenChromeMenu(ChromeContextMenu::Topbar));
 
@@ -895,7 +895,7 @@ impl IxoApp {
 
             let rail = column![
                 top_tools,
-                mouse_area(Space::new(Length::Fill, Length::Fill))
+                mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
                     .on_right_press(Message::OpenChromeMenu(ChromeContextMenu::SidebarEmpty)),
                 gear_btn,
             ]
@@ -934,7 +934,7 @@ impl IxoApp {
                     let is_active = active_id == Some(tab.id);
                     let tid = tab.id;
                     if dragged_tid == Some(tid) {
-                        let slot = container(Space::new(Length::Fill, Length::Fixed(34.0)))
+                        let slot = container(Space::new().width(Length::Fill).height(Length::Fixed(34.0)))
                             .width(Length::Fill)
                             .height(Length::Fixed(34.0))
                             .style(move |_| container::Style {
@@ -993,7 +993,7 @@ impl IxoApp {
                     let is_active = active_id == Some(tab.id);
                     let tid = tab.id;
                     if dragged_tid == Some(tid) {
-                        let slot = container(Space::new(Length::Fill, Length::Fixed(34.0)))
+                        let slot = container(Space::new().width(Length::Fill).height(Length::Fixed(34.0)))
                             .width(Length::Fill)
                             .height(Length::Fixed(34.0))
                             .style(move |_| container::Style {
@@ -1050,7 +1050,7 @@ impl IxoApp {
             }
 
             // Sleek 2px thin Accent divider
-            let divider_line = container(Space::new(Length::Fill, Length::Fixed(2.0))).style(move |_| {
+            let divider_line = container(Space::new().width(Length::Fill).height(Length::Fixed(2.0))).style(move |_| {
                 container::Style {
                     background: Some(Background::Color(Color::from_rgba(
                         accent.r, accent.g, accent.b, 0.72,
@@ -1102,7 +1102,7 @@ impl IxoApp {
 
             if is_compact {
                 if dragged_tid == Some(tid) {
-                    let slot = container(Space::new(Length::Fill, Length::Fixed(40.0)))
+                    let slot = container(Space::new().width(Length::Fill).height(Length::Fixed(40.0)))
                         .width(Length::Fill)
                         .height(Length::Fixed(40.0))
                         .style(move |_| container::Style {
@@ -1164,7 +1164,7 @@ impl IxoApp {
                 if let Some(cp) = container_profile {
                     let c_col = icons::parse_hex_color(&cp.color_hex);
                     let dot = container(
-                        container(Space::new(Length::Fixed(6.0), Length::Fixed(6.0))).style(
+                        container(Space::new().width(Length::Fixed(6.0)).height(Length::Fixed(6.0))).style(
                             move |_| container::Style {
                                 background: Some(Background::Color(c_col)),
                                 border: Border {
@@ -1268,7 +1268,7 @@ impl IxoApp {
                 list = list.push(compact_ma);
             } else {
                 if dragged_tid == Some(tid) {
-                    let slot = container(Space::new(Length::Fill, Length::Fixed(34.0)))
+                    let slot = container(Space::new().width(Length::Fill).height(Length::Fixed(34.0)))
                         .width(Length::Fill)
                         .height(Length::Fixed(34.0))
                         .style(move |_| container::Style {
@@ -1290,7 +1290,7 @@ impl IxoApp {
                 if let Some(cp) = container_profile {
                     let c_col = icons::parse_hex_color(&cp.color_hex);
                     title_row = title_row.push(
-                        container(Space::new(Length::Fixed(3.0), Length::Fixed(14.0))).style(
+                        container(Space::new().width(Length::Fixed(3.0)).height(Length::Fixed(14.0))).style(
                             move |_| container::Style {
                                 background: Some(Background::Color(c_col)),
                                 border: Border {
@@ -1583,7 +1583,7 @@ impl IxoApp {
             .style(move |_, status| text_input::Style {
                 background: Background::Color(p.input_bg),
                 border: Border {
-                    color: if matches!(status, text_input::Status::Focused) {
+                    color: if matches!(status, text_input::Status::Focused { .. }) {
                         accent
                     } else {
                         p.border
@@ -1761,7 +1761,7 @@ impl IxoApp {
         column![
             row![
                 text("Bookmarks").size(14.5).color(p.text),
-                Space::with_width(Length::Fill),
+                Space::new().width(Length::Fill),
                 Self::svg_btn(self.icons.close.clone(), 12.0, Message::CloseDrawer, true),
             ]
             .align_y(Alignment::Center),

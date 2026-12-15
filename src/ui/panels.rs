@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use iced::widget::{
-    button, checkbox, column, container, horizontal_rule, image, mouse_area, row, scrollable, text,
+    button, checkbox, column, container, image, mouse_area, row, rule, scrollable, text,
     text_input, Space,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length};
@@ -74,7 +74,7 @@ impl IxoApp {
             ActiveDrawer::History => self.view_history_drawer_inner(),
             ActiveDrawer::Passwords => self.view_passwords_drawer_inner(),
             ActiveDrawer::Customize => self.view_customize_drawer_inner(),
-            ActiveDrawer::None => Space::new(Length::Fill, Length::Fill).into(),
+            ActiveDrawer::None => Space::new().width(Length::Fill).height(Length::Fill).into(),
         };
 
         let p = self.palette();
@@ -104,7 +104,7 @@ impl IxoApp {
         let accent = self.ui_accent();
         let tool_row = |ico: image::Handle, label: &'static str, val: bool, msg: fn(bool) -> Message| {
             row![
-                checkbox("", val)
+                checkbox(val)
                     .on_toggle(msg)
                     .size(16)
                     .style(Self::themed_checkbox_style(accent, p.is_light)),
@@ -118,13 +118,13 @@ impl IxoApp {
         column![
             row![
                 text("Customize sidebar").size(14).color(p.text),
-                Space::with_width(Length::Fill),
+                Space::new().width(Length::Fill),
                 Self::svg_btn(self.icons.close.clone(), 12.0, Message::CloseDrawer, true),
             ]
             .align_y(Alignment::Center),
-            Space::with_height(4),
+            Space::new().height(4),
             text("Settings").size(12.5).color(p.text_muted),
-            checkbox("Vertical tabs", is_vert)
+            checkbox(is_vert).label("Vertical tabs")
                 .on_toggle(|v| {
                     Message::SettingSidebarLayout(
                         if v {
@@ -140,12 +140,12 @@ impl IxoApp {
                 .style(Self::themed_checkbox_style(accent, p.is_light)),
             container(
                 column![
-                    checkbox("Expand sidebar on hover", self.config.sidebar.expand_on_hover)
+                    checkbox(self.config.sidebar.expand_on_hover).label("Expand sidebar on hover")
                         .on_toggle(Message::SettingSidebarHoverExpand)
                         .size(16)
                         .text_size(13)
                         .style(Self::themed_checkbox_style(accent, p.is_light)),
-                    checkbox("Hide tabs and sidebar", is_hidden)
+                    checkbox(is_hidden).label("Hide tabs and sidebar")
                         .on_toggle(Message::SettingSidebarHide)
                         .size(16)
                         .text_size(13)
@@ -159,12 +159,12 @@ impl IxoApp {
                 right: 0.0,
                 bottom: 0.0,
             }),
-            checkbox("Move sidebar to the right", self.config.sidebar.position_right)
+            checkbox(self.config.sidebar.position_right).label("Move sidebar to the right")
                 .on_toggle(Message::SettingSidebarRight)
                 .size(16)
                 .text_size(13)
                 .style(Self::themed_checkbox_style(accent, p.is_light)),
-            Space::with_height(10),
+            Space::new().height(10),
             text("Tools").size(12.5).color(p.text_muted),
             tool_row(
                 self.icons.star.clone(),
@@ -190,8 +190,8 @@ impl IxoApp {
                 self.config.sidebar.show_downloads,
                 Message::SettingSidebarToolDownloads,
             ),
-            Space::with_height(Length::Fill),
-            container(Space::new(Length::Fill, Length::Fixed(1.0))).style(move |_| container::Style {
+            Space::new().height(Length::Fill),
+            container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(move |_| container::Style {
                 background: Some(Background::Color(p.divider)),
                 ..container::Style::default()
             }),
@@ -237,7 +237,7 @@ impl IxoApp {
             .style(move |_, status| text_input::Style {
                 background: Background::Color(p.input_bg),
                 border: Border {
-                    color: if matches!(status, text_input::Status::Focused) {
+                    color: if matches!(status, text_input::Status::Focused { .. }) {
                         accent
                     } else {
                         p.border
@@ -296,7 +296,7 @@ impl IxoApp {
                             .size(12.5)
                             .color(p.text)
                             .wrapping(text::Wrapping::None),
-                        Space::with_width(Length::Fill),
+                        Space::new().width(Length::Fill),
                         text(h.visited_at.clone()).size(11).color(p.text_muted),
                     ]
                     .spacing(8)
@@ -324,7 +324,7 @@ impl IxoApp {
         column![
             row![
                 text("History").size(14.5).color(p.text),
-                Space::with_width(Length::Fill),
+                Space::new().width(Length::Fill),
                 Self::svg_btn(self.icons.close.clone(), 12.0, Message::CloseDrawer, true),
             ]
             .spacing(4)
@@ -378,11 +378,11 @@ impl IxoApp {
             return column![
                 row![
                     text("Passwords").size(15).color(p.text),
-                    Space::with_width(Length::Fill),
+                    Space::new().width(Length::Fill),
                     Self::svg_btn(self.icons.close.clone(), 12.0, Message::CloseDrawer, true),
                 ]
                 .align_y(Alignment::Center),
-                Space::with_height(24),
+                Space::new().height(24),
                 text("Vault Locked").size(14).color(p.text),
                 text("Enter your Primary Password to view saved logins.")
                     .size(12)
@@ -412,7 +412,7 @@ impl IxoApp {
             .style(move |_, status| text_input::Style {
                 background: Background::Color(p.input_bg),
                 border: Border {
-                    color: if matches!(status, text_input::Status::Focused) {
+                    color: if matches!(status, text_input::Status::Focused { .. }) {
                         accent
                     } else {
                         p.border
@@ -461,7 +461,7 @@ impl IxoApp {
                     column![
                         row![
                             text(host).size(12.5).color(p.text),
-                            Space::with_width(Length::Fill),
+                            Space::new().width(Length::Fill),
                             Self::svg_btn(
                                 self.icons.close_tab.clone(),
                                 10.0,
@@ -472,7 +472,7 @@ impl IxoApp {
                         .align_y(Alignment::Center),
                         row![
                             text(entry.username.clone()).size(11.5).color(p.text_muted),
-                            Space::with_width(Length::Fill),
+                            Space::new().width(Length::Fill),
                             button(text("Copy").size(10.5).color(accent))
                                 .on_press(Message::CopyText(entry.username.clone()))
                                 .padding([2, 6])
@@ -484,7 +484,7 @@ impl IxoApp {
                         .align_y(Alignment::Center),
                         row![
                             text(pw_text).size(11.5).color(p.text),
-                            Space::with_width(Length::Fill),
+                            Space::new().width(Length::Fill),
                             button(text(if revealed { "Hide" } else { "Show" }).size(10.5).color(p.text_muted))
                                 .on_press(Message::ToggleRevealPassword(id))
                                 .padding([2, 5])
@@ -522,7 +522,7 @@ impl IxoApp {
         let mut col = column![
             row![
                 text("Passwords").size(15).color(p.text),
-                Space::with_width(Length::Fill),
+                Space::new().width(Length::Fill),
                 button(text("+ Add").size(11.5).color(accent))
                     .on_press(Message::ToggleAddPassword)
                     .padding([3, 8])
@@ -687,7 +687,7 @@ impl IxoApp {
                 container(text("Downloads").size(13.5).color(p.text))
                     .padding([2, 4]),
                 list,
-                container(Space::new(Length::Fill, Length::Fixed(1.0))).style(move |_| container::Style {
+                container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(move |_| container::Style {
                     background: Some(Background::Color(p.divider)),
                     ..container::Style::default()
                 }),
@@ -784,7 +784,7 @@ impl IxoApp {
                 .clamp(1.0, 100.0)
                 .round() as u16;
             let rem = 100u16.saturating_sub(pct);
-            let mut track_row = row![container(Space::new(Length::Fill, Length::Fixed(4.0)))
+            let mut track_row = row![container(Space::new().width(Length::Fill).height(Length::Fixed(4.0)))
                 .width(Length::FillPortion(pct))
                 .style(move |_| container::Style {
                     background: Some(Background::Color(accent)),
@@ -795,7 +795,7 @@ impl IxoApp {
                     ..container::Style::default()
                 })];
             if rem > 0 {
-                track_row = track_row.push(Space::with_width(Length::FillPortion(rem)));
+                track_row = track_row.push(Space::new().width(Length::FillPortion(rem)));
             }
             let bar = container(track_row)
                 .width(Length::Fill)
@@ -926,7 +926,7 @@ impl IxoApp {
         let body = column![
             row![
                 text("Downloads").size(24).color(p.text),
-                Space::with_width(Length::Fill),
+                Space::new().width(Length::Fill),
                 button(text("Open Downloads Folder").size(12.5).color(p.text))
                     .on_press(Message::OpenDownloadsFolder)
                     .padding([8, 14])
@@ -1003,7 +1003,7 @@ impl IxoApp {
                 row![
                     self.tab_visual(&h.url, false, 16.0),
                     text(h.title.clone()).size(13).color(p.text),
-                    Space::with_width(Length::Fill),
+                    Space::new().width(Length::Fill),
                     text(h.visited_at.clone()).size(11.5).color(p.text_muted),
                 ]
                 .spacing(10)
@@ -1031,7 +1031,7 @@ impl IxoApp {
         let body = column![
             row![
                 text("History").size(24).color(p.text),
-                Space::with_width(Length::Fill),
+                Space::new().width(Length::Fill),
                 text_input("Search history...", &self.history_search)
                     .on_input(Message::HistorySearchChanged)
                     .padding([8, 12])
@@ -1107,7 +1107,7 @@ impl IxoApp {
                 item("Show in Folder", Message::RevealDownload(path.clone())),
                 item("Go To Download Page", Message::OpenShortcut(url.clone())),
                 item("Copy Download Link", Message::CopyText(url)),
-                horizontal_rule(1),
+                rule::horizontal(1),
                 item("Delete File", Message::DeleteDownloadFile(dl_id)),
                 item("Remove From History", Message::RemoveDownloadEntry(dl_id)),
                 item("Clear Completed", Message::ClearCompletedDownloads),
@@ -1145,7 +1145,7 @@ impl IxoApp {
         let p = self.palette();
         let divider = || {
             container(
-                container(Space::new(Length::Fill, Length::Fixed(1.0))).style(move |_| container::Style {
+                container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(move |_| container::Style {
                     background: Some(Background::Color(p.divider)),
                     ..container::Style::default()
                 }),
@@ -1246,6 +1246,10 @@ impl IxoApp {
         if !ctx.link_url.is_empty() {
             col = col
                 .push(item(
+                    "Open Link in Glance",
+                    Message::OpenInGlance(ctx.link_url.clone()),
+                ))
+                .push(item(
                     "Open Link in New Tab",
                     Message::OpenShortcut(ctx.link_url.clone()),
                 ))
@@ -1332,7 +1336,7 @@ impl IxoApp {
         let p = self.palette();
         let divider = || {
             container(
-                container(Space::new(Length::Fill, Length::Fixed(1.0))).style(move |_| container::Style {
+                container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(move |_| container::Style {
                     background: Some(Background::Color(p.divider)),
                     ..container::Style::default()
                 }),
@@ -1369,7 +1373,7 @@ impl IxoApp {
                     .height(Length::Fixed(13.0))
                     .into()
             } else {
-                Space::with_width(Length::Fixed(13.0)).into()
+                Space::new().width(Length::Fixed(13.0)).into()
             };
             button(
                 row![
@@ -1577,7 +1581,7 @@ impl IxoApp {
                             },
                             ..button::Style::default()
                         }),
-                    Space::with_width(Length::Fill),
+                    Space::new().width(Length::Fill),
                     button(text("Save").size(12).color(Color::BLACK))
                         .on_press(Message::AcceptPasswordOffer)
                         .padding([6, 16])
@@ -1629,15 +1633,16 @@ impl IxoApp {
                 ))
                 .size(14.5)
                 .color(p.text),
-                checkbox(
-                    format!("Always allow {} to open {} links", origin_disp, req.scheme),
-                    self.external_proto_always_allow,
-                )
+                checkbox(self.external_proto_always_allow)
+                .label(format!(
+                    "Always allow {} to open {} links",
+                    origin_disp, req.scheme
+                ))
                 .on_toggle(Message::ToggleExternalProtoAlwaysAllow)
                 .size(16)
                 .style(Self::themed_checkbox_style(accent, p.is_light)),
                 row![
-                    Space::with_width(Length::Fill),
+                    Space::new().width(Length::Fill),
                     button(text("Cancel").size(12.5).color(p.text))
                         .on_press(Message::DismissExternalProtocol)
                         .padding([7, 16])
@@ -1717,12 +1722,12 @@ impl IxoApp {
                 text(format!("Allow {} to {}?", req.host, action_desc))
                     .size(14.5)
                     .color(p.text),
-                checkbox("Remember this decision", req.remember)
+                checkbox(req.remember).label("Remember this decision")
                     .on_toggle(Message::TogglePermissionRemember)
                     .size(16)
                     .style(Self::themed_checkbox_style(accent, p.is_light)),
                 row![
-                    Space::with_width(Length::Fill),
+                    Space::new().width(Length::Fill),
                     button(text("Block").size(12.5).color(p.text))
                         .on_press(Message::ResolveSitePermission(false))
                         .padding([7, 16])
@@ -1787,7 +1792,7 @@ impl IxoApp {
         let pop_border = p.border;
         let divider = || {
             container(
-                container(Space::new(Length::Fill, Length::Fixed(1.0))).style(move |_| container::Style {
+                container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(move |_| container::Style {
                     background: Some(Background::Color(p.divider)),
                     ..container::Style::default()
                 }),
@@ -1798,7 +1803,7 @@ impl IxoApp {
             button(
                 row![
                     text(label).size(12.5).color(p.text),
-                    Space::with_width(Length::Fill),
+                    Space::new().width(Length::Fill),
                     text(hint).size(11).color(p.text_muted),
                 ]
                 .align_y(Alignment::Center),
@@ -1824,7 +1829,7 @@ impl IxoApp {
         let zoom_pct = (1.2_f64.powf(self.zoom_level) * 100.0).round() as i32;
         let zoom_row = row![
             text("Zoom").size(12.5).color(p.text),
-            Space::with_width(Length::Fill),
+            Space::new().width(Length::Fill),
             button(text("−").size(13).color(p.text_muted))
                 .on_press(Message::ZoomOut)
                 .padding([3, 8])
@@ -2019,7 +2024,7 @@ impl IxoApp {
             let selected = self.container_color_input.eq_ignore_ascii_case(hex);
             let col = crate::ui::icons::parse_hex_color(hex);
             let h_str = hex.to_string();
-            let swatch = button(Space::new(Length::Fixed(18.0), Length::Fixed(18.0)))
+            let swatch = button(Space::new().width(Length::Fixed(18.0)).height(Length::Fixed(18.0)))
                 .on_press(Message::ContainerColorSelected(h_str))
                 .padding(3)
                 .style(move |_, status| button::Style {
@@ -2119,7 +2124,7 @@ impl IxoApp {
         let card = container(
             column![
                 container(text(title_txt).size(14.5).color(p.text)).center_x(Length::Fill),
-                container(Space::new(Length::Fill, Length::Fixed(1.0))).style(move |_| {
+                container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(move |_| {
                     container::Style {
                         background: Some(Background::Color(p.divider)),
                         ..container::Style::default()
@@ -2134,7 +2139,7 @@ impl IxoApp {
                     .style(move |_, status| text_input::Style {
                         background: Background::Color(p.input_bg),
                         border: Border {
-                            color: if matches!(status, text_input::Status::Focused) {
+                            color: if matches!(status, text_input::Status::Focused { .. }) {
                                 accent
                             } else {
                                 p.border
@@ -2152,7 +2157,7 @@ impl IxoApp {
                 text("Icon").size(12.5).color(p.text),
                 icon_row,
                 row![
-                    Space::with_width(Length::Fill),
+                    Space::new().width(Length::Fill),
                     button(text("Cancel").size(12.5).color(p.text))
                         .on_press(Message::CloseContainerModal)
                         .padding([7, 16])
@@ -2237,10 +2242,10 @@ impl IxoApp {
         let card = container(
             column![
                 text(sc.name.clone()).size(11.5).color(p.text_muted),
-                horizontal_rule(1),
+                rule::horizontal(1),
                 item("Open in New Tab", false, Message::OpenShortcut(url)),
                 item("Edit Shortcut", false, Message::EditShortcut(idx)),
-                horizontal_rule(1),
+                rule::horizontal(1),
                 item("Remove", true, Message::RemoveShortcut(idx)),
             ]
             .spacing(3)
@@ -2292,7 +2297,7 @@ impl IxoApp {
         let input_style = move |_: &iced::Theme, status: text_input::Status| text_input::Style {
             background: Background::Color(p.input_bg),
             border: Border {
-                color: if matches!(status, text_input::Status::Focused) {
+                color: if matches!(status, text_input::Status::Focused { .. }) {
                     accent
                 } else {
                     p.border
@@ -2357,5 +2362,180 @@ impl IxoApp {
             .align_x(Alignment::Center)
             .spacing(0)
             .into()
+    }
+
+    pub(super) fn view_glance_overlay(&self) -> Option<Element<'_, Message>> {
+        let g = self.glance.as_ref()?;
+        let p = self.palette();
+        let accent = self.ui_accent();
+
+        // Smooth ease-out-quint open (220ms) and ease-out-cubic close (160ms) in [0.0, 1.0]
+        // Runs purely in Iced/wgpu with CEF resize suppressed during animation (0% extra Chromium load).
+        let prog = if let Some(closed_at) = g.closing_at {
+            let raw = (closed_at.elapsed().as_secs_f32() / 0.16).clamp(0.0, 1.0);
+            let inv = 1.0 - raw;
+            inv * inv * inv
+        } else {
+            let raw = (g.opened_at.elapsed().as_secs_f32() / 0.22).clamp(0.0, 1.0);
+            let inv = 1.0 - raw;
+            1.0 - inv * inv * inv * inv * inv
+        };
+
+        let scale = 0.92 + 0.08 * prog;
+        let slide_y = (1.0 - prog) * 28.0;
+        let backdrop_alpha = 0.60 * prog;
+
+        let target_w = (self.window_width * 0.80).clamp(500.0, 1360.0);
+        let target_h = (self.window_height * 0.85).clamp(360.0, 980.0);
+        let modal_w = (target_w * scale).round();
+        let modal_h = (target_h * scale).round();
+
+        let copied_recently = g
+            .copied_feedback_at
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(1400));
+
+        let circle_btn = |icon: image::Handle,
+                          msg: Message,
+                          hover_bg: Color,
+                          hover_border: Color|
+         -> Element<'_, Message> {
+            button(
+                container(image(icon).width(14).height(14))
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
+            )
+            .on_press(msg)
+            .width(Length::Fixed(36.0))
+            .height(Length::Fixed(36.0))
+            .padding(0)
+            .style(move |_, status| {
+                let hovered = matches!(status, button::Status::Hovered);
+                button::Style {
+                    background: Some(Background::Color(if hovered {
+                        hover_bg
+                    } else {
+                        Color::from_rgba(p.chrome.r, p.chrome.g, p.chrome.b, 0.92)
+                    })),
+                    border: Border {
+                        color: if hovered { hover_border } else { p.border },
+                        width: 1.0,
+                        radius: 999.0.into(),
+                    },
+                    shadow: iced::Shadow {
+                        color: Color::from_rgba(0.0, 0.0, 0.0, 0.38),
+                        offset: iced::Vector::new(0.0, 6.0),
+                        blur_radius: 16.0,
+                    },
+                    ..button::Style::default()
+                }
+            })
+            .into()
+        };
+
+        // Zen-style minimal floating action rail outside the top-right edge of the card (no topbar!)
+        let side_rail = column![
+            circle_btn(
+                self.icons.close.clone(),
+                Message::CloseGlance,
+                Color::from_rgba(0.94, 0.27, 0.27, 0.28),
+                Color::from_rgba(0.94, 0.27, 0.27, 0.65),
+            ),
+            circle_btn(
+                self.icons.maximize.clone(),
+                Message::ExpandGlanceToTab,
+                Color::from_rgba(accent.r, accent.g, accent.b, 0.24),
+                accent,
+            ),
+            circle_btn(
+                if copied_recently {
+                    self.icons.check_accent.clone()
+                } else if g.is_loading {
+                    self.icons.close.clone()
+                } else {
+                    self.icons.reload.clone()
+                },
+                Message::GlanceReload,
+                Color::from_rgba(1.0, 1.0, 1.0, 0.10),
+                p.border_strong,
+            ),
+        ]
+        .spacing(10)
+        .align_x(Alignment::Center);
+
+        let frame = g.webview.as_ref().map(|w| w.frame_buffer());
+        let direct_input = g.webview.as_ref().map(|w| w.direct_input());
+        let vp = crate::ui::viewport::CefViewport::view(
+            g.tab_id,
+            frame,
+            direct_input,
+            self.cef_modifiers(),
+            self.modifiers.control(),
+            g.closing_at.is_none(),
+            Message::GlanceViewport,
+        );
+
+        let mut card_col = column![].width(Length::Fill).height(Length::Fill);
+        if g.is_loading {
+            card_col = card_col.push(
+                container(Space::new().width(Length::Fill).height(Length::Fixed(2.0))).style(
+                    move |_| container::Style {
+                        background: Some(Background::Color(accent)),
+                        ..container::Style::default()
+                    },
+                ),
+            );
+        }
+        card_col = card_col.push(vp);
+
+        let preview_card = container(card_col)
+            .width(Length::Fixed(modal_w))
+            .height(Length::Fixed(modal_h))
+            .clip(true)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.surface)),
+                border: Border {
+                    color: p.border_strong,
+                    width: 1.0,
+                    radius: 16.0.into(),
+                },
+                shadow: iced::Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.62),
+                    offset: iced::Vector::new(0.0, 18.0),
+                    blur_radius: 48.0,
+                },
+                ..container::Style::default()
+            });
+
+        // Balance the 46px side rail on the left with an invisible spacer so the card stays dead-center
+        let modal_row = row![
+            Space::new().width(Length::Fixed(46.0)),
+            mouse_area(preview_card).on_press(Message::GlanceNoop),
+            Space::new().width(Length::Fixed(10.0)),
+            mouse_area(side_rail).on_press(Message::GlanceNoop),
+        ]
+        .align_y(Alignment::Start);
+
+        let positioned = column![Space::new().height(Length::Fixed(slide_y)), modal_row]
+            .align_x(Alignment::Center);
+
+        let backdrop = mouse_area(
+            container(positioned)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(
+                        0.02,
+                        0.03,
+                        0.05,
+                        backdrop_alpha,
+                    ))),
+                    ..container::Style::default()
+                }),
+        )
+        .on_press(Message::CloseGlance);
+
+        Some(backdrop.into())
     }
 }
