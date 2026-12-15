@@ -1,7 +1,7 @@
-use std::cell::{Cell, RefCell};
+#[cfg(not(target_os = "windows"))]
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::os::raw::c_int;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
@@ -329,6 +329,92 @@ pub fn read_os_clipboard_image_png() -> Option<Vec<u8>> {
     }
 }
 
+pub fn read_os_clipboard_text() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            if let Ok(out) = std::process::Command::new("wl-paste")
+                .args(["--no-newline", "--type", "text/plain;charset=utf-8"])
+                .output()
+            {
+                if out.status.success() && !out.stdout.is_empty() {
+                    if let Ok(s) = String::from_utf8(out.stdout) {
+                        return Some(s);
+                    }
+                }
+            }
+            if let Ok(out) = std::process::Command::new("wl-paste")
+                .args(["--no-newline"])
+                .output()
+            {
+                if out.status.success() && !out.stdout.is_empty() {
+                    if let Ok(s) = String::from_utf8(out.stdout) {
+                        return Some(s);
+                    }
+                }
+            }
+        }
+        if std::env::var_os("DISPLAY").is_some() {
+            if let Ok(out) = std::process::Command::new("xclip")
+                .args(["-selection", "clipboard", "-o"])
+                .output()
+            {
+                if out.status.success() && !out.stdout.is_empty() {
+                    if let Ok(s) = String::from_utf8(out.stdout) {
+                        return Some(s);
+                    }
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+pub fn write_os_clipboard_text(text: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::Write as _;
+        if text.is_empty() {
+            return;
+        }
+        let payload = text.to_string();
+        std::thread::spawn(move || {
+            if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                if let Ok(mut child) = std::process::Command::new("wl-copy")
+                    .stdin(std::process::Stdio::piped())
+                    .spawn()
+                {
+                    if let Some(mut stdin) = child.stdin.take() {
+                        let _ = stdin.write_all(payload.as_bytes());
+                    }
+                    let _ = child.wait();
+                    return;
+                }
+            }
+            if std::env::var_os("DISPLAY").is_some() {
+                if let Ok(mut child) = std::process::Command::new("xclip")
+                    .args(["-selection", "clipboard"])
+                    .stdin(std::process::Stdio::piped())
+                    .spawn()
+                {
+                    if let Some(mut stdin) = child.stdin.take() {
+                        let _ = stdin.write_all(payload.as_bytes());
+                    }
+                    let _ = child.wait();
+                }
+            }
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = text;
+    }
+}
+
 pub fn init_platform_env() {
     #[cfg(target_os = "linux")]
     if std::env::var_os("__NV_DISABLE_EXPLICIT_SYNC").is_none() {
@@ -392,7 +478,7 @@ wrap_app! {
                 );
                 cmd.append_switch_with_value(
                     Some(&CefString::from("js-flags")),
-                    Some(&CefString::from("--max-old-space-size=256 --optimize-for-size")),
+                    Some(&CefString::from("--max-old-space-size=512")),
                 );
                 cmd.append_switch(Some(&CefString::from("disable-extensions")));
                 cmd.append_switch(Some(&CefString::from("disable-sync")));
@@ -810,13 +896,25 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
     let profile_str = profile_dir.to_string_lossy().to_string();
 
     let mut settings = Settings::default();
-    let sandbox_on = cef_sandbox_enabled();
-    settings.no_sandbox = if sandbox_on { 0 } else { 1 };
-    if sandbox_on {
-        println!("[Security] Chromium OS sandbox enabled");
+    #[cfg(target_os = "windows")]
+    {
+        // Windows CEF sandbox requires statically linked cef_sandbox.lib; disable until linked.
+        // Multi-threaded message loop runs CEF on its own Win32 thread so it never steals
+        // PeekMessage/DispatchMessage from iced/winit's main window loop (prevents 100% CPU freeze).
+        settings.no_sandbox = 1;
+        settings.multi_threaded_message_loop = 1;
+        settings.external_message_pump = 0;
     }
-    settings.multi_threaded_message_loop = 0;
-    settings.external_message_pump = 0;
+    #[cfg(not(target_os = "windows"))]
+    {
+        let sandbox_on = cef_sandbox_enabled();
+        settings.no_sandbox = if sandbox_on { 0 } else { 1 };
+        if sandbox_on {
+            println!("[Security] Chromium OS sandbox enabled");
+        }
+        settings.multi_threaded_message_loop = 0;
+        settings.external_message_pump = 0;
+    }
     settings.windowless_rendering_enabled = 1;
     settings.persist_session_cookies = 1;
     settings.remote_debugging_port = cdp as i32;
@@ -851,11 +949,13 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[cfg(not(target_os = "windows"))]
 thread_local! {
     static CEF_PUMP_BUSY: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn pump_cef_once() {
+    #[cfg(not(target_os = "windows"))]
     CEF_PUMP_BUSY.with(|busy| {
         if !busy.get() {
             busy.set(true);
@@ -868,6 +968,7 @@ pub fn pump_cef_once() {
 /// Runs a bounded burst of CEF message-loop ticks (max 2.5ms budget) so heavy
 /// scrolling/compositor tasks finish within a single VSync interval without dropping FPS.
 pub fn pump_cef_burst() {
+    #[cfg(not(target_os = "windows"))]
     CEF_PUMP_BUSY.with(|busy| {
         if !busy.get() {
             busy.set(true);
@@ -1038,6 +1139,14 @@ wrap_display_handler! {
                             == PermissionState::Allow
                     {
                         show_desktop_notification(&n.title, &n.body);
+                    }
+                }
+                return 1;
+            }
+            if let Some(clip_payload) = text.strip_prefix("__SHOCLAW_CLIP__:") {
+                if let Ok(clip_text) = serde_json::from_str::<String>(clip_payload) {
+                    if !clip_text.is_empty() {
+                        write_os_clipboard_text(&clip_text);
                     }
                 }
                 return 1;
@@ -1228,9 +1337,12 @@ wrap_download_handler! {
     }
 }
 
+struct SendBrowser(Browser);
+unsafe impl Send for SendBrowser {}
+
 wrap_render_handler! {
     struct ShoclawRenderHandler {
-        size_slot: Rc<Cell<(i32, i32)>>,
+        size_slot: Arc<Mutex<(i32, i32)>>,
         frame: Arc<Mutex<FrameBuffer>>,
         frame_gen: Arc<AtomicU64>,
     }
@@ -1238,7 +1350,7 @@ wrap_render_handler! {
     impl RenderHandler {
         fn view_rect(&self, _browser: Option<&mut Browser>, rect: Option<&mut Rect>) {
             if let Some(r) = rect {
-                let (w, h) = self.size_slot.get();
+                let (w, h) = self.size_slot.lock().map(|g| *g).unwrap_or((1024, 768));
                 r.x = 0;
                 r.y = 0;
                 r.width = w.max(100);
@@ -1252,7 +1364,7 @@ wrap_render_handler! {
             screen_info: Option<&mut ScreenInfo>,
         ) -> c_int {
             if let Some(si) = screen_info {
-                let (w, h) = self.size_slot.get();
+                let (w, h) = self.size_slot.lock().map(|g| *g).unwrap_or((1024, 768));
                 let rect = Rect {
                     x: 0,
                     y: 0,
@@ -1293,7 +1405,7 @@ wrap_render_handler! {
 wrap_life_span_handler! {
     struct ShoclawLifeSpanHandler {
         tab_id: u64,
-        browser_slot: Rc<RefCell<Option<Browser>>>,
+        browser_slot: Arc<Mutex<Option<SendBrowser>>>,
         tx: mpsc::Sender<EngineEvent>,
     }
 
@@ -1304,8 +1416,8 @@ wrap_life_span_handler! {
                 if let Some(host) = cloned.host() {
                     host.was_resized();
                 }
-                if let Ok(mut slot) = self.browser_slot.try_borrow_mut() {
-                    *slot = Some(cloned);
+                if let Ok(mut slot) = self.browser_slot.lock() {
+                    *slot = Some(SendBrowser(cloned));
                 }
             }
         }
@@ -1404,7 +1516,7 @@ wrap_life_span_handler! {
         }
 
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
-            if let Ok(mut slot) = self.browser_slot.try_borrow_mut() {
+            if let Ok(mut slot) = self.browser_slot.lock() {
                 *slot = None;
             }
         }
@@ -1446,16 +1558,26 @@ wrap_load_handler! {
             frame: Option<&mut Frame>,
             _transition_type: cef::TransitionType,
         ) {
-            if frame.map(|f| f.is_main() != 0).unwrap_or(false) {
-                self.main_loading.store(true, Ordering::Relaxed);
-                let can_back = browser.as_ref().map(|b| b.can_go_back() != 0).unwrap_or(false);
-                let can_fwd = browser.as_ref().map(|b| b.can_go_forward() != 0).unwrap_or(false);
-                let _ = self.tx.send(EngineEvent::NavStateChanged {
-                    tab_id: self.tab_id,
-                    is_loading: true,
-                    can_go_back: can_back,
-                    can_go_forward: can_fwd,
-                });
+            if let Some(f) = frame {
+                if f.is_main() != 0 {
+                    self.main_loading.store(true, Ordering::Relaxed);
+                    let can_back = browser.as_ref().map(|b| b.can_go_back() != 0).unwrap_or(false);
+                    let can_fwd = browser.as_ref().map(|b| b.can_go_forward() != 0).unwrap_or(false);
+                    let _ = self.tx.send(EngineEvent::NavStateChanged {
+                        tab_id: self.tab_id,
+                        is_loading: true,
+                        can_go_back: can_back,
+                        can_go_forward: can_fwd,
+                    });
+                    // Inject Notification bridge early so SPAs like WhatsApp Web see it before boot.
+                    let url = CefString::from(&f.url()).to_string();
+                    if let Some(host) = crate::filter::extract_host_lower(&url) {
+                        let js_str = build_notification_bridge_js(&host);
+                        let js = CefString::from(js_str.as_str());
+                        let empty = CefString::from("");
+                        f.execute_java_script(Some(&js), Some(&empty), 0);
+                    }
+                }
             }
         }
 
@@ -1544,76 +1666,7 @@ wrap_load_handler! {
             );
             f.execute_java_script(Some(&scrollbar_js), Some(&empty), 0);
             if let Some(host) = crate::filter::extract_host_lower(&url) {
-                let init_perm = match SitePrefsStore::load()
-                    .permission(&host, SitePermissionKind::Notifications)
-                {
-                    PermissionState::Allow => "granted",
-                    PermissionState::Block => "denied",
-                    PermissionState::Ask => "default",
-                };
-                let notif_js_str = format!(
-                    r#"(function(){{
-                        if (window.__shoclawNotifHooked) {{
-                            if (window.__shoclawSetNotifPerm) window.__shoclawSetNotifPerm('{init_perm}');
-                            return;
-                        }}
-                        window.__shoclawNotifHooked = true;
-                        let perm = '{init_perm}';
-                        const resolvers = [];
-                        window.__shoclawSetNotifPerm = function(p) {{
-                            perm = p;
-                            while (resolvers.length) {{
-                                const r = resolvers.shift();
-                                try {{ r(p); }} catch (_) {{}}
-                            }}
-                        }};
-                        function ShoclawNotification(title, options) {{
-                            this.title = String(title || '');
-                            this.body = options && options.body ? String(options.body) : '';
-                            this.close = function() {{}};
-                            if (perm === 'granted') {{
-                                try {{
-                                    console.log('__SHOCLAW_NOTIF_SHOW__:' + JSON.stringify({{
-                                        host: location.hostname || '',
-                                        title: this.title,
-                                        body: this.body
-                                    }}));
-                                }} catch (_) {{}}
-                            }}
-                        }}
-                        Object.defineProperty(ShoclawNotification, 'permission', {{
-                            get: function() {{ return perm; }},
-                            configurable: true
-                        }});
-                        ShoclawNotification.requestPermission = function(cb) {{
-                            return new Promise(function(resolve) {{
-                                const done = function(p) {{
-                                    if (typeof cb === 'function') {{
-                                        try {{ cb(p); }} catch (_) {{}}
-                                    }}
-                                    resolve(p);
-                                }};
-                                if (perm !== 'default') {{
-                                    done(perm);
-                                    return;
-                                }}
-                                resolvers.push(done);
-                                try {{
-                                    console.log('__SHOCLAW_NOTIF_REQ__:' + (location.hostname || ''));
-                                }} catch (_) {{}}
-                            }});
-                        }};
-                        try {{
-                            Object.defineProperty(window, 'Notification', {{
-                                value: ShoclawNotification,
-                                configurable: true,
-                                writable: true
-                            }});
-                        }} catch (_) {{
-                            window.Notification = ShoclawNotification;
-                        }}
-                    }})();"#,
-                );
+                let notif_js_str = build_notification_bridge_js(&host);
                 let notif_js = CefString::from(notif_js_str.as_str());
                 f.execute_java_script(Some(&notif_js), Some(&empty), 0);
 
@@ -1810,15 +1863,23 @@ enum PendingCefPermission {
     Prompt(PermissionPromptCallback),
 }
 
-static NEXT_PERM_PROMPT_ID: AtomicU64 = AtomicU64::new(1);
+struct SendPendingPerm(PendingCefPermission);
+unsafe impl Send for SendPendingPerm {}
 
-thread_local! {
-    static PENDING_PERMS: RefCell<std::collections::HashMap<u64, PendingCefPermission>> =
-        RefCell::new(std::collections::HashMap::new());
+static NEXT_PERM_PROMPT_ID: AtomicU64 = AtomicU64::new(1);
+static PENDING_PERMS: OnceLock<Mutex<std::collections::HashMap<u64, SendPendingPerm>>> =
+    OnceLock::new();
+
+fn pending_perms_map() -> &'static Mutex<std::collections::HashMap<u64, SendPendingPerm>> {
+    PENDING_PERMS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
 pub fn respond_site_permission(prompt_id: u64, allow: bool) {
-    let entry = PENDING_PERMS.with(|m| m.borrow_mut().remove(&prompt_id));
+    let entry = pending_perms_map()
+        .lock()
+        .ok()
+        .and_then(|mut m| m.remove(&prompt_id))
+        .map(|s| s.0);
     if let Some(perm) = entry {
         match perm {
             PendingCefPermission::Media(cb, mask) => {
@@ -1881,12 +1942,15 @@ wrap_permission_handler! {
                     SitePermissionKind::Microphone
                 };
                 let cb_owned = cb.clone();
-                PENDING_PERMS.with(|m| {
-                    m.borrow_mut().insert(
+                if let Ok(mut m) = pending_perms_map().lock() {
+                    m.insert(
                         prompt_id,
-                        PendingCefPermission::Media(cb_owned, requested_permissions),
+                        SendPendingPerm(PendingCefPermission::Media(
+                            cb_owned,
+                            requested_permissions,
+                        )),
                     );
-                });
+                }
                 let _ = self.tx.send(EngineEvent::RequestSitePermission {
                     prompt_id,
                     host,
@@ -1930,10 +1994,9 @@ wrap_permission_handler! {
                 PermissionState::Ask => {
                     let pid = NEXT_PERM_PROMPT_ID.fetch_add(1, Ordering::Relaxed);
                     let cb_owned = cb.clone();
-                    PENDING_PERMS.with(|m| {
-                        m.borrow_mut()
-                            .insert(pid, PendingCefPermission::Prompt(cb_owned));
-                    });
+                    if let Ok(mut m) = pending_perms_map().lock() {
+                        m.insert(pid, SendPendingPerm(PendingCefPermission::Prompt(cb_owned)));
+                    }
                     let _ = self.tx.send(EngineEvent::RequestSitePermission {
                         prompt_id: pid,
                         host,
@@ -2041,15 +2104,93 @@ wrap_client! {
     }
 }
 
+fn build_notification_bridge_js(host: &str) -> String {
+    let init_perm = match SitePrefsStore::load()
+        .permission(host, SitePermissionKind::Notifications)
+    {
+        PermissionState::Allow => "granted",
+        PermissionState::Block => "denied",
+        PermissionState::Ask => "default",
+    };
+    format!(
+        r#"(function(){{
+            if (window.__shoclawNotifHooked) {{
+                if (window.__shoclawSetNotifPerm) window.__shoclawSetNotifPerm('{init_perm}');
+                return;
+            }}
+            window.__shoclawNotifHooked = true;
+            let perm = '{init_perm}';
+            const resolvers = [];
+            window.__shoclawSetNotifPerm = function(p) {{
+                perm = p;
+                while (resolvers.length) {{
+                    const r = resolvers.shift();
+                    try {{ r(p); }} catch (_) {{}}
+                }}
+            }};
+            function ShoclawNotification(title, options) {{
+                this.title = String(title || '');
+                this.body = options && options.body ? String(options.body) : '';
+                this.close = function() {{}};
+                if (perm === 'granted') {{
+                    try {{
+                        console.log('__SHOCLAW_NOTIF_SHOW__:' + JSON.stringify({{
+                            host: location.hostname || '',
+                            title: this.title,
+                            body: this.body
+                        }}));
+                    }} catch (_) {{}}
+                }}
+            }}
+            Object.defineProperty(ShoclawNotification, 'permission', {{
+                get: function() {{ return perm; }},
+                configurable: true
+            }});
+            ShoclawNotification.requestPermission = function(cb) {{
+                return new Promise(function(resolve) {{
+                    const done = function(p) {{
+                        if (typeof cb === 'function') {{
+                            try {{ cb(p); }} catch (_) {{}}
+                        }}
+                        resolve(p);
+                    }};
+                    if (perm !== 'default') {{
+                        done(perm);
+                        return;
+                    }}
+                    resolvers.push(done);
+                    try {{
+                        console.log('__SHOCLAW_NOTIF_REQ__:' + (location.hostname || ''));
+                    }} catch (_) {{}}
+                }});
+            }};
+            try {{
+                Object.defineProperty(window, 'Notification', {{
+                    value: ShoclawNotification,
+                    configurable: true,
+                    writable: true
+                }});
+            }} catch (_) {{
+                window.Notification = ShoclawNotification;
+            }}
+        }})();"#,
+    )
+}
+
 pub struct CefTabHandle {
     pub tab_id: u64,
-    browser: Rc<RefCell<Option<Browser>>>,
-    size_slot: Rc<Cell<(i32, i32)>>,
+    browser: Arc<Mutex<Option<SendBrowser>>>,
+    size_slot: Arc<Mutex<(i32, i32)>>,
     frame: Arc<Mutex<FrameBuffer>>,
     frame_gen: Arc<AtomicU64>,
 }
 
 impl CefTabHandle {
+    fn with_browser<R>(&self, f: impl FnOnce(&Browser) -> R) -> Option<R> {
+        let guard = self.browser.lock().ok()?;
+        guard.as_ref().map(|sb| f(&sb.0))
+    }
+
     pub fn create(
         tab_id: u64,
         url: &str,
@@ -2057,8 +2198,8 @@ impl CefTabHandle {
         init_h: i32,
         tx: mpsc::Sender<EngineEvent>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let browser = Rc::new(RefCell::new(None));
-        let size_slot = Rc::new(Cell::new((init_w.max(320), init_h.max(240))));
+        let browser = Arc::new(Mutex::new(None));
+        let size_slot = Arc::new(Mutex::new((init_w.max(320), init_h.max(240))));
         let frame = Arc::new(Mutex::new(FrameBuffer::default()));
         let frame_gen = Arc::new(AtomicU64::new(0));
 
@@ -2111,12 +2252,12 @@ impl CefTabHandle {
     }
 
     pub fn current_url(&self) -> Option<String> {
-        self.browser
-            .borrow()
-            .as_ref()
-            .and_then(|b| b.main_frame())
-            .map(|f| CefString::from(&f.url()).to_string())
-            .filter(|u| !u.is_empty())
+        self.with_browser(|b| {
+            b.main_frame()
+                .map(|f| CefString::from(&f.url()).to_string())
+                .filter(|u| !u.is_empty())
+        })
+        .flatten()
     }
 
     pub fn frame_buffer(&self) -> Arc<Mutex<FrameBuffer>> {
@@ -2127,23 +2268,34 @@ impl CefTabHandle {
     pub fn resize(&self, w: i32, h: i32) {
         let nw = w.max(200);
         let nh = h.max(160);
-        if self.size_slot.get() != (nw, nh) {
-            self.size_slot.set((nw, nh));
-            if let Some(b) = self.browser.borrow().as_ref() {
+        let changed = self
+            .size_slot
+            .lock()
+            .map(|mut g| {
+                if *g != (nw, nh) {
+                    *g = (nw, nh);
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
+        if changed {
+            self.with_browser(|b| {
                 if let Some(host) = b.host() {
                     host.was_resized();
                 }
-            }
+            });
         }
     }
 
     pub fn send_mouse_move(&self, x: i32, y: i32, modifiers: u32, leave: bool) {
-        if let Some(b) = self.browser.borrow().as_ref() {
+        self.with_browser(|b| {
             if let Some(host) = b.host() {
                 let me = MouseEvent { x, y, modifiers };
                 host.send_mouse_move_event(Some(&me), if leave { 1 } else { 0 });
             }
-        }
+        });
     }
 
     pub fn send_mouse_click(
@@ -2155,7 +2307,7 @@ impl CefTabHandle {
         clicks: i32,
         modifiers: u32,
     ) {
-        if let Some(b) = self.browser.borrow().as_ref() {
+        self.with_browser(|b| {
             if let Some(host) = b.host() {
                 if !mouse_up {
                     host.set_focus(1);
@@ -2168,20 +2320,20 @@ impl CefTabHandle {
                 };
                 host.send_mouse_click_event(Some(&me), btn, if mouse_up { 1 } else { 0 }, clicks);
             }
-        }
+        });
     }
 
     pub fn send_mouse_wheel(&self, x: i32, y: i32, dx: i32, dy: i32, modifiers: u32) {
-        if let Some(b) = self.browser.borrow().as_ref() {
+        self.with_browser(|b| {
             if let Some(host) = b.host() {
                 let me = MouseEvent { x, y, modifiers };
                 host.send_mouse_wheel_event(Some(&me), dx, dy);
             }
-        }
+        });
     }
 
     pub fn send_key_event(&self, kind: u8, vk: i32, ch: u16, modifiers: u32) {
-        if let Some(b) = self.browser.borrow().as_ref() {
+        self.with_browser(|b| {
             if let Some(host) = b.host() {
                 let mut ke = KeyEvent::default();
                 ke.type_ = match kind {
@@ -2195,7 +2347,64 @@ impl CefTabHandle {
                 ke.modifiers = modifiers;
                 host.send_key_event(Some(&ke));
             }
+        });
+    }
+
+    pub fn copy_selection_to_os_clipboard(&self) {
+        self.execute_js(
+            r#"(function(){
+                try {
+                    let txt = '';
+                    const el = document.activeElement;
+                    if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && typeof el.selectionStart === 'number') {
+                        txt = el.value.slice(el.selectionStart, el.selectionEnd);
+                    }
+                    if (!txt && window.getSelection) {
+                        txt = String(window.getSelection() || '');
+                    }
+                    if (txt) {
+                        console.log('__SHOCLAW_CLIP__:' + JSON.stringify(txt));
+                    }
+                } catch (_) {}
+            })();"#,
+        );
+    }
+
+    pub fn paste_text(&self, text: &str) {
+        if text.is_empty() {
+            return;
         }
+        let Ok(json_txt) = serde_json::to_string(text) else {
+            return;
+        };
+        let js = format!(
+            r#"(function(){{
+                try {{
+                    const txt = {json_txt};
+                    const target = document.activeElement || document.body;
+                    if (!target) return;
+                    const dt = new DataTransfer();
+                    dt.setData('text/plain', txt);
+                    const ev = new ClipboardEvent('paste', {{
+                        bubbles: true,
+                        cancelable: true,
+                        clipboardData: dt
+                    }});
+                    const notCanceled = target.dispatchEvent(ev);
+                    if (notCanceled) {{
+                        if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') {{
+                            const s = target.selectionStart || 0;
+                            const e = target.selectionEnd || 0;
+                            target.setRangeText(txt, s, e, 'end');
+                            target.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                        }} else {{
+                            document.execCommand('insertText', false, txt);
+                        }}
+                    }}
+                }} catch (_) {{}}
+            }})();"#,
+        );
+        self.execute_js(&js);
     }
 
     pub fn paste_png_image(&self, png_bytes: &[u8]) {
@@ -2223,13 +2432,7 @@ impl CefTabHandle {
                 }} catch (_) {{}}
             }})();"#,
         );
-        if let Some(b) = self.browser.borrow().as_ref() {
-            if let Some(frame) = b.main_frame() {
-                let code = CefString::from(js.as_str());
-                let empty = CefString::from("");
-                frame.execute_java_script(Some(&code), Some(&empty), 0);
-            }
-        }
+        self.execute_js(&js);
     }
 
     pub fn resolve_notification_permission(&self, allowed: bool) {
@@ -2238,39 +2441,27 @@ impl CefTabHandle {
             "if (window.__shoclawSetNotifPerm) window.__shoclawSetNotifPerm('{}');",
             state
         );
-        if let Some(b) = self.browser.borrow().as_ref() {
-            if let Some(frame) = b.main_frame() {
-                let code = CefString::from(js.as_str());
-                let empty = CefString::from("");
-                frame.execute_java_script(Some(&code), Some(&empty), 0);
-            }
-        }
+        self.execute_js(&js);
     }
 
     pub fn load_url(&self, url: &str) {
-        if let Some(b) = self.browser.borrow().as_ref() {
+        self.with_browser(|b| {
             if let Some(frame) = b.main_frame() {
                 frame.load_url(Some(&CefString::from(url)));
             }
-        }
+        });
     }
 
     pub fn go_back(&self) {
-        if let Some(b) = self.browser.borrow().as_ref() {
-            b.go_back();
-        }
+        self.with_browser(|b| b.go_back());
     }
 
     pub fn go_forward(&self) {
-        if let Some(b) = self.browser.borrow().as_ref() {
-            b.go_forward();
-        }
+        self.with_browser(|b| b.go_forward());
     }
 
     pub fn reload(&self) {
-        if let Some(b) = self.browser.borrow().as_ref() {
-            b.reload();
-        }
+        self.with_browser(|b| b.reload());
     }
 
     pub fn stop(&self) {
@@ -2278,43 +2469,41 @@ impl CefTabHandle {
     }
 
     pub fn stop_load(&self) {
-        if let Some(b) = self.browser.borrow().as_ref() {
-            b.stop_load();
-        }
+        self.with_browser(|b| b.stop_load());
     }
 
     pub fn set_zoom_level(&self, zoom_level: f64) {
-        if let Some(b) = self.browser.borrow().as_ref() {
+        self.with_browser(|b| {
             if let Some(host) = b.host() {
                 host.set_zoom_level(zoom_level);
             }
-        }
+        });
     }
 
     pub fn set_audio_muted(&self, muted: bool) {
-        if let Some(b) = self.browser.borrow().as_ref() {
+        self.with_browser(|b| {
             if let Some(host) = b.host() {
                 host.set_audio_muted(if muted { 1 } else { 0 });
             }
-        }
+        });
     }
 
     pub fn start_download(&self, url: &str) {
-        if let Some(b) = self.browser.borrow().as_ref() {
+        self.with_browser(|b| {
             if let Some(host) = b.host() {
                 host.start_download(Some(&CefString::from(url)));
             }
-        }
+        });
     }
 
     pub fn execute_js(&self, js: &str) {
-        if let Some(b) = self.browser.borrow().as_ref() {
+        self.with_browser(|b| {
             if let Some(frame) = b.main_frame() {
                 let code = CefString::from(js);
                 let empty = CefString::from("");
                 frame.execute_java_script(Some(&code), Some(&empty), 0);
             }
-        }
+        });
     }
 
     pub fn apply_color_scheme(&self, mode: &str) {
@@ -2326,14 +2515,14 @@ impl CefTabHandle {
     }
 
     pub fn set_hidden(&self, hidden: bool) {
-        if let Some(b) = self.browser.borrow().as_ref() {
+        self.with_browser(|b| {
             if let Some(host) = b.host() {
                 host.was_hidden(if hidden { 1 } else { 0 });
                 if !hidden {
                     host.invalidate(PaintElementType::VIEW);
                 }
             }
-        }
+        });
     }
 
     pub fn release_frame_buffer(&self) {
@@ -2351,15 +2540,15 @@ impl CefTabHandle {
     }
 
     pub fn set_windowless_frame_rate(&self, fps: i32) {
-        if let Some(b) = self.browser.borrow().as_ref() {
+        self.with_browser(|b| {
             if let Some(host) = b.host() {
                 host.set_windowless_frame_rate(fps.clamp(15, 240));
             }
-        }
+        });
     }
 
     pub fn find_in_page(&self, query: &str, forward: bool, find_next: bool) {
-        if let Some(b) = self.browser.borrow().as_ref() {
+        self.with_browser(|b| {
             if let Some(host) = b.host() {
                 if query.is_empty() {
                     host.stop_finding(1);
@@ -2372,19 +2561,24 @@ impl CefTabHandle {
                     );
                 }
             }
-        }
+        });
     }
 
     pub fn stop_finding(&self) {
-        if let Some(b) = self.browser.borrow().as_ref() {
+        self.with_browser(|b| {
             if let Some(host) = b.host() {
                 host.stop_finding(1);
             }
-        }
+        });
     }
 
     pub fn close_now(&self) {
-        let browser = self.browser.borrow_mut().take();
+        let browser = self
+            .browser
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+            .map(|sb| sb.0);
         if let Some(b) = browser {
             if let Some(host) = b.host() {
                 host.close_dev_tools();
