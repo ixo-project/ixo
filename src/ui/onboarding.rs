@@ -283,7 +283,7 @@ impl IxoApp {
                     .padding([0, 12]),
                 )
                 .on_press(Message::DragWindow),
-                Space::with_width(Length::Fill),
+                Space::new().width(Length::Fill),
                 button(image(self.icons.minimize.clone()).width(14).height(14))
                     .on_press(Message::MinimizeWindow)
                     .padding([6, 10])
@@ -332,7 +332,7 @@ impl IxoApp {
             } else {
                 p.divider
             };
-            container(Space::with_width(Length::Fill))
+            container(Space::new().width(Length::Fill))
                 .width(Length::Fixed(dot_w))
                 .height(Length::Fixed(4.0))
                 .style(move |_t| container::Style {
@@ -352,16 +352,16 @@ impl IxoApp {
                 .style(subtle_btn_style(p, 99.0))
                 .into()
         } else {
-            Space::with_width(Length::Fixed(52.0)).into()
+            Space::new().width(Length::Fixed(52.0)).into()
         };
 
         let header_row = row![
             step_dots,
-            Space::with_width(Length::Fixed(10.0)),
+            Space::new().width(Length::Fixed(10.0)),
             text(format!("Step {} of 4", self.onboarding_step + 1))
                 .size(12)
                 .color(p.text_muted),
-            Space::with_width(Length::Fill),
+            Space::new().width(Length::Fill),
             top_bar_right,
         ]
         .align_y(Alignment::Center);
@@ -374,7 +374,7 @@ impl IxoApp {
         };
 
         let body_animated = column![
-            Space::with_height(Length::Fixed(step_slide_y)),
+            Space::new().height(Length::Fixed(step_slide_y)),
             body,
         ]
         .width(Length::Fill);
@@ -393,7 +393,7 @@ impl IxoApp {
             .style(subtle_btn_style(p, 9.0))
             .into()
         } else {
-            Space::with_width(Length::Fixed(1.0)).into()
+            Space::new().width(Length::Fixed(1.0)).into()
         };
 
         let next_label = if self.onboarding_step < 3 {
@@ -419,7 +419,7 @@ impl IxoApp {
         .padding([10, 22])
         .style(move |_t, status| Self::themed_accent_btn_style(accent, status, 9.0));
 
-        let footer_row = row![back_btn, Space::with_width(Length::Fill), next_btn]
+        let footer_row = row![back_btn, Space::new().width(Length::Fill), next_btn]
             .align_y(Alignment::Center);
 
         let card_bg = Color {
@@ -429,12 +429,12 @@ impl IxoApp {
         let card = container(
             column![
                 header_row,
-                Space::with_height(Length::Fixed(22.0)),
+                Space::new().height(Length::Fixed(22.0)),
                 scrollable(body_animated)
                     .height(Length::Shrink)
                     .direction(Self::slim_scrollbar_dir())
                     .style(Self::slim_scrollbar_style(p.is_light)),
-                Space::with_height(Length::Fixed(24.0)),
+                Space::new().height(Length::Fixed(24.0)),
                 footer_row,
             ]
             .width(Length::Fill),
@@ -509,9 +509,9 @@ impl IxoApp {
                             },
                             ..Default::default()
                         }),
-                    Space::with_height(Length::Fixed(12.0)),
+                    Space::new().height(Length::Fixed(12.0)),
                     text(title_s).size(14).color(p.text),
-                    Space::with_height(Length::Fixed(5.0)),
+                    Space::new().height(Length::Fixed(5.0)),
                     text(desc_s).size(12).color(p.text_muted),
                 ]
                 .width(Length::Fill),
@@ -542,15 +542,15 @@ impl IxoApp {
         ];
 
         column![
-            Space::with_height(Length::Fixed(4.0)),
+            Space::new().height(Length::Fixed(4.0)),
             logo_emblem,
-            Space::with_height(Length::Fixed(12.0)),
+            Space::new().height(Length::Fixed(12.0)),
             text("Welcome to Ixo").size(30).color(p.text),
-            Space::with_height(Length::Fixed(8.0)),
+            Space::new().height(Length::Fixed(8.0)),
             text("Fast, private, native Rust browsing built for low RAM and high speed.")
                 .size(14)
                 .color(p.text_muted),
-            Space::with_height(Length::Fixed(24.0)),
+            Space::new().height(Length::Fixed(24.0)),
             row![
                 feature_card(
                     self.icons.bolt_muted.clone(),
@@ -589,7 +589,7 @@ impl IxoApp {
             button(
                 column![
                     text(l).size(13).color(p.text),
-                    Space::with_height(Length::Fixed(3.0)),
+                    Space::new().height(Length::Fixed(3.0)),
                     text(s).size(11).color(p.text_muted),
                 ]
                 .width(Length::Fill),
@@ -624,7 +624,7 @@ impl IxoApp {
         let accent_row = row(swatches.into_iter().map(|(name, hex)| {
             let c = icons::parse_hex_color(hex);
             let selected = cur_accent.eq_ignore_ascii_case(hex);
-            let swatch_dot = container(Space::with_width(Length::Fixed(13.0)))
+            let swatch_dot = container(Space::new().width(Length::Fixed(13.0)))
                 .width(Length::Fixed(13.0))
                 .height(Length::Fixed(13.0))
                 .style(move |_t| container::Style {
@@ -651,23 +651,23 @@ impl IxoApp {
 
         let controls = column![
             text("Browser Layout").size(12).color(p.text_muted),
-            Space::with_height(Length::Fixed(6.0)),
+            Space::new().height(Length::Fixed(6.0)),
             row![
                 layout_card("Vertical", "Expanded sidebar", TabLayout::Vertical, SidebarMode::Expanded),
                 layout_card("Horizontal", "Classic top tabs", TabLayout::Horizontal, SidebarMode::Compact),
             ]
             .spacing(10)
             .width(Length::Fill),
-            Space::with_height(Length::Fixed(8.0)),
+            Space::new().height(Length::Fixed(8.0)),
             row![
                 layout_card("Compact Rail", "Slim icon rail", TabLayout::Vertical, SidebarMode::Compact),
                 layout_card("Hidden (Zen)", "Full viewport", TabLayout::Vertical, SidebarMode::Hidden),
             ]
             .spacing(10)
             .width(Length::Fill),
-            Space::with_height(Length::Fixed(16.0)),
+            Space::new().height(Length::Fixed(16.0)),
             text("Theme").size(12).color(p.text_muted),
-            Space::with_height(Length::Fixed(6.0)),
+            Space::new().height(Length::Fixed(6.0)),
             row![
                 theme_pill("System", "system"),
                 theme_pill("Light", "light"),
@@ -675,27 +675,27 @@ impl IxoApp {
             ]
             .spacing(8)
             .width(Length::Fill),
-            Space::with_height(Length::Fixed(16.0)),
+            Space::new().height(Length::Fixed(16.0)),
             text("Accent Color").size(12).color(p.text_muted),
-            Space::with_height(Length::Fixed(6.0)),
+            Space::new().height(Length::Fixed(6.0)),
             accent_row,
         ]
         .width(Length::FillPortion(6));
 
         let preview = column![
             text("Live Preview").size(12).color(p.text_muted),
-            Space::with_height(Length::Fixed(6.0)),
+            Space::new().height(Length::Fixed(6.0)),
             self.view_onboarding_live_preview(p, accent, cur_tab_layout, cur_sb, cur_appearance),
         ]
         .width(Length::FillPortion(5));
 
         column![
             text("Choose Your Workspace").size(22).color(p.text),
-            Space::with_height(Length::Fixed(4.0)),
+            Space::new().height(Length::Fixed(4.0)),
             text("Pick a tab layout, theme, and accent color. Changes preview live.")
                 .size(13)
                 .color(p.text_muted),
-            Space::with_height(Length::Fixed(18.0)),
+            Space::new().height(Length::Fixed(18.0)),
             row![controls, preview].spacing(22).width(Length::Fill),
         ]
         .width(Length::Fill)
@@ -727,7 +727,7 @@ impl IxoApp {
                 row![
                     container(
                         row![
-                            container(Space::with_width(Length::Fixed(6.0)))
+                            container(Space::new().width(Length::Fixed(6.0)))
                                 .width(Length::Fixed(6.0))
                                 .height(Length::Fixed(6.0))
                                 .style(move |_t| container::Style {
@@ -781,12 +781,12 @@ impl IxoApp {
             })
             .into()
         } else {
-            Space::with_height(Length::Fixed(0.0)).into()
+            Space::new().height(Length::Fixed(0.0)).into()
         };
 
         let mini_topbar = container(
             row![
-                container(Space::with_width(Length::Fixed(7.0)))
+                container(Space::new().width(Length::Fixed(7.0)))
                     .width(Length::Fixed(7.0))
                     .height(Length::Fixed(7.0))
                     .style(move |_t| container::Style {
@@ -806,7 +806,7 @@ impl IxoApp {
                         },
                         ..Default::default()
                     }),
-                container(Space::with_width(Length::Fixed(14.0)))
+                container(Space::new().width(Length::Fixed(14.0)))
                     .width(Length::Fixed(14.0))
                     .height(Length::Fixed(14.0))
                     .style(move |_t| container::Style {
@@ -834,7 +834,7 @@ impl IxoApp {
             if matches!(sidebar_mode, SidebarMode::Compact | SidebarMode::Expanded) {
                 container(
                     column![
-                        container(Space::with_width(Length::Fixed(12.0)))
+                        container(Space::new().width(Length::Fixed(12.0)))
                             .width(Length::Fixed(12.0))
                             .height(Length::Fixed(12.0))
                             .style(move |_t| container::Style {
@@ -842,7 +842,7 @@ impl IxoApp {
                                 border: Border::default().rounded(4.0),
                                 ..Default::default()
                             }),
-                        container(Space::with_width(Length::Fixed(12.0)))
+                        container(Space::new().width(Length::Fixed(12.0)))
                             .width(Length::Fixed(12.0))
                             .height(Length::Fixed(12.0))
                             .style(move |_t| container::Style {
@@ -863,7 +863,7 @@ impl IxoApp {
                 })
                 .into()
             } else {
-                Space::with_width(Length::Fixed(0.0)).into()
+                Space::new().width(Length::Fixed(0.0)).into()
             }
         } else {
             match sidebar_mode {
@@ -915,7 +915,7 @@ impl IxoApp {
                 .into(),
                 SidebarMode::Compact => container(
                     column![
-                        container(Space::with_width(Length::Fixed(16.0)))
+                        container(Space::new().width(Length::Fixed(16.0)))
                             .width(Length::Fixed(16.0))
                             .height(Length::Fixed(16.0))
                             .style(move |_t| container::Style {
@@ -927,7 +927,7 @@ impl IxoApp {
                                 },
                                 ..Default::default()
                             }),
-                        container(Space::with_width(Length::Fixed(16.0)))
+                        container(Space::new().width(Length::Fixed(16.0)))
                             .width(Length::Fixed(16.0))
                             .height(Length::Fixed(16.0))
                             .style(move |_t| container::Style {
@@ -935,7 +935,7 @@ impl IxoApp {
                                 border: Border::default().rounded(5.0),
                                 ..Default::default()
                             }),
-                        container(Space::with_width(Length::Fixed(16.0)))
+                        container(Space::new().width(Length::Fixed(16.0)))
                             .width(Length::Fixed(16.0))
                             .height(Length::Fixed(16.0))
                             .style(move |_t| container::Style {
@@ -961,7 +961,7 @@ impl IxoApp {
                 })
                 .into(),
                 SidebarMode::Hidden | SidebarMode::Autohide => {
-                    Space::with_width(Length::Fixed(0.0)).into()
+                    Space::new().width(Length::Fixed(0.0)).into()
                 }
             }
         };
@@ -974,10 +974,10 @@ impl IxoApp {
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
-                Space::with_height(Length::Fixed(10.0)),
+                Space::new().height(Length::Fixed(10.0)),
                 container(
                     row![
-                        container(Space::with_width(Length::Fixed(8.0)))
+                        container(Space::new().width(Length::Fixed(8.0)))
                             .width(Length::Fixed(8.0))
                             .height(Length::Fixed(8.0))
                             .style(move |_t| container::Style {
@@ -1001,9 +1001,9 @@ impl IxoApp {
                     },
                     ..Default::default()
                 }),
-                Space::with_height(Length::Fixed(12.0)),
+                Space::new().height(Length::Fixed(12.0)),
                 row((0..3).map(|_| {
-                    container(Space::with_width(Length::Fixed(24.0)))
+                    container(Space::new().width(Length::Fixed(24.0)))
                         .width(Length::Fixed(24.0))
                         .height(Length::Fixed(24.0))
                         .style(move |_t| container::Style {
@@ -1018,7 +1018,7 @@ impl IxoApp {
                         .into()
                 }))
                 .spacing(10),
-                Space::with_height(Length::Fixed(14.0)),
+                Space::new().height(Length::Fixed(14.0)),
                 container(
                     text(format!("{} • {}", mode_label, theme_label))
                         .size(10)
@@ -1093,13 +1093,13 @@ impl IxoApp {
                                 .height(14)
                                 .into()
                         } else {
-                            Space::with_width(Length::Fixed(14.0)).into()
+                            Space::new().width(Length::Fixed(14.0)).into()
                         };
                         button(
                             row![
                                 self.engine_visual(&eng.url_template, 20.0),
                                 text(name).size(13).color(p.text),
-                                Space::with_width(Length::Fill),
+                                Space::new().width(Length::Fill),
                                 check_badge,
                             ]
                             .spacing(10)
@@ -1116,7 +1116,7 @@ impl IxoApp {
                     })
                     .collect();
                 while cards.len() < engines_per_row {
-                    cards.push(Space::with_width(Length::FillPortion(1)).into());
+                    cards.push(Space::new().width(Length::FillPortion(1)).into());
                 }
                 row(cards).spacing(10).width(Length::Fill).into()
             })
@@ -1131,15 +1131,15 @@ impl IxoApp {
                 column![
                     row![
                         text(t).size(13).color(p.text),
-                        Space::with_width(Length::Fill),
+                        Space::new().width(Length::Fill),
                         if selected {
                             Element::from(image(self.icons.check_accent.clone()).width(14).height(14))
                         } else {
-                            Space::with_width(Length::Fixed(14.0)).into()
+                            Space::new().width(Length::Fixed(14.0)).into()
                         },
                     ]
                     .align_y(Alignment::Center),
-                    Space::with_height(Length::Fixed(4.0)),
+                    Space::new().height(Length::Fixed(4.0)),
                     text(d).size(11).color(p.text_muted),
                 ]
                 .width(Length::Fill),
@@ -1183,17 +1183,17 @@ impl IxoApp {
 
         column![
             text("Search & Performance").size(22).color(p.text),
-            Space::with_height(Length::Fixed(4.0)),
+            Space::new().height(Length::Fixed(4.0)),
             text("Pick your default search engine and balance battery vs. native frame rate.")
                 .size(13)
                 .color(p.text_muted),
-            Space::with_height(Length::Fixed(16.0)),
+            Space::new().height(Length::Fixed(16.0)),
             text("Default Search Engine").size(12).color(p.text_muted),
-            Space::with_height(Length::Fixed(8.0)),
+            Space::new().height(Length::Fixed(8.0)),
             column(engine_rows).spacing(10).width(Length::Fill),
-            Space::with_height(Length::Fixed(18.0)),
+            Space::new().height(Length::Fixed(18.0)),
             text("Performance Mode").size(12).color(p.text_muted),
-            Space::with_height(Length::Fixed(8.0)),
+            Space::new().height(Length::Fixed(8.0)),
             row![
                 perf_card(
                     &format!("Normal ({}Hz)", native_hz),
@@ -1210,7 +1210,7 @@ impl IxoApp {
             ]
             .spacing(10)
             .width(Length::Fill),
-            Space::with_height(Length::Fixed(10.0)),
+            Space::new().height(Length::Fixed(10.0)),
             auto_eco_row,
         ]
         .width(Length::Fill)
@@ -1259,11 +1259,11 @@ impl IxoApp {
 
         let mut col = column![
             text("Ready to Launch").size(22).color(p.text),
-            Space::with_height(Length::Fixed(4.0)),
+            Space::new().height(Length::Fixed(4.0)),
             text("Optionally set Ixo as your default browser or bring your data along.")
                 .size(13)
                 .color(p.text_muted),
-            Space::with_height(Length::Fixed(18.0)),
+            Space::new().height(Length::Fixed(18.0)),
             Self::onboarding_action_row(
                 p,
                 accent,
@@ -1272,7 +1272,7 @@ impl IxoApp {
                 "Open links from external apps directly in Ixo.",
                 default_badge,
             ),
-            Space::with_height(Length::Fixed(10.0)),
+            Space::new().height(Length::Fixed(10.0)),
             Self::onboarding_action_row(
                 p,
                 accent,
@@ -1281,7 +1281,7 @@ impl IxoApp {
                 "Import Netscape HTML exports from Firefox, Chrome, Brave, or Edge.",
                 import_bm_btn.into(),
             ),
-            Space::with_height(Length::Fixed(10.0)),
+            Space::new().height(Length::Fixed(10.0)),
             Self::onboarding_action_row(
                 p,
                 accent,
@@ -1294,7 +1294,7 @@ impl IxoApp {
         .width(Length::Fill);
 
         if let Some(ref toast) = self.settings_status_toast {
-            col = col.push(Space::with_height(Length::Fixed(14.0))).push(
+            col = col.push(Space::new().height(Length::Fixed(14.0))).push(
                 container(
                     row![
                         image(self.icons.check_accent.clone()).width(14).height(14),

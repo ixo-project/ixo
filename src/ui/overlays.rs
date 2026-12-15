@@ -1,5 +1,5 @@
 use iced::widget::{
-    button, column, container, horizontal_rule, image, mouse_area, pick_list, row, scrollable,
+    button, column, container, image, mouse_area, pick_list, row, rule, scrollable,
     text, text_input, toggler, Space,
 };
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length};
@@ -79,7 +79,7 @@ impl IxoApp {
                 );
             }
             if !sub_txt.is_empty() {
-                r = r.push(Space::with_width(Length::Fill)).push(
+                r = r.push(Space::new().width(Length::Fill)).push(
                     text(sub_txt)
                         .size(11.5)
                         .color(p.text_muted)
@@ -138,7 +138,7 @@ impl IxoApp {
         let p = self.palette();
         let sep = || -> Element<'_, Message> {
             container(
-                container(Space::new(Length::Fill, Length::Fixed(1.0))).style(move |_| {
+                container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(move |_| {
                     container::Style {
                         background: Some(Background::Color(p.divider)),
                         ..container::Style::default()
@@ -161,7 +161,7 @@ impl IxoApp {
                 .spacing(10)
                 .align_y(Alignment::Center);
             if active {
-                r = r.push(Space::with_width(Length::Fill)).push(
+                r = r.push(Space::new().width(Length::Fill)).push(
                     image(self.icons.check.clone())
                         .width(Length::Fixed(14.0))
                         .height(Length::Fixed(14.0)),
@@ -200,7 +200,7 @@ impl IxoApp {
             .align_y(Alignment::Center);
             if let Some(h) = hint {
                 r = r
-                    .push(Space::with_width(Length::Fill))
+                    .push(Space::new().width(Length::Fill))
                     .push(text(h).size(11).color(p.text_muted));
             }
             button(r)
@@ -281,11 +281,11 @@ impl IxoApp {
         let slide = self.popover_slide_offset();
 
         let aligned = row![
-            Space::with_width(Length::Fixed(148.0)),
-            Space::with_width(Length::FillPortion(1)),
+            Space::new().width(Length::Fixed(148.0)),
+            Space::new().width(Length::FillPortion(1)),
             container(pop).width(Length::FillPortion(3)),
-            Space::with_width(Length::FillPortion(1)),
-            Space::with_width(Length::Fixed(132.0)),
+            Space::new().width(Length::FillPortion(1)),
+            Space::new().width(Length::Fixed(132.0)),
         ]
         .width(Length::Fill);
 
@@ -330,7 +330,7 @@ impl IxoApp {
                     .color(p.text),
             )
             .center_x(Length::Fill),
-            container(Space::new(Length::Fill, Length::Fixed(1.0))).style(move |_| container::Style {
+            container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(move |_| container::Style {
                 background: Some(Background::Color(p.divider)),
                 ..container::Style::default()
             }),
@@ -342,7 +342,7 @@ impl IxoApp {
                 .style(move |_, status| text_input::Style {
                     background: Background::Color(p.input_bg),
                     border: Border {
-                        color: if matches!(status, text_input::Status::Focused) {
+                        color: if matches!(status, text_input::Status::Focused { .. }) {
                             accent
                         } else {
                             p.border
@@ -363,7 +363,7 @@ impl IxoApp {
                             .width(Length::Fixed(14.0))
                             .height(Length::Fixed(14.0)),
                         text(selected_label).size(12.5).color(p.text),
-                        Space::with_width(Length::Fill),
+                        Space::new().width(Length::Fill),
                         image(self.icons.chevron_down.clone())
                             .width(Length::Fixed(10.0))
                             .height(Length::Fixed(10.0)),
@@ -538,7 +538,7 @@ impl IxoApp {
                     .style(move |_, status| text_input::Style {
                         background: Background::Color(p.input_bg),
                         border: Border {
-                            color: if matches!(status, text_input::Status::Focused) {
+                            color: if matches!(status, text_input::Status::Focused { .. }) {
                                 accent
                             } else {
                                 p.border
@@ -578,7 +578,7 @@ impl IxoApp {
             );
         }
         actions = actions
-            .push(Space::with_width(Length::Fill))
+            .push(Space::new().width(Length::Fill))
             .push(
                 button(text("Cancel").size(12).color(p.text))
                     .on_press(Message::CloseOverlays)
@@ -607,7 +607,7 @@ impl IxoApp {
                     .style(move |_, status| Self::themed_accent_btn_style(accent, status, 8.0)),
             );
 
-        header_col = header_col.push(Space::with_height(2)).push(actions);
+        header_col = header_col.push(Space::new().height(2)).push(actions);
 
         let card = container(header_col.padding(14).width(Length::Fixed(310.0))).style(move |_| {
             container::Style {
@@ -692,7 +692,7 @@ impl IxoApp {
             });
             col = col.push(btn);
         }
-        col = col.push(horizontal_rule(1)).push(
+        col = col.push(rule::horizontal(1)).push(
             button(text("Open All in Tabs").size(12).color(accent))
                 .on_press(Message::OpenBookmarkFolderInTabs(folder.clone()))
                 .padding([6, 10])
@@ -800,20 +800,20 @@ impl IxoApp {
                 column![
                     row![
                         text(host.clone()).size(12.5).color(p.text),
-                        Space::with_width(Length::Fill),
+                        Space::new().width(Length::Fill),
                         text(conn_label).size(11.5).color(p.text_muted),
                     ]
                     .align_y(Alignment::Center),
                     status_box,
                     row![
                         text("Ad & Tracker Blocking").size(12.5).color(p.text),
-                        Space::with_width(Length::Fill),
+                        Space::new().width(Length::Fill),
                         toggler(on)
                             .on_toggle(|_| Message::ToggleSiteShieldForActive)
                             .style(Self::themed_toggler_style(accent, p.is_light)),
                     ]
                     .align_y(Alignment::Center),
-                    container(Space::new(Length::Fill, Length::Fixed(1.0))).style(move |_| {
+                    container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(move |_| {
                         container::Style {
                             background: Some(Background::Color(p.divider)),
                             ..container::Style::default()
@@ -925,7 +925,7 @@ impl IxoApp {
                 };
                 row![
                     text(label).size(12.5).color(p.text),
-                    Space::with_width(Length::Fill),
+                    Space::new().width(Length::Fill),
                     button(text(pill_txt).size(11.5).color(pill_color))
                         .on_press(Message::SetSitePermission(kind, next))
                         .padding([4, 12])
@@ -955,7 +955,7 @@ impl IxoApp {
                     text(format!("Permissions for {}", host))
                         .size(12.5)
                         .color(p.text_muted),
-                    container(Space::new(Length::Fill, Length::Fixed(1.0))).style(move |_| {
+                    container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(move |_| {
                         container::Style {
                             background: Some(Background::Color(p.divider)),
                             ..container::Style::default()
@@ -1155,7 +1155,7 @@ impl IxoApp {
         if !self.effective_eco_mode() {
             if let Some((thumb_id, ref handle)) = self.hovered_tab_thumb {
                 if thumb_id == tid {
-                    col = col.push(Space::with_height(6)).push(
+                    col = col.push(Space::new().height(6)).push(
                         container(
                             image(handle.clone())
                                 .width(Length::Fixed(240.0))
@@ -1247,7 +1247,7 @@ impl IxoApp {
         let p = self.palette();
         let sep = || -> Element<'_, Message> {
             container(
-                container(Space::new(Length::Fill, Length::Fixed(1.0))).style(move |_| {
+                container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(move |_| {
                     container::Style {
                         background: Some(Background::Color(p.divider)),
                         ..container::Style::default()
@@ -1387,7 +1387,7 @@ impl IxoApp {
                 text(title).size(15).color(p.text),
                 text(body).size(12.5).color(p.text_muted),
                 row![
-                    Space::with_width(Length::Fill),
+                    Space::new().width(Length::Fill),
                     button(text("Cancel").size(12.5).color(p.text))
                         .on_press(cancel_msg.clone())
                         .padding([7, 16])

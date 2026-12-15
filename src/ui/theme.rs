@@ -119,7 +119,7 @@ impl IxoApp {
                 background: None,
                 border: Border::default(),
                 scroller: Scroller {
-                    color: scroller_color,
+                    background: Background::Color(scroller_color),
                     border: Border {
                         radius: 999.0.into(),
                         ..Border::default()
@@ -131,6 +131,12 @@ impl IxoApp {
                 vertical_rail: rail,
                 horizontal_rail: rail,
                 gap: None,
+                auto_scroll: scrollable::AutoScroll {
+                    background: Background::Color(Color::from_rgba(0.1, 0.12, 0.16, 0.9)),
+                    border: Border::default(),
+                    shadow: iced::Shadow::default(),
+                    icon: scroller_color,
+                },
             }
         }
     }
@@ -178,33 +184,39 @@ impl IxoApp {
                     Color::from_rgb8(0x8c, 0x92, 0xa4)
                 };
                 iced::widget::toggler::Style {
-                    background: if is_toggled { on_bg } else { off_bg },
+                    background: Background::Color(if is_toggled { on_bg } else { off_bg }),
                     background_border_width: 1.0,
                     background_border_color: if is_toggled { on_bg } else { off_border },
-                    foreground: if is_toggled { Color::WHITE } else { off_knob },
+                    foreground: Background::Color(if is_toggled { Color::WHITE } else { off_knob }),
                     foreground_border_width: 0.0,
                     foreground_border_color: Color::TRANSPARENT,
+                    text_color: None,
+                    border_radius: None,
+                    padding_ratio: 0.12,
                 }
             }
-            iced::widget::toggler::Status::Disabled => iced::widget::toggler::Style {
-                background: if is_light {
+            iced::widget::toggler::Status::Disabled { .. } => iced::widget::toggler::Style {
+                background: Background::Color(if is_light {
                     Color::from_rgb8(0xe2, 0xe8, 0xf0)
                 } else {
                     Color::from_rgb8(0x18, 0x1b, 0x24)
-                },
+                }),
                 background_border_width: 1.0,
                 background_border_color: if is_light {
                     Color::from_rgb8(0xcb, 0xd5, 0xe1)
                 } else {
                     Color::from_rgb8(0x24, 0x28, 0x34)
                 },
-                foreground: if is_light {
+                foreground: Background::Color(if is_light {
                     Color::from_rgb8(0x94, 0xa3, 0xb8)
                 } else {
                     Color::from_rgb8(0x52, 0x56, 0x66)
-                },
+                }),
                 foreground_border_width: 0.0,
                 foreground_border_color: Color::TRANSPARENT,
+                text_color: None,
+                border_radius: None,
+                padding_ratio: 0.12,
             },
         }
     }
