@@ -745,7 +745,19 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                     keyboard::Key::Named(
                         keyboard::key::Named::F12 | keyboard::key::Named::F5
                     )
-                ) || (modifiers.control() && modifiers.shift())
+                ) || (modifiers.control()
+                    && modifiers.shift()
+                    && (matches!(
+                        physical_key,
+                        keyboard::key::Physical::Code(
+                            keyboard::key::Code::KeyB
+                                | keyboard::key::Code::KeyS
+                                | keyboard::key::Code::KeyO
+                                | keyboard::key::Code::KeyH
+                                | keyboard::key::Code::KeyI
+                                | keyboard::key::Code::KeyM
+                        )
+                    ) || matches!(key, keyboard::Key::Named(keyboard::key::Named::Tab))))
                     || (modifiers.control() && modifiers.alt())
                     || (modifiers.alt()
                         && (is_digit_phys

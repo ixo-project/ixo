@@ -1110,6 +1110,19 @@ wrap_display_handler! {
                 });
                 return 1;
             }
+            if let Some(icon_raw) = text.strip_prefix("__SHOCLAW_FAVICON__:") {
+                let icon_url = icon_raw.trim().to_string();
+                if icon_url.starts_with("http://")
+                    || icon_url.starts_with("https://")
+                    || icon_url.starts_with("data:image/")
+                {
+                    let _ = self.tx.send(EngineEvent::FaviconChanged {
+                        tab_id: self.tab_id,
+                        icon_url,
+                    });
+                }
+                return 1;
+            }
             if let Some(host_raw) = text.strip_prefix("__SHOCLAW_NOTIF_REQ__:") {
                 let host = host_raw.trim().to_ascii_lowercase();
                 if !host.is_empty() {
@@ -1669,6 +1682,28 @@ wrap_load_handler! {
                 })();"#,
             );
             f.execute_java_script(Some(&scrollbar_js), Some(&empty), 0);
+            let favicon_js = CefString::from(
+                r#"(function(){
+                    function reportFavicon() {
+                        var links = document.querySelectorAll('link[rel~="icon"]');
+                        var best = null, bestDist = 1e9;
+                        for (var i = 0; i < links.length; i++) {
+                            var l = links[i];
+                            if (!l.href) continue;
+                            var m = ((l.sizes && l.sizes.value) || '').match(/(\d+)x/);
+                            var d = Math.abs((m ? parseInt(m[1], 10) : 32) - 32);
+                            if (d < bestDist) { bestDist = d; best = l.href; }
+                        }
+                        if (best && best !== window.__shoclawFavicon) {
+                            window.__shoclawFavicon = best;
+                            console.log('__SHOCLAW_FAVICON__:' + best);
+                        }
+                    }
+                    reportFavicon();
+                    setTimeout(reportFavicon, 2500);
+                })();"#,
+            );
+            f.execute_java_script(Some(&favicon_js), Some(&empty), 0);
             if let Some(host) = crate::filter::extract_host_lower(&url) {
                 let notif_js_str = build_notification_bridge_js(&host);
                 let notif_js = CefString::from(notif_js_str.as_str());
