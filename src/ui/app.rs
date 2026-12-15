@@ -1,3 +1,4 @@
+use crate::ipc::NoConsole;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
@@ -938,7 +939,7 @@ fn fetch_web_search_suggestions(query: &str, use_ddg: bool) -> Vec<String> {
         cmd.args(["--data-urlencode", "client=firefox"]);
     }
     cmd.args(["--data-urlencode", &format!("q={}", query)]);
-    let Ok(out) = cmd.output() else {
+    let Ok(out) = cmd.no_console().output() else {
         return Vec::new();
     };
     if !out.status.success() {

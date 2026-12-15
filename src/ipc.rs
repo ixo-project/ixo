@@ -2,6 +2,23 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::mpsc;
 use std::time::Duration;
 
+pub trait NoConsole {
+    fn no_console(&mut self) -> &mut Self;
+}
+
+impl NoConsole for std::process::Command {
+    #[cfg(windows)]
+    fn no_console(&mut self) -> &mut Self {
+        use std::os::windows::process::CommandExt;
+        self.creation_flags(0x0800_0000)
+    }
+
+    #[cfg(not(windows))]
+    fn no_console(&mut self) -> &mut Self {
+        self
+    }
+}
+
 const MAX_IPC_LINE_BYTES: u64 = 4096;
 const IPC_READ_TIMEOUT: Duration = Duration::from_secs(2);
 const ACCEPTED_SCHEMES: [&str; 5] = ["http://", "https://", "file://", "shoclaw://", "view-source:"];
@@ -101,6 +118,7 @@ pub fn open_path_in_os(path: &str) {
     #[cfg(target_os = "windows")]
     let _ = std::process::Command::new("cmd")
         .args(["/C", "start", "", path])
+        .no_console()
         .spawn();
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("open").arg(path).spawn();

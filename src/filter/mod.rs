@@ -1,3 +1,4 @@
+use crate::ipc::NoConsole;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
@@ -470,6 +471,7 @@ pub fn start_filter_list_sync() {
                 .args(["-fsSL", "--max-time", "25", "-o"])
                 .arg(&tmp)
                 .arg(url)
+                .no_console()
                 .status()
                 .map(|s| s.success())
                 .unwrap_or(false);
