@@ -1,6 +1,6 @@
 [package]
 name = "shoclaw"
-version = "1.0.0-beta.2"
+version = "1.0.0-beta.3"
 edition = "2021"
 authors = ["sho"]
 description = "Ultra-lightweight, cross-platform, GPU-accelerated native Rust browser"
