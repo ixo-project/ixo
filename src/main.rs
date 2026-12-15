@@ -90,6 +90,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             maximized: init_maximized,
             decorations: false,
             icon: load_window_icon(),
+            #[cfg(target_os = "linux")]
+            platform_specific: window::settings::PlatformSpecific {
+                application_id: "ixo".to_string(),
+                ..Default::default()
+            },
             ..window::Settings::default()
         })
         .run();
