@@ -1,6 +1,5 @@
 use std::time::Instant;
 
-use iced::widget::text_input;
 use iced::{clipboard, window, Task};
 
 use crate::config::{SidebarMode, TabLayout};
@@ -16,6 +15,7 @@ impl IxoApp {
                 self.chrome_ctx_menu = None;
                 if let Some(u) = self.closed_tabs.pop() {
                     self.open_tab_with_url(&u);
+                    self.save_session();
                 }
                 Task::none()
             }
@@ -34,7 +34,7 @@ impl IxoApp {
                 self.save_session();
                 self.url_focused = true;
                 self.url_selected_all = false;
-                text_input::focus(self.url_input_id.clone())
+                iced::widget::operation::focus(self.url_input_id.clone())
             }
             Message::OpenAddContainerModal => {
                 self.chrome_ctx_menu = None;
@@ -169,6 +169,14 @@ impl IxoApp {
                     .map(|t| t.id)
                     .collect();
                 for tid in to_close {
+                    if let Some(t) = self.tabs.get_tab(tid) {
+                        if !is_internal_page(&t.url) && !t.url.is_empty() {
+                            self.closed_tabs.push(t.url.clone());
+                            if self.closed_tabs.len() > 25 {
+                                self.closed_tabs.remove(0);
+                            }
+                        }
+                    }
                     if self.split_tab_id == Some(tid) {
                         self.split_tab_id = None;
                     }
@@ -292,6 +300,13 @@ impl IxoApp {
                             wv.send_key_event(kind, vk, ch, native, mods);
                         }
                     }
+                    ViewportInput::Batch(items) => {
+                        let tasks: Vec<Task<Message>> = items
+                            .into_iter()
+                            .map(|item| self.update(Message::DevToolsViewport(item)))
+                            .collect();
+                        return Ok(Task::batch(tasks));
+                    }
                     ViewportInput::NavigateBack | ViewportInput::NavigateForward => {}
                 }
                 Task::none()
@@ -354,7 +369,7 @@ impl IxoApp {
                 };
                 self.open_tab_with_url(&target);
                 self.url_focused = true;
-                text_input::focus(self.url_input_id.clone())
+                iced::widget::operation::focus(self.url_input_id.clone())
             }
             Message::SwitchTab(id) => {
                 self.tab_menu_id = None;
@@ -440,6 +455,14 @@ impl IxoApp {
                     return Ok(Task::none());
                 }
                 for tid in to_close {
+                    if let Some(t) = self.tabs.get_tab(tid) {
+                        if !is_internal_page(&t.url) && !t.url.is_empty() {
+                            self.closed_tabs.push(t.url.clone());
+                            if self.closed_tabs.len() > 25 {
+                                self.closed_tabs.remove(0);
+                            }
+                        }
+                    }
                     if self.split_tab_id == Some(tid) {
                         self.split_tab_id = None;
                     }
@@ -769,6 +792,13 @@ impl IxoApp {
                             wv.send_key_event(kind, vk, ch, native, mods);
                         }
                     }
+                    ViewportInput::Batch(items) => {
+                        let tasks: Vec<Task<Message>> = items
+                            .into_iter()
+                            .map(|item| self.update(Message::Viewport(item)))
+                            .collect();
+                        return Ok(Task::batch(tasks));
+                    }
                 }
                 Task::none()
             }
@@ -855,6 +885,13 @@ impl IxoApp {
                             wv.send_key_event(kind, vk, ch, native, mods);
                         }
                     }
+                    ViewportInput::Batch(items) => {
+                        let tasks: Vec<Task<Message>> = items
+                            .into_iter()
+                            .map(|item| self.update(Message::SplitViewport(item)))
+                            .collect();
+                        return Ok(Task::batch(tasks));
+                    }
                 }
                 Task::none()
             }
@@ -872,7 +909,12 @@ impl IxoApp {
             }
             Message::ToggleMaximizeWindow => {
                 if let Some(wid) = self.window_id {
-                    return Ok(window::toggle_maximize(wid));
+                    self.window_maximized = !self.window_maximized;
+                    self.save_session();
+                    return Ok(Task::batch([
+                        window::toggle_maximize(wid),
+                        window::is_maximized(wid).map(Message::WindowMaximized),
+                    ]));
                 }
                 Task::none()
             }

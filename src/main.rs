@@ -63,18 +63,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Ixo v1.0.0-beta Initializing Chromium (CEF) + GPU (iced/wgpu)...");
     engine::initialize_cef()?;
 
-    let res = iced::application(IxoApp::title, IxoApp::update, IxoApp::view)
+    let saved_session = storage::SessionState::load_raw();
+    let init_w = saved_session
+        .as_ref()
+        .and_then(|s| s.window_width)
+        .filter(|&w| w >= 640.0 && w <= 7680.0)
+        .unwrap_or(1280.0);
+    let init_h = saved_session
+        .as_ref()
+        .and_then(|s| s.window_height)
+        .filter(|&h| h >= 420.0 && h <= 4320.0)
+        .unwrap_or(820.0);
+    let init_maximized = saved_session
+        .as_ref()
+        .map(|s| s.window_maximized)
+        .unwrap_or(false);
+
+    let res = iced::application(move || IxoApp::boot(cli_url.clone()), IxoApp::update, IxoApp::view)
+        .title(IxoApp::title)
         .theme(IxoApp::theme)
         .subscription(IxoApp::subscription)
         .antialiasing(true)
         .window(window::Settings {
-            size: Size::new(1280.0, 820.0),
+            size: Size::new(init_w, init_h),
             min_size: Some(Size::new(640.0, 420.0)),
+            maximized: init_maximized,
             decorations: false,
             icon: load_window_icon(),
             ..window::Settings::default()
         })
-        .run_with(move || IxoApp::boot(cli_url));
+        .run();
 
     engine::shutdown_cef();
 
