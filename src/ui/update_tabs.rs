@@ -857,6 +857,7 @@ impl IxoApp {
                             self.chrome_ctx_menu = None;
                             self.viewport_focused = true;
                             self.split_focused = false;
+                            self.web_panel_focused = false;
                         } else {
                             self.mouse_buttons_mask &= !bit;
                         }

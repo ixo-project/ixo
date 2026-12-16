@@ -643,6 +643,16 @@ pub fn default_shortcuts() -> Vec<ShortcutConfig> {
     ]
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebPanelConfig {
+    pub title: String,
+    pub url: String,
+}
+
+fn default_web_panel_width() -> f32 {
+    420.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
@@ -667,6 +677,10 @@ pub struct Config {
     pub keybindings: KeybindingsConfig,
     #[serde(default = "default_shortcuts")]
     pub shortcuts: Vec<ShortcutConfig>,
+    #[serde(default)]
+    pub web_panels: Vec<WebPanelConfig>,
+    #[serde(default = "default_web_panel_width")]
+    pub web_panel_width: f32,
 }
 
 impl Default for Config {
@@ -683,6 +697,8 @@ impl Default for Config {
             tabs: TabsConfig::default(),
             keybindings: KeybindingsConfig::default(),
             shortcuts: default_shortcuts(),
+            web_panels: Vec::new(),
+            web_panel_width: default_web_panel_width(),
         }
     }
 }

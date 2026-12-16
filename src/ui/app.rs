@@ -50,6 +50,14 @@ pub(super) enum ActiveDrawer {
     History,
     Passwords,
     Customize,
+    WebPanel(usize),
+    AddWebPanel,
+}
+
+pub(super) struct LiveWebPanel {
+    pub(super) tab_id: u64,
+    pub(super) webview: CefTabHandle,
+    pub(super) size: (i32, i32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,6 +188,16 @@ pub enum Message {
     ToggleHistoryDrawer,
     TogglePasswordsDrawer,
     ToggleCustomizeDrawer,
+    ToggleWebPanel(usize),
+    ToggleAddWebPanel,
+    WebPanelUrlInputChanged(String),
+    AddWebPanelSubmit,
+    PinCurrentPageAsWebPanel,
+    RemoveWebPanel(usize),
+    SleepWebPanel(usize),
+    ReloadWebPanel(usize),
+    OpenWebPanelInTab(usize),
+    WebPanelViewport(ViewportInput),
     ToggleBookmarkTreeFolder(String),
     CloseDrawer,
     BookmarksSearchChanged(String),
@@ -585,6 +603,9 @@ pub struct IxoApp {
     pub(super) drawer_display: ActiveDrawer,
     pub(super) drawer_width: f32,
     pub(super) drawer_anim: Option<(Instant, f32, f32)>,
+    pub(super) web_panel_views: HashMap<usize, LiveWebPanel>,
+    pub(super) web_panel_focused: bool,
+    pub(super) web_panel_url_input: String,
     pub(super) bookmarks_search: String,
     pub(super) expanded_bm_folders: HashSet<String>,
     pub(super) history_search: String,
@@ -1303,6 +1324,9 @@ impl IxoApp {
         for eng in &config.search.engines {
             let _ = favicons.get_or_fetch(&eng.url_template);
         }
+        for wp in &config.web_panels {
+            let _ = favicons.get_or_fetch(&wp.url);
+        }
         let ipc_rx = crate::ipc::start_ipc_server();
 
         let (logo_tab_handle, logo_start_handle) = load_crisp_logo_handles();
@@ -1372,6 +1396,9 @@ impl IxoApp {
             drawer_display: ActiveDrawer::None,
             drawer_width: 0.0,
             drawer_anim: None,
+            web_panel_views: HashMap::new(),
+            web_panel_focused: false,
+            web_panel_url_input: String::new(),
             bookmarks_search: String::new(),
             expanded_bm_folders,
             history_search: String::new(),
@@ -2447,6 +2474,71 @@ impl IxoApp {
         }
     }
 
+    pub(super) fn web_panel_dims(&self) -> (i32, i32) {
+        let w = (self.config.web_panel_width.clamp(320.0, 640.0) - 2.0).max(280.0) as i32;
+        let top_h = if self.config.tabs.tab_layout == TabLayout::Horizontal {
+            72.0
+        } else {
+            40.0
+        };
+        let h = (self.window_height - top_h - 40.0).max(200.0) as i32;
+        (w, h)
+    }
+
+    pub(super) fn ensure_web_panel_live(&mut self, idx: usize) {
+        if self.web_panel_views.contains_key(&idx) {
+            return;
+        }
+        let Some(cfg) = self.config.web_panels.get(idx).cloned() else {
+            return;
+        };
+        let (pw, ph) = self.web_panel_dims();
+        let tab_id = self.tabs.reserve_tab_id();
+        if let Ok(wv) = CefTabHandle::create(tab_id, &cfg.url, pw, ph, self.engine_tx.clone()) {
+            self.web_panel_views.insert(
+                idx,
+                LiveWebPanel {
+                    tab_id,
+                    webview: wv,
+                    size: (pw, ph),
+                },
+            );
+        }
+    }
+
+    pub(super) fn sync_web_panel_visibility(&mut self) {
+        let active_wp = match self.active_drawer {
+            ActiveDrawer::WebPanel(i) => Some(i),
+            _ => None,
+        };
+        let (pw, ph) = self.web_panel_dims();
+        for (&idx, live) in &mut self.web_panel_views {
+            if Some(idx) == active_wp && !self.window_minimized {
+                if live.size != (pw, ph) {
+                    live.size = (pw, ph);
+                    live.webview.resize(pw, ph);
+                }
+                live.webview.set_hidden(false);
+            } else {
+                live.webview.set_window_focus(false);
+                live.webview.set_hidden(true);
+            }
+        }
+        if active_wp.is_none() {
+            self.web_panel_focused = false;
+        }
+    }
+
+    pub(super) fn sleep_web_panel(&mut self, idx: usize) {
+        if let Some(live) = self.web_panel_views.remove(&idx) {
+            live.webview.close_now();
+        }
+        if self.active_drawer == ActiveDrawer::WebPanel(idx) {
+            self.set_drawer(ActiveDrawer::None);
+        }
+        trim_process_heap();
+    }
+
     pub(super) fn set_drawer(&mut self, next: ActiveDrawer) {
         let target_drawer = if self.active_drawer == next {
             ActiveDrawer::None
@@ -2457,10 +2549,14 @@ impl IxoApp {
         if target_drawer != ActiveDrawer::None {
             self.drawer_display = target_drawer;
         }
-        let to = if target_drawer == ActiveDrawer::None {
-            0.0
-        } else {
-            DRAWER_OPEN_W
+        if let ActiveDrawer::WebPanel(idx) = target_drawer {
+            self.ensure_web_panel_live(idx);
+        }
+        self.sync_web_panel_visibility();
+        let to = match target_drawer {
+            ActiveDrawer::None => 0.0,
+            ActiveDrawer::WebPanel(_) => self.config.web_panel_width.clamp(320.0, 640.0),
+            _ => DRAWER_OPEN_W,
         };
         if self.effective_eco_mode() {
             self.drawer_width = to;
@@ -2557,6 +2653,9 @@ impl IxoApp {
             if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
                 wv.resize(total_w, total_h);
             }
+        }
+        if matches!(self.active_drawer, ActiveDrawer::WebPanel(_)) && self.drawer_anim.is_none() {
+            self.sync_web_panel_visibility();
         }
     }
 

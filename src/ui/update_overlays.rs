@@ -651,6 +651,209 @@ impl IxoApp {
                 self.set_drawer(ActiveDrawer::Customize);
                 Task::none()
             }
+            Message::ToggleWebPanel(idx) => {
+                self.chrome_ctx_menu = None;
+                self.app_menu_open = false;
+                if idx < self.config.web_panels.len() {
+                    self.set_drawer(ActiveDrawer::WebPanel(idx));
+                }
+                Task::none()
+            }
+            Message::ToggleAddWebPanel => {
+                self.chrome_ctx_menu = None;
+                self.app_menu_open = false;
+                self.set_drawer(ActiveDrawer::AddWebPanel);
+                Task::none()
+            }
+            Message::WebPanelUrlInputChanged(v) => {
+                self.web_panel_url_input = v;
+                Task::none()
+            }
+            Message::AddWebPanelSubmit => {
+                let raw = self.web_panel_url_input.trim().to_string();
+                if !raw.is_empty() && self.config.web_panels.len() < 6 {
+                    let url = if raw.starts_with("http://") || raw.starts_with("https://") {
+                        raw
+                    } else {
+                        format!("https://{raw}")
+                    };
+                    let title = crate::ui::favicon_cache::extract_host(&url)
+                        .unwrap_or_else(|| url.clone());
+                    let _ = self.favicons.get_or_fetch(&url);
+                    self.config
+                        .web_panels
+                        .push(crate::config::WebPanelConfig { title, url });
+                    let _ = self.config.save();
+                    self.web_panel_url_input.clear();
+                    let new_idx = self.config.web_panels.len() - 1;
+                    self.set_drawer(ActiveDrawer::WebPanel(new_idx));
+                }
+                Task::none()
+            }
+            Message::PinCurrentPageAsWebPanel => {
+                if self.config.web_panels.len() < 6 {
+                    if let Some(tab) = self.tabs.active_tab() {
+                        if tab.url.starts_with("http://") || tab.url.starts_with("https://") {
+                            let url = tab.url.clone();
+                            let title = if !tab.title.trim().is_empty() {
+                                tab.title.clone()
+                            } else {
+                                crate::ui::favicon_cache::extract_host(&url)
+                                    .unwrap_or_else(|| url.clone())
+                            };
+                            let _ = self.favicons.get_or_fetch(&url);
+                            self.config
+                                .web_panels
+                                .push(crate::config::WebPanelConfig { title, url });
+                            let _ = self.config.save();
+                            let new_idx = self.config.web_panels.len() - 1;
+                            self.set_drawer(ActiveDrawer::WebPanel(new_idx));
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::RemoveWebPanel(idx) => {
+                if idx < self.config.web_panels.len() {
+                    if let Some(live) = self.web_panel_views.remove(&idx) {
+                        live.webview.close_now();
+                    }
+                    // Shift indices > idx down by 1 in web_panel_views.
+                    let shifted: Vec<(usize, super::app::LiveWebPanel)> = self
+                        .web_panel_views
+                        .drain()
+                        .map(|(k, v)| (if k > idx { k - 1 } else { k }, v))
+                        .collect();
+                    for (k, v) in shifted {
+                        self.web_panel_views.insert(k, v);
+                    }
+                    self.config.web_panels.remove(idx);
+                    let _ = self.config.save();
+                    if matches!(self.active_drawer, ActiveDrawer::WebPanel(i) if i >= self.config.web_panels.len() || i == idx)
+                    {
+                        self.set_drawer(ActiveDrawer::None);
+                    }
+                }
+                Task::none()
+            }
+            Message::SleepWebPanel(idx) => {
+                self.sleep_web_panel(idx);
+                Task::none()
+            }
+            Message::ReloadWebPanel(idx) => {
+                if let Some(live) = self.web_panel_views.get(&idx) {
+                    live.webview.reload();
+                }
+                Task::none()
+            }
+            Message::OpenWebPanelInTab(idx) => {
+                let url = self
+                    .web_panel_views
+                    .get(&idx)
+                    .and_then(|live| live.webview.current_url())
+                    .or_else(|| self.config.web_panels.get(idx).map(|c| c.url.clone()));
+                if let Some(u) = url {
+                    self.set_drawer(ActiveDrawer::None);
+                    self.open_tab_with_url(&u);
+                }
+                Task::none()
+            }
+            Message::WebPanelViewport(inp) => {
+                self.last_activity_at = Instant::now();
+                let mods = self.cef_modifiers();
+                let active_idx = match self.active_drawer {
+                    ActiveDrawer::WebPanel(i) => Some(i),
+                    _ => None,
+                };
+                if let Some(idx) = active_idx {
+                    match inp {
+                        crate::ui::viewport::ViewportInput::Resize(w, h) => {
+                            if self.drawer_anim.is_none() {
+                                if let Some(live) = self.web_panel_views.get_mut(&idx) {
+                                    if live.size != (w, h) {
+                                        live.size = (w, h);
+                                        live.webview.resize(w, h);
+                                    }
+                                }
+                            }
+                        }
+                        crate::ui::viewport::ViewportInput::MouseMove { x, y, leave } => {
+                            if let Some(live) = self.web_panel_views.get(&idx) {
+                                live.webview.send_mouse_move(x, y, mods, leave);
+                            }
+                        }
+                        crate::ui::viewport::ViewportInput::MouseButton {
+                            x,
+                            y,
+                            button,
+                            pressed,
+                        } => {
+                            if pressed {
+                                self.web_panel_focused = true;
+                                self.viewport_focused = false;
+                                self.split_focused = false;
+                                self.url_focused = false;
+                                if let Some(wv) =
+                                    self.tabs.active_tab().and_then(|t| t.webview.as_ref())
+                                {
+                                    wv.set_window_focus(false);
+                                }
+                            }
+                            let bit = match button {
+                                2 => 1 << 5,
+                                3 => 1 << 6,
+                                _ => 1 << 4,
+                            };
+                            if pressed {
+                                self.mouse_buttons_mask |= bit;
+                            } else {
+                                self.mouse_buttons_mask &= !bit;
+                            }
+                            let clicks = self.next_click_count(x, y, button, pressed);
+                            let mods = self.cef_modifiers();
+                            if let Some(live) = self.web_panel_views.get(&idx) {
+                                live.webview
+                                    .send_mouse_click(x, y, button, !pressed, clicks, mods);
+                                crate::engine::pump_cef_once();
+                            }
+                        }
+                        crate::ui::viewport::ViewportInput::MouseWheel { x, y, dx, dy } => {
+                            if let Some(live) = self.web_panel_views.get(&idx) {
+                                live.webview.send_mouse_wheel(x, y, dx, dy, mods);
+                                crate::engine::pump_cef_once();
+                            }
+                        }
+                        crate::ui::viewport::ViewportInput::NavigateBack => {
+                            if let Some(live) = self.web_panel_views.get(&idx) {
+                                live.webview.go_back();
+                            }
+                        }
+                        crate::ui::viewport::ViewportInput::NavigateForward => {
+                            if let Some(live) = self.web_panel_views.get(&idx) {
+                                live.webview.go_forward();
+                            }
+                        }
+                        crate::ui::viewport::ViewportInput::KeyEvent {
+                            kind,
+                            vk,
+                            ch,
+                            native,
+                        } => {
+                            if let Some(live) = self.web_panel_views.get(&idx) {
+                                live.webview.send_key_event(kind, vk, ch, native, mods);
+                            }
+                        }
+                        crate::ui::viewport::ViewportInput::Batch(items) => {
+                            let tasks: Vec<Task<Message>> = items
+                                .into_iter()
+                                .map(|item| self.update(Message::WebPanelViewport(item)))
+                                .collect();
+                            return Ok(Task::batch(tasks));
+                        }
+                    }
+                }
+                Task::none()
+            }
             Message::ToggleBookmarkTreeFolder(folder) => {
                 if !self.expanded_bm_folders.remove(&folder) {
                     self.expanded_bm_folders.insert(folder);
