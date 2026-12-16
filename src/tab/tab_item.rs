@@ -1,7 +1,50 @@
 use std::fmt;
 use std::time::Instant;
 
+use serde::{Deserialize, Serialize};
+
 use crate::engine::CefTabHandle;
+
+pub const DEFAULT_WORKSPACE_ID: &str = "default";
+
+pub fn default_workspace_id() -> String {
+    DEFAULT_WORKSPACE_ID.to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Workspace {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_workspace_color")]
+    pub color_hex: String,
+    #[serde(default = "default_workspace_icon")]
+    pub icon: String,
+}
+
+fn default_workspace_color() -> String {
+    "#f97316".to_string()
+}
+
+fn default_workspace_icon() -> String {
+    "home".to_string()
+}
+
+pub fn default_workspaces() -> Vec<Workspace> {
+    vec![
+        Workspace {
+            id: DEFAULT_WORKSPACE_ID.to_string(),
+            name: "Personal".to_string(),
+            color_hex: "#f97316".to_string(),
+            icon: "home".to_string(),
+        },
+        Workspace {
+            id: "work".to_string(),
+            name: "Work".to_string(),
+            color_hex: "#3b82f6".to_string(),
+            icon: "briefcase".to_string(),
+        },
+    ]
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TabState {
@@ -26,6 +69,7 @@ pub struct Tab {
     pub last_accessed: Instant,
     pub webview: Option<CefTabHandle>,
     pub container_id: Option<String>,
+    pub workspace_id: String,
 }
 
 impl fmt::Debug for Tab {
@@ -62,6 +106,7 @@ impl Tab {
             last_accessed: Instant::now(),
             webview: None,
             container_id: None,
+            workspace_id: default_workspace_id(),
         }
     }
 

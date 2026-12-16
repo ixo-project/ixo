@@ -1,4 +1,6 @@
-use super::tab_item::Tab;
+use std::collections::HashMap;
+
+use super::tab_item::{default_workspace_id, default_workspaces, Tab, Workspace};
 
 #[derive(Debug)]
 pub struct TabManager {
@@ -7,6 +9,9 @@ pub struct TabManager {
     next_id: u64,
     pub max_active_tabs: usize,
     pub never_hibernate_hosts: Vec<String>,
+    pub workspaces: Vec<Workspace>,
+    pub active_workspace_id: String,
+    workspace_last_active_tab: HashMap<String, u64>,
 }
 
 impl TabManager {
@@ -17,7 +22,240 @@ impl TabManager {
             next_id: 1,
             max_active_tabs: max_active_tabs.max(1),
             never_hibernate_hosts: Vec::new(),
+            workspaces: default_workspaces(),
+            active_workspace_id: default_workspace_id(),
+            workspace_last_active_tab: HashMap::new(),
         }
+    }
+
+    pub fn active_workspace(&self) -> Option<&Workspace> {
+        self.workspaces
+            .iter()
+            .find(|w| w.id == self.active_workspace_id)
+            .or_else(|| self.workspaces.first())
+    }
+
+    pub fn workspace_tab_count(&self, ws_id: &str) -> usize {
+        self.tabs.iter().filter(|t| t.workspace_id == ws_id).count()
+    }
+
+    pub fn active_workspace_tab_ids(&self) -> Vec<u64> {
+        self.tabs
+            .iter()
+            .filter(|t| t.workspace_id == self.active_workspace_id)
+            .map(|t| t.id)
+            .collect()
+    }
+
+    pub fn set_workspaces(&mut self, workspaces: Vec<Workspace>, active_id: String) {
+        if !workspaces.is_empty() {
+            self.workspaces = workspaces;
+        }
+        if self.workspaces.iter().any(|w| w.id == active_id) {
+            self.active_workspace_id = active_id;
+        } else if let Some(first) = self.workspaces.first() {
+            self.active_workspace_id = first.id.clone();
+        }
+    }
+
+    /// Switches to `ws_id`, auto-hibernating eligible tabs in inactive workspaces.
+    /// Returns `(activated_tab_id, hibernated_tab_ids)`.
+    pub fn switch_workspace(
+        &mut self,
+        ws_id: &str,
+        keep_audio: bool,
+        keep_pinned: bool,
+    ) -> (Option<u64>, Vec<u64>) {
+        if !self.workspaces.iter().any(|w| w.id == ws_id) {
+            return (self.active_tab_id, Vec::new());
+        }
+        if self.active_workspace_id == ws_id {
+            return (self.active_tab_id, Vec::new());
+        }
+
+        let prev_ws = self.active_workspace_id.clone();
+        if let Some(aid) = self.active_tab_id {
+            if self
+                .get_tab(aid)
+                .map(|t| t.workspace_id == prev_ws)
+                .unwrap_or(false)
+            {
+                self.workspace_last_active_tab.insert(prev_ws, aid);
+            }
+            if let Some(t) = self.get_tab_mut(aid) {
+                t.mark_idle();
+            }
+        }
+
+        self.active_workspace_id = ws_id.to_string();
+
+        // Auto-hibernate non-audio, non-whitelisted (and optionally non-pinned) tabs in inactive workspaces
+        let protected: Vec<bool> = self
+            .tabs
+            .iter()
+            .map(|t| self.is_url_protected_from_hibernation(&t.url))
+            .collect();
+        let mut hibernated = Vec::new();
+        for (tab, is_protected) in self.tabs.iter_mut().zip(protected) {
+            if tab.workspace_id != ws_id
+                && !tab.is_sleeping()
+                && !is_protected
+                && !(tab.is_audio_playing && keep_audio)
+                && !(tab.is_pinned && keep_pinned)
+            {
+                tab.detach_webview();
+                hibernated.push(tab.id);
+            }
+        }
+
+        let remembered = self
+            .workspace_last_active_tab
+            .get(ws_id)
+            .copied()
+            .filter(|id| {
+                self.tabs
+                    .iter()
+                    .any(|t| t.id == *id && t.workspace_id == ws_id)
+            });
+        let target = remembered.or_else(|| {
+            self.tabs
+                .iter()
+                .find(|t| t.workspace_id == ws_id)
+                .map(|t| t.id)
+        });
+
+        self.active_tab_id = target;
+        if let Some(tid) = target {
+            if let Some(t) = self.get_tab_mut(tid) {
+                t.mark_active();
+            }
+        }
+        let extra = self.enforce_hibernation_limit();
+        for id in extra {
+            if !hibernated.contains(&id) {
+                hibernated.push(id);
+            }
+        }
+        (target, hibernated)
+    }
+
+    pub fn create_workspace(&mut self, name: String, color_hex: String, icon: String) -> Option<String> {
+        if self.workspaces.len() >= 9 {
+            return None;
+        }
+        let clean_name = name.trim();
+        let final_name = if clean_name.is_empty() {
+            format!("Space {}", self.workspaces.len() + 1)
+        } else {
+            clean_name.to_string()
+        };
+        let mut n = self.workspaces.len() + 1;
+        let id = loop {
+            let cand = format!("ws-{n}");
+            if !self.workspaces.iter().any(|w| w.id == cand) {
+                break cand;
+            }
+            n += 1;
+        };
+        self.workspaces.push(Workspace {
+            id: id.clone(),
+            name: final_name,
+            color_hex: if color_hex.trim().is_empty() {
+                "#f97316".to_string()
+            } else {
+                color_hex
+            },
+            icon: if icon.trim().is_empty() {
+                "globe".to_string()
+            } else {
+                icon
+            },
+        });
+        Some(id)
+    }
+
+    pub fn update_workspace(&mut self, ws_id: &str, name: String, color_hex: String, icon: String) {
+        if let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == ws_id) {
+            let clean = name.trim();
+            if !clean.is_empty() {
+                ws.name = clean.to_string();
+            }
+            if !color_hex.trim().is_empty() {
+                ws.color_hex = color_hex;
+            }
+            if !icon.trim().is_empty() {
+                ws.icon = icon;
+            }
+        }
+    }
+
+    pub fn delete_workspace(&mut self, ws_id: &str) -> Option<String> {
+        if self.workspaces.len() <= 1 {
+            return None;
+        }
+        let pos = self.workspaces.iter().position(|w| w.id == ws_id)?;
+        self.workspaces.remove(pos);
+        self.workspace_last_active_tab.remove(ws_id);
+        let fallback_id = self
+            .workspaces
+            .get(pos.min(self.workspaces.len() - 1))
+            .map(|w| w.id.clone())?;
+        for t in &mut self.tabs {
+            if t.workspace_id == ws_id {
+                t.workspace_id = fallback_id.clone();
+            }
+        }
+        if self.active_workspace_id == ws_id {
+            self.active_workspace_id = fallback_id.clone();
+            if self
+                .active_tab_id
+                .and_then(|aid| self.get_tab(aid))
+                .map(|t| t.workspace_id != fallback_id)
+                .unwrap_or(true)
+            {
+                self.active_tab_id = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.workspace_id == fallback_id)
+                    .map(|t| t.id);
+                if let Some(aid) = self.active_tab_id {
+                    if let Some(t) = self.get_tab_mut(aid) {
+                        t.mark_active();
+                    }
+                }
+            }
+        }
+        Some(fallback_id)
+    }
+
+    pub fn move_tab_to_workspace(&mut self, tab_id: u64, ws_id: &str) -> Option<u64> {
+        if !self.workspaces.iter().any(|w| w.id == ws_id) {
+            return self.active_tab_id;
+        }
+        let old_ws = self.get_tab(tab_id)?.workspace_id.clone();
+        if old_ws == ws_id {
+            return self.active_tab_id;
+        }
+        if let Some(t) = self.get_tab_mut(tab_id) {
+            t.workspace_id = ws_id.to_string();
+            t.mark_idle();
+        }
+        self.workspace_last_active_tab
+            .insert(ws_id.to_string(), tab_id);
+        if self.active_tab_id == Some(tab_id) {
+            let next = self
+                .tabs
+                .iter()
+                .find(|t| t.workspace_id == self.active_workspace_id)
+                .map(|t| t.id);
+            self.active_tab_id = next;
+            if let Some(nid) = next {
+                if let Some(t) = self.get_tab_mut(nid) {
+                    t.mark_active();
+                }
+            }
+        }
+        self.active_tab_id
     }
 
     pub fn is_url_protected_from_hibernation(&self, url: &str) -> bool {
@@ -64,6 +302,7 @@ impl TabManager {
             }
         }
         let mut tab = Tab::new(id, url);
+        tab.workspace_id = self.active_workspace_id.clone();
         if !title.is_empty() {
             tab.title = title;
         }
@@ -103,6 +342,7 @@ impl TabManager {
         self.next_id += 1;
 
         let mut new_tab = Tab::new(id, url);
+        new_tab.workspace_id = self.active_workspace_id.clone();
         if switch_immediately {
             if let Some(active_id) = self.active_tab_id {
                 if let Some(active_tab) = self.get_tab_mut(active_id) {
@@ -144,6 +384,7 @@ impl TabManager {
             return (false, Vec::new());
         }
 
+        let target_ws = self.get_tab(id).map(|t| t.workspace_id.clone());
         if let Some(curr_active) = self.active_tab_id {
             if curr_active != id {
                 if let Some(tab) = self.get_tab_mut(curr_active) {
@@ -152,9 +393,24 @@ impl TabManager {
             }
         }
 
+        if let Some(ws) = target_ws {
+            if self.active_workspace_id != ws && self.workspaces.iter().any(|w| w.id == ws) {
+                if let Some(curr_active) = self.active_tab_id {
+                    self.workspace_last_active_tab
+                        .insert(self.active_workspace_id.clone(), curr_active);
+                }
+                self.active_workspace_id = ws;
+            }
+        }
+
+        let mut activated_ws = None;
         if let Some(tab) = self.get_tab_mut(id) {
             tab.mark_active();
+            activated_ws = Some(tab.workspace_id.clone());
+        }
+        if let Some(ws) = activated_ws {
             self.active_tab_id = Some(id);
+            self.workspace_last_active_tab.insert(ws, id);
         }
 
         let hibernated = self.enforce_hibernation_limit();
@@ -174,13 +430,35 @@ impl TabManager {
         }
 
         if self.active_tab_id == Some(id) {
-            let next_index = if index >= self.tabs.len() {
-                self.tabs.len() - 1
-            } else {
-                index
-            };
-            let next_id = self.tabs[next_index].id;
-            self.tabs[next_index].mark_active();
+            let ws_ids: Vec<u64> = self
+                .tabs
+                .iter()
+                .filter(|t| t.workspace_id == self.active_workspace_id)
+                .map(|t| t.id)
+                .collect();
+            if ws_ids.is_empty() {
+                self.active_tab_id = None;
+                return None;
+            }
+            // Pick closest remaining tab in the same workspace
+            let next_id = self
+                .tabs
+                .iter()
+                .skip(index)
+                .find(|t| t.workspace_id == self.active_workspace_id)
+                .map(|t| t.id)
+                .or_else(|| {
+                    self.tabs
+                        .iter()
+                        .take(index)
+                        .rev()
+                        .find(|t| t.workspace_id == self.active_workspace_id)
+                        .map(|t| t.id)
+                })
+                .unwrap_or(ws_ids[0]);
+            if let Some(t) = self.get_tab_mut(next_id) {
+                t.mark_active();
+            }
             self.active_tab_id = Some(next_id);
             self.enforce_hibernation_limit();
             Some(next_id)
@@ -223,39 +501,45 @@ impl TabManager {
         to_hibernate
     }
 
-    /// Returns the ID of the next tab in sequence.
+    /// Returns the ID of the next tab in the active workspace.
     pub fn next_tab_id(&self) -> Option<u64> {
-        if self.tabs.is_empty() {
+        let ws_ids = self.active_workspace_tab_ids();
+        if ws_ids.is_empty() {
             return None;
         }
         let current_id = self.active_tab_id?;
-        let current_index = self.tabs.iter().position(|t| t.id == current_id)?;
-        let next_index = (current_index + 1) % self.tabs.len();
-        Some(self.tabs[next_index].id)
+        let current_index = ws_ids.iter().position(|&id| id == current_id)?;
+        let next_index = (current_index + 1) % ws_ids.len();
+        Some(ws_ids[next_index])
     }
 
-    /// Returns the ID of the previous tab in sequence.
+    /// Returns the ID of the previous tab in the active workspace.
     pub fn prev_tab_id(&self) -> Option<u64> {
-        if self.tabs.is_empty() {
+        let ws_ids = self.active_workspace_tab_ids();
+        if ws_ids.is_empty() {
             return None;
         }
         let current_id = self.active_tab_id?;
-        let current_index = self.tabs.iter().position(|t| t.id == current_id)?;
+        let current_index = ws_ids.iter().position(|&id| id == current_id)?;
         let prev_index = if current_index == 0 {
-            self.tabs.len() - 1
+            ws_ids.len() - 1
         } else {
             current_index - 1
         };
-        Some(self.tabs[prev_index].id)
+        Some(ws_ids[prev_index])
     }
 
-    /// Returns the next or previous tab ID ordered by most recent access.
+    /// Returns the next or previous tab ID in the active workspace ordered by most recent access.
     pub fn cycle_tab_mru(&mut self, forward: bool) -> Option<(u64, Vec<u64>)> {
-        if self.tabs.len() < 2 {
+        let mut by_recent: Vec<(u64, std::time::Instant)> = self
+            .tabs
+            .iter()
+            .filter(|t| t.workspace_id == self.active_workspace_id)
+            .map(|t| (t.id, t.last_accessed))
+            .collect();
+        if by_recent.len() < 2 {
             return None;
         }
-        let mut by_recent: Vec<(u64, std::time::Instant)> =
-            self.tabs.iter().map(|t| (t.id, t.last_accessed)).collect();
         by_recent.sort_by(|a, b| b.1.cmp(&a.1));
         let target_id = if forward {
             by_recent.get(1).map(|x| x.0)?
@@ -403,6 +687,7 @@ impl TabManager {
         let id = self.next_id;
         self.next_id += 1;
         let mut tab = Tab::new(id, url);
+        tab.workspace_id = self.active_workspace_id.clone();
         if !title.is_empty() {
             tab.title = title.to_string();
         }
@@ -620,5 +905,52 @@ mod tests {
         // Subsequent new tabs never collide with the reserved Glance ID
         let (t2, _) = manager.create_tab("https://example.org/");
         assert!(t2 > glance_id);
+    }
+
+    #[test]
+    fn test_workspace_switch_auto_hibernates_inactive_tabs() {
+        let mut manager = TabManager::new(10);
+        manager.never_hibernate_hosts = vec!["keepalive.example".to_string()];
+
+        let (t_normal, _) = manager.create_tab("https://normal.example/");
+        let (t_audio, _) = manager.create_tab("https://music.example/");
+        manager.get_tab_mut(t_audio).unwrap().is_audio_playing = true;
+        let (t_wl, _) = manager.create_tab("https://keepalive.example/");
+
+        // Switch from default ("Personal") to "work"
+        let (target, hibernated) = manager.switch_workspace("work", true, false);
+        assert_eq!(manager.active_workspace_id, "work");
+        assert!(target.is_none()); // no tabs in work yet
+        assert!(hibernated.contains(&t_normal));
+        assert!(manager.get_tab(t_normal).unwrap().is_sleeping());
+        // Audio-playing and whitelisted tabs stay awake across workspace switches
+        assert!(!manager.get_tab(t_audio).unwrap().is_sleeping());
+        assert!(!manager.get_tab(t_wl).unwrap().is_sleeping());
+
+        // Create a tab in work, then switch back to default
+        let (t_work, _) = manager.create_tab("https://work.example/");
+        assert_eq!(manager.get_tab(t_work).unwrap().workspace_id, "work");
+
+        let (back_target, back_hib) = manager.switch_workspace("default", true, false);
+        assert_eq!(back_target, Some(t_wl)); // remembers last active tab in Personal
+        assert!(back_hib.contains(&t_work));
+        assert!(manager.get_tab(t_work).unwrap().is_sleeping());
+    }
+
+    #[test]
+    fn test_workspace_create_move_and_delete() {
+        let mut manager = TabManager::new(5);
+        let (t1, _) = manager.create_tab("https://a.example/");
+        let ws_id = manager
+            .create_workspace("Study".into(), "#10b981".into(), "book".into())
+            .expect("should create workspace");
+
+        manager.move_tab_to_workspace(t1, &ws_id);
+        assert_eq!(manager.get_tab(t1).unwrap().workspace_id, ws_id);
+
+        // Deleting Study moves its tabs to the fallback workspace
+        let fallback = manager.delete_workspace(&ws_id).expect("should delete");
+        assert_eq!(manager.get_tab(t1).unwrap().workspace_id, fallback);
+        assert!(!manager.workspaces.iter().any(|w| w.id == ws_id));
     }
 }

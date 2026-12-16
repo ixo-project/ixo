@@ -3,6 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use super::data_dir;
+use crate::tab::{default_workspace_id, Workspace};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionTab {
@@ -10,6 +11,8 @@ pub struct SessionTab {
     pub title: String,
     #[serde(default)]
     pub is_pinned: bool,
+    #[serde(default = "default_workspace_id")]
+    pub workspace_id: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -20,6 +23,10 @@ pub struct SessionState {
     pub active_index: usize,
     #[serde(default)]
     pub closed_tabs: Vec<String>,
+    #[serde(default)]
+    pub workspaces: Vec<Workspace>,
+    #[serde(default = "default_workspace_id")]
+    pub active_workspace_id: String,
     #[serde(default)]
     pub window_width: Option<f32>,
     #[serde(default)]
