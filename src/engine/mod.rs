@@ -67,6 +67,10 @@ pub enum EngineEvent {
         tab_id: u64,
         playing: bool,
     },
+    FullscreenModeChanged {
+        tab_id: u64,
+        fullscreen: bool,
+    },
     OpenUrlInNewTab(String),
     OpenInGlance(String),
     DownloadUpdated(DownloadEntry),
@@ -357,12 +361,27 @@ fn show_desktop_notification(title: &str, body: &str, host: &str) {
         let _ = &host_s;
         #[cfg(target_os = "linux")]
         {
+            let icon_arg = crate::ui::favicon_cache::cached_favicon_path(&format!("https://{host_s}"))
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "ixo".to_string());
             let mut cmd = std::process::Command::new("notify-send");
-            cmd.args(["-a", "Ixo", "-i", "ixo", "--", &title_s]);
+            cmd.args(["-a", "Ixo", "-u", "normal", "-i", &icon_arg, "--", &title_s]);
             if !body_s.is_empty() {
                 cmd.arg(&body_s);
             }
-            let _ = cmd.output();
+            match cmd.output() {
+                Ok(out) if !out.status.success() => {
+                    eprintln!(
+                        "[ixo][notify] notify-send exited with {}: {}",
+                        out.status,
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    );
+                }
+                Err(err) => {
+                    eprintln!("[ixo][notify] failed to spawn notify-send: {err}");
+                }
+                _ => {}
+            }
         }
         #[cfg(target_os = "macos")]
         {
@@ -1298,6 +1317,13 @@ wrap_display_handler! {
             }
         }
 
+        fn on_fullscreen_mode_change(&self, _browser: Option<&mut Browser>, fullscreen: c_int) {
+            let _ = self.tx.send(EngineEvent::FullscreenModeChanged {
+                tab_id: self.tab_id,
+                fullscreen: fullscreen != 0,
+            });
+        }
+
         fn on_favicon_urlchange(
             &self,
             _browser: Option<&mut Browser>,
@@ -1354,22 +1380,7 @@ wrap_display_handler! {
                 return 1;
             }
             if let Some(notif_payload) = text.strip_prefix("__IXO_NOTIF_SHOW__:") {
-                #[derive(serde::Deserialize)]
-                struct WebNotif {
-                    host: String,
-                    title: String,
-                    #[serde(default)]
-                    body: String,
-                }
-                if let Ok(n) = serde_json::from_str::<WebNotif>(notif_payload) {
-                    let prefs = SitePrefsStore::load();
-                    if !n.title.is_empty()
-                        && prefs.permission(&n.host, SitePermissionKind::Notifications)
-                            == PermissionState::Allow
-                    {
-                        show_desktop_notification(&n.title, &n.body, &n.host);
-                    }
-                }
+                dispatch_web_notification_payload(notif_payload);
                 return 1;
             }
             if let Some(glance_url) = text.strip_prefix("__IXO_GLANCE__:") {
@@ -1582,13 +1593,140 @@ unsafe impl Send for SendRegistration {}
 static DEVTOOLS_REGS: OnceLock<Mutex<std::collections::HashMap<u64, SendRegistration>>> =
     OnceLock::new();
 
+static DEVTOOLS_MSG_ID: AtomicU64 = AtomicU64::new(1000);
+
+const WORKER_NOTIF_BRIDGE_JS: &str = r#"(function(){
+    if (self.__ixoWorkerNotifHooked) return;
+    self.__ixoWorkerNotifHooked = true;
+    const nativeLog = (typeof console !== 'undefined' && typeof console.log === 'function')
+        ? console.log.bind(console)
+        : function() {};
+    function emit(title, options) {
+        const t = String(title || '');
+        const b = options && options.body ? String(options.body) : '';
+        if (!t) return;
+        try {
+            nativeLog('__IXO_NOTIF_SHOW__:' + JSON.stringify({
+                host: (self.location && self.location.hostname) ? self.location.hostname : '',
+                title: t,
+                body: b
+            }));
+        } catch (_) {}
+    }
+    if (typeof ServiceWorkerRegistration !== 'undefined' && ServiceWorkerRegistration.prototype) {
+        try {
+            ServiceWorkerRegistration.prototype.showNotification = function(title, options) {
+                emit(title, options);
+                return Promise.resolve();
+            };
+        } catch (_) {}
+    }
+    if (self.registration) {
+        try {
+            self.registration.showNotification = function(title, options) {
+                emit(title, options);
+                return Promise.resolve();
+            };
+        } catch (_) {}
+    }
+})();"#;
+
+fn dispatch_web_notification_payload(payload: &str) {
+    #[derive(serde::Deserialize)]
+    struct WebNotif {
+        host: String,
+        title: String,
+        #[serde(default)]
+        body: String,
+    }
+    if let Ok(n) = serde_json::from_str::<WebNotif>(payload) {
+        let prefs = SitePrefsStore::load();
+        let perm = prefs.permission(&n.host, SitePermissionKind::Notifications);
+        if !n.title.is_empty() && perm == PermissionState::Allow {
+            show_desktop_notification(&n.title, &n.body, &n.host);
+        } else {
+            eprintln!(
+                "[ixo][notify] suppressed for host='{}' perm={:?} title_empty={}",
+                n.host,
+                perm,
+                n.title.is_empty()
+            );
+        }
+    }
+}
+
 wrap_dev_tools_message_observer! {
     struct IxoDevToolsObserver;
 
-    impl DevToolsMessageObserver {}
+    impl DevToolsMessageObserver {
+        fn on_dev_tools_message(
+            &self,
+            browser: Option<&mut Browser>,
+            message: Option<&[u8]>,
+        ) -> c_int {
+            let Some(bytes) = message else { return 0; };
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+                return 0;
+            };
+            let Some(method) = v.get("method").and_then(|m| m.as_str()) else {
+                return 0;
+            };
+            match method {
+                "Target.attachedToTarget" => {
+                    let ttype = v
+                        .pointer("/params/targetInfo/type")
+                        .and_then(|t| t.as_str())
+                        .unwrap_or("");
+                    if matches!(ttype, "service_worker" | "worker" | "shared_worker") {
+                        if let (Some(sid), Some(host)) = (
+                            v.pointer("/params/sessionId").and_then(|s| s.as_str()),
+                            browser.and_then(|b| b.host()),
+                        ) {
+                            let id1 = DEVTOOLS_MSG_ID.fetch_add(1, Ordering::Relaxed);
+                            let id2 = DEVTOOLS_MSG_ID.fetch_add(1, Ordering::Relaxed);
+                            let enable_msg = serde_json::json!({
+                                "id": id1,
+                                "sessionId": sid,
+                                "method": "Runtime.enable"
+                            })
+                            .to_string();
+                            let eval_msg = serde_json::json!({
+                                "id": id2,
+                                "sessionId": sid,
+                                "method": "Runtime.evaluate",
+                                "params": {
+                                    "expression": WORKER_NOTIF_BRIDGE_JS
+                                }
+                            })
+                            .to_string();
+                            host.send_dev_tools_message(Some(enable_msg.as_bytes()));
+                            host.send_dev_tools_message(Some(eval_msg.as_bytes()));
+                        }
+                    }
+                }
+                "Runtime.consoleAPICalled" => {
+                    // Only handle flattened worker-session console logs here; frame console logs
+                    // are already handled by DisplayHandler::on_console_message.
+                    if v.get("sessionId").is_some() {
+                        if let Some(args) = v.pointer("/params/args").and_then(|a| a.as_array()) {
+                            for arg in args {
+                                if let Some(s) = arg.get("value").and_then(|val| val.as_str()) {
+                                    if let Some(payload) = s.strip_prefix("__IXO_NOTIF_SHOW__:") {
+                                        dispatch_web_notification_payload(payload);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            0
+        }
+    }
 }
 
-fn install_youtube_ad_filter(tab_id: u64, host: &BrowserHost) {
+fn install_early_document_scripts(tab_id: u64, host: &BrowserHost) {
     let mut observer = IxoDevToolsObserver::new();
     let Some(reg) = host.add_dev_tools_message_observer(Some(&mut observer)) else {
         return;
@@ -1596,17 +1734,60 @@ fn install_youtube_ad_filter(tab_id: u64, host: &BrowserHost) {
     if let Ok(mut regs) = DEVTOOLS_REGS.get_or_init(Default::default).lock() {
         regs.insert(tab_id, SendRegistration(reg));
     }
-    let msg = serde_json::json!({
+    host.send_dev_tools_message(Some(br#"{"id":0,"method":"Page.enable"}"#));
+    let notif_msg = serde_json::json!({
         "id": 1,
         "method": "Page.addScriptToEvaluateOnNewDocument",
         "params": {
-            "source": include_str!("youtube_ads.js"),
+            "source": build_notification_bridge_boot_js(),
             "runImmediately": true
         }
     })
     .to_string();
-    host.send_dev_tools_message(Some(br#"{"id":0,"method":"Page.enable"}"#));
-    host.send_dev_tools_message(Some(msg.as_bytes()));
+    host.send_dev_tools_message(Some(notif_msg.as_bytes()));
+    let attach_msg = serde_json::json!({
+        "id": 2,
+        "method": "Target.setAutoAttach",
+        "params": {
+            "autoAttach": true,
+            "waitForDebuggerOnStart": false,
+            "flatten": true
+        }
+    })
+    .to_string();
+    host.send_dev_tools_message(Some(attach_msg.as_bytes()));
+    // Grant Chromium-level notification permission for sites already allowed in SitePrefsStore
+    // so Service Workers and native APIs also observe 'granted'.
+    let store = SitePrefsStore::load();
+    for (site_host, pref) in &store.sites {
+        if pref.permissions.get(&SitePermissionKind::Notifications)
+            == Some(&PermissionState::Allow)
+        {
+            let gid = DEVTOOLS_MSG_ID.fetch_add(1, Ordering::Relaxed);
+            let grant_msg = serde_json::json!({
+                "id": gid,
+                "method": "Browser.grantPermissions",
+                "params": {
+                    "origin": format!("https://{site_host}"),
+                    "permissions": ["notifications"]
+                }
+            })
+            .to_string();
+            host.send_dev_tools_message(Some(grant_msg.as_bytes()));
+        }
+    }
+    if crate::filter::is_global_shield_enabled() {
+        let ad_msg = serde_json::json!({
+            "id": 3,
+            "method": "Page.addScriptToEvaluateOnNewDocument",
+            "params": {
+                "source": include_str!("youtube_ads.js"),
+                "runImmediately": true
+            }
+        })
+        .to_string();
+        host.send_dev_tools_message(Some(ad_msg.as_bytes()));
+    }
 }
 
 wrap_render_handler! {
@@ -1834,9 +2015,7 @@ wrap_life_span_handler! {
                 let cloned = b.clone();
                 if let Some(host) = cloned.host() {
                     host.was_resized();
-                    if crate::filter::is_global_shield_enabled() {
-                        install_youtube_ad_filter(self.tab_id, &host);
-                    }
+                    install_early_document_scripts(self.tab_id, &host);
                 }
                 if let Ok(mut slot) = self.browser_slot.lock() {
                     *slot = Some(SendBrowser(cloned));
@@ -2022,12 +2201,17 @@ wrap_load_handler! {
                         can_go_back: can_back,
                         can_go_forward: can_fwd,
                     });
-                    // Inject Notification bridge early so SPAs like WhatsApp Web see it before boot.
+                    // Capture original console.log before page scripts can override it, then
+                    // inject the Notification/ServiceWorker/Permissions bridge early.
+                    let empty = CefString::from("");
+                    let cap_js = CefString::from(
+                        "if(!window.__ixoLog&&typeof console!=='undefined'&&typeof console.log==='function'){window.__ixoLog=console.log.bind(console);}",
+                    );
+                    f.execute_java_script(Some(&cap_js), Some(&empty), 0);
                     let url = CefString::from(&f.url()).to_string();
                     if let Some(host) = crate::filter::extract_host_lower(&url) {
                         let js_str = build_notification_bridge_js(&host);
                         let js = CefString::from(js_str.as_str());
-                        let empty = CefString::from("");
                         f.execute_java_script(Some(&js), Some(&empty), 0);
                     }
                 }
@@ -2592,46 +2776,133 @@ wrap_client! {
     }
 }
 
-fn build_notification_bridge_js(host: &str) -> String {
-    let init_perm = match SitePrefsStore::load()
-        .permission(host, SitePermissionKind::Notifications)
-    {
-        PermissionState::Allow => "granted",
-        PermissionState::Block => "denied",
-        PermissionState::Ask => "default",
-    };
+fn build_notification_bridge_boot_js() -> String {
+    let store = SitePrefsStore::load();
+    let mut perm_map: std::collections::HashMap<String, &'static str> =
+        std::collections::HashMap::new();
+    for (host, pref) in &store.sites {
+        if let Some(state) = pref.permissions.get(&SitePermissionKind::Notifications) {
+            match state {
+                PermissionState::Allow => {
+                    perm_map.insert(host.to_ascii_lowercase(), "granted");
+                }
+                PermissionState::Block => {
+                    perm_map.insert(host.to_ascii_lowercase(), "denied");
+                }
+                PermissionState::Ask => {}
+            }
+        }
+    }
+    let perm_map_json = serde_json::to_string(&perm_map).unwrap_or_else(|_| "{}".to_string());
     format!(
         r#"(function(){{
+            const nativeLog = (typeof console !== 'undefined' && typeof console.log === 'function')
+                ? console.log.bind(console)
+                : function() {{}};
+            if (!window.__ixoLog) {{
+                window.__ixoLog = nativeLog;
+            }}
+            const origLog = function(msg) {{
+                try {{
+                    nativeLog(msg);
+                }} catch (_) {{}}
+            }};
+            const permMap = {perm_map_json};
+            const hostKey = (location && location.hostname ? location.hostname : '').toLowerCase();
+            const initPerm = permMap[hostKey] || 'default';
             if (window.__ixoNotifHooked) {{
-                if (window.__ixoSetNotifPerm) window.__ixoSetNotifPerm('{init_perm}');
+                if (window.__ixoSetNotifPerm) window.__ixoSetNotifPerm(initPerm);
                 return;
             }}
             window.__ixoNotifHooked = true;
-            let perm = '{init_perm}';
+            let perm = initPerm;
             const resolvers = [];
+            const permStatuses = [];
+            function toPermApiState(p) {{
+                return p === 'default' ? 'prompt' : p;
+            }}
             window.__ixoSetNotifPerm = function(p) {{
                 perm = p;
+                const st = toPermApiState(p);
+                for (let i = 0; i < permStatuses.length; i++) {{
+                    try {{
+                        permStatuses[i]._setState(st);
+                    }} catch (_) {{}}
+                }}
                 while (resolvers.length) {{
                     const r = resolvers.shift();
                     try {{ r(p); }} catch (_) {{}}
                 }}
             }};
-            function IxoNotification(title, options) {{
-                this.title = String(title || '');
-                this.body = options && options.body ? String(options.body) : '';
-                this.close = function() {{}};
-                if (perm === 'granted') {{
-                    try {{
-                        console.log('__IXO_NOTIF_SHOW__:' + JSON.stringify({{
-                            host: location.hostname || '',
-                            title: this.title,
-                            body: this.body
-                        }}));
-                    }} catch (_) {{}}
-                }}
+            function emitNotif(title, options) {{
+                if (perm !== 'granted') return;
+                const t = String(title || '');
+                const b = options && options.body ? String(options.body) : '';
+                if (!t) return;
+                try {{
+                    origLog('__IXO_NOTIF_SHOW__:' + JSON.stringify({{
+                        host: (location && location.hostname ? location.hostname : ''),
+                        title: t,
+                        body: b
+                    }}));
+                }} catch (_) {{}}
             }}
+            function IxoNotification(title, options) {{
+                const opts = options || {{}};
+                this.title = String(title || '');
+                this.body = opts.body ? String(opts.body) : '';
+                this.tag = opts.tag ? String(opts.tag) : '';
+                this.icon = opts.icon ? String(opts.icon) : '';
+                this.silent = !!opts.silent;
+                this.data = opts.data !== undefined ? opts.data : null;
+                this.dir = opts.dir || 'auto';
+                this.lang = opts.lang || '';
+                this.onclick = null;
+                this.onshow = null;
+                this.onclose = null;
+                this.onerror = null;
+                this._listeners = {{}};
+                emitNotif(this.title, opts);
+                const self = this;
+                setTimeout(function() {{
+                    self.dispatchEvent({{ type: 'show', target: self }});
+                }}, 0);
+            }}
+            if (typeof EventTarget !== 'undefined' && EventTarget.prototype) {{
+                IxoNotification.prototype = Object.create(EventTarget.prototype);
+                IxoNotification.prototype.constructor = IxoNotification;
+            }}
+            IxoNotification.prototype.addEventListener = function(type, fn) {{
+                if (typeof fn !== 'function') return;
+                (this._listeners[type] = this._listeners[type] || []).push(fn);
+            }};
+            IxoNotification.prototype.removeEventListener = function(type, fn) {{
+                const arr = this._listeners[type];
+                if (!arr) return;
+                const idx = arr.indexOf(fn);
+                if (idx >= 0) arr.splice(idx, 1);
+            }};
+            IxoNotification.prototype.dispatchEvent = function(ev) {{
+                if (!ev || !ev.type) return true;
+                const handler = this['on' + ev.type];
+                if (typeof handler === 'function') {{
+                    try {{ handler.call(this, ev); }} catch (_) {{}}
+                }}
+                const arr = this._listeners[ev.type] || [];
+                for (let i = 0; i < arr.length; i++) {{
+                    try {{ arr[i].call(this, ev); }} catch (_) {{}}
+                }}
+                return true;
+            }};
+            IxoNotification.prototype.close = function() {{
+                this.dispatchEvent({{ type: 'close', target: this }});
+            }};
             Object.defineProperty(IxoNotification, 'permission', {{
                 get: function() {{ return perm; }},
+                configurable: true
+            }});
+            Object.defineProperty(IxoNotification, 'maxActions', {{
+                get: function() {{ return 2; }},
                 configurable: true
             }});
             IxoNotification.requestPermission = function(cb) {{
@@ -2647,9 +2918,7 @@ fn build_notification_bridge_js(host: &str) -> String {
                         return;
                     }}
                     resolvers.push(done);
-                    try {{
-                        console.log('__IXO_NOTIF_REQ__:' + (location.hostname || ''));
-                    }} catch (_) {{}}
+                    origLog('__IXO_NOTIF_REQ__:' + (location && location.hostname ? location.hostname : ''));
                 }});
             }};
             try {{
@@ -2660,6 +2929,104 @@ fn build_notification_bridge_js(host: &str) -> String {
                 }});
             }} catch (_) {{
                 window.Notification = IxoNotification;
+            }}
+
+            function patchReg(reg) {{
+                if (!reg || reg.__ixoNotifPatched) return reg;
+                try {{
+                    reg.__ixoNotifPatched = true;
+                    reg.showNotification = function(title, options) {{
+                        emitNotif(title, options);
+                        return Promise.resolve();
+                    }};
+                }} catch (_) {{}}
+                return reg;
+            }}
+            if (typeof ServiceWorkerRegistration !== 'undefined' && ServiceWorkerRegistration.prototype) {{
+                try {{
+                    ServiceWorkerRegistration.prototype.showNotification = function(title, options) {{
+                        emitNotif(title, options);
+                        return Promise.resolve();
+                    }};
+                }} catch (_) {{}}
+            }}
+            if (navigator.serviceWorker) {{
+                try {{
+                    const sw = navigator.serviceWorker;
+                    if (typeof sw.getRegistration === 'function') {{
+                        const origGetReg = sw.getRegistration.bind(sw);
+                        sw.getRegistration = function() {{
+                            return origGetReg.apply(sw, arguments).then(patchReg);
+                        }};
+                    }}
+                    if (typeof sw.getRegistrations === 'function') {{
+                        const origGetRegs = sw.getRegistrations.bind(sw);
+                        sw.getRegistrations = function() {{
+                            return origGetRegs.apply(sw, arguments).then(function(regs) {{
+                                return Array.isArray(regs) ? regs.map(patchReg) : regs;
+                            }});
+                        }};
+                    }}
+                    const origReadyDesc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(sw), 'ready');
+                    if (origReadyDesc && typeof origReadyDesc.get === 'function') {{
+                        Object.defineProperty(sw, 'ready', {{
+                            get: function() {{
+                                return origReadyDesc.get.call(sw).then(patchReg);
+                            }},
+                            configurable: true
+                        }});
+                    }}
+                }} catch (_) {{}}
+            }}
+
+            if (navigator.permissions && typeof navigator.permissions.query === 'function') {{
+                try {{
+                    const origQuery = navigator.permissions.query.bind(navigator.permissions);
+                    navigator.permissions.query = function(desc) {{
+                        if (desc && desc.name === 'notifications') {{
+                            let state = toPermApiState(perm);
+                            const ls = [];
+                            const status = {{
+                                name: 'notifications',
+                                get state() {{ return state; }},
+                                onchange: null,
+                                addEventListener: function(t, fn) {{ if (t === 'change' && typeof fn === 'function') ls.push(fn); }},
+                                removeEventListener: function(t, fn) {{
+                                    if (t !== 'change') return;
+                                    const i = ls.indexOf(fn);
+                                    if (i >= 0) ls.splice(i, 1);
+                                }},
+                                _setState: function(next) {{
+                                    if (state === next) return;
+                                    state = next;
+                                    const ev = {{ type: 'change', target: status }};
+                                    if (typeof status.onchange === 'function') status.onchange(ev);
+                                    for (let i = 0; i < ls.length; i++) ls[i](ev);
+                                }}
+                            }};
+                            permStatuses.push(status);
+                            return Promise.resolve(status);
+                        }}
+                        return origQuery(desc);
+                    }};
+                }} catch (_) {{}}
+            }}
+        }})();"#,
+    )
+}
+
+fn build_notification_bridge_js(host: &str) -> String {
+    let init_perm = match SitePrefsStore::load()
+        .permission(host, SitePermissionKind::Notifications)
+    {
+        PermissionState::Allow => "granted",
+        PermissionState::Block => "denied",
+        PermissionState::Ask => "default",
+    };
+    format!(
+        r#"(function(){{
+            if (window.__ixoSetNotifPerm) {{
+                window.__ixoSetNotifPerm('{init_perm}');
             }}
         }})();"#,
     )
@@ -3050,6 +3417,7 @@ impl CefTabHandle {
             if let Some(host) = b.host() {
                 host.was_hidden(if hidden { 1 } else { 0 });
                 if !hidden {
+                    host.was_resized();
                     host.invalidate(PaintElementType::VIEW);
                 }
             }
