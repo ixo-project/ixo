@@ -44,14 +44,6 @@ impl IxoApp {
                     14,
                 );
                 let ws_name: String = ws.name.chars().take(10).collect();
-                let cur_idx = self
-                    .tabs
-                    .workspaces
-                    .iter()
-                    .position(|w| w.id == ws.id)
-                    .unwrap_or(0);
-                let next_idx = (cur_idx + 1) % self.tabs.workspaces.len();
-                let edit_id = ws.id.clone();
                 let ws_pill = mouse_area(
                     button(
                         row![
@@ -66,7 +58,7 @@ impl IxoApp {
                         .spacing(6)
                         .align_y(Alignment::Center),
                     )
-                    .on_press(Message::SwitchWorkspaceByIndex(next_idx))
+                    .on_press(Message::ToggleWorkspacePopover)
                     .padding([5, 9])
                     .height(Length::Fixed(28.0))
                     .style(move |_, status| button::Style {
@@ -83,7 +75,7 @@ impl IxoApp {
                         ..button::Style::default()
                     }),
                 )
-                .on_right_press(Message::OpenWorkspaceModal(Some(edit_id)));
+                .on_right_press(Message::ToggleWorkspaceMenu);
                 tabs_row = tabs_row.push(ws_pill);
             }
         }
@@ -1681,7 +1673,8 @@ impl IxoApp {
         };
 
         // Single clean active-workspace button placed below Settings at the bottom of the sidebar.
-        // Left-click cycles workspaces (or use Ctrl+1..9 directly); right-click customizes Space.
+        // Left-click shows active Space info & quick picker (no accidental switch);
+        // Right-click opens Space context menu with "View All Workspaces".
         let active_ws_btn: Option<Element<'_, Message>> = self.tabs.active_workspace().map(|ws| {
             let ws_col = icons::parse_hex_color(&ws.color_hex);
             let ws_icon = icons::icon_handle_colored(
@@ -1695,8 +1688,6 @@ impl IxoApp {
                 .iter()
                 .position(|w| w.id == ws.id)
                 .unwrap_or(0);
-            let next_idx = (cur_idx + 1) % self.tabs.workspaces.len().max(1);
-            let edit_id = ws.id.clone();
             let ws_name: String = if ws.name.chars().count() > 14 {
                 format!("{}…", ws.name.chars().take(13).collect::<String>())
             } else {
@@ -1714,7 +1705,7 @@ impl IxoApp {
                     .center_x(Length::Fill)
                     .center_y(Length::Fill),
                 )
-                .on_press(Message::SwitchWorkspaceByIndex(next_idx))
+                .on_press(Message::ToggleWorkspacePopover)
                 .padding(0)
                 .width(Length::Fixed(34.0))
                 .height(Length::Fixed(34.0))
@@ -1750,7 +1741,7 @@ impl IxoApp {
                     .spacing(8)
                     .align_y(Alignment::Center),
                 )
-                .on_press(Message::SwitchWorkspaceByIndex(next_idx))
+                .on_press(Message::ToggleWorkspacePopover)
                 .padding([6, 10])
                 .width(Length::Fill)
                 .style(move |_, status| button::Style {
@@ -1769,7 +1760,7 @@ impl IxoApp {
                 .into()
             };
             mouse_area(btn)
-                .on_right_press(Message::OpenWorkspaceModal(Some(edit_id)))
+                .on_right_press(Message::ToggleWorkspaceMenu)
                 .into()
         });
 

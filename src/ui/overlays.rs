@@ -2241,4 +2241,525 @@ impl IxoApp {
             .into(),
         )
     }
+
+    pub(super) fn view_workspace_popover_overlay(&self) -> Option<Element<'_, Message>> {
+        if !self.workspace_popover_open {
+            return None;
+        }
+        let ws = self.tabs.active_workspace()?;
+        let p = self.palette();
+        let ws_col = crate::ui::icons::parse_hex_color(&ws.color_hex);
+        let cur_idx = self
+            .tabs
+            .workspaces
+            .iter()
+            .position(|w| w.id == ws.id)
+            .unwrap_or(0);
+        let ws_icon = crate::ui::icons::icon_handle_colored(
+            crate::ui::icons::workspace_icon_svg(&ws.icon),
+            &ws.color_hex,
+            18,
+        );
+        let tab_cnt = self.tabs.workspace_tab_count(&ws.id);
+        let awake_cnt = self
+            .tabs
+            .tabs
+            .iter()
+            .filter(|t| t.workspace_id == ws.id && !t.is_sleeping())
+            .count();
+
+        let header = row![
+            container(image(ws_icon).width(Length::Fixed(18.0)).height(Length::Fixed(18.0)))
+                .width(Length::Fixed(34.0))
+                .height(Length::Fixed(34.0))
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(
+                        ws_col.r, ws_col.g, ws_col.b, 0.18,
+                    ))),
+                    border: Border {
+                        color: Color::from_rgba(ws_col.r, ws_col.g, ws_col.b, 0.50),
+                        width: 1.0,
+                        radius: 9.0.into(),
+                    },
+                    ..container::Style::default()
+                }),
+            column![
+                row![
+                    text(ws.name.clone()).size(14.0).color(p.text),
+                    Space::new().width(Length::Fill),
+                    text(format!("Ctrl+{}", cur_idx + 1))
+                        .size(11.0)
+                        .color(ws_col),
+                ]
+                .align_y(Alignment::Center),
+                text(format!("{tab_cnt} tabs · {awake_cnt} awake"))
+                    .size(11.0)
+                    .color(p.text_muted),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+
+        // Compact 3x3 grid of all 9 Spaces for quick glance or 1-click jump
+        let mut grid = column![].spacing(4);
+        for chunk_start in (0..self.tabs.workspaces.len()).step_by(3) {
+            let mut r = row![].spacing(4);
+            for idx in chunk_start..(chunk_start + 3).min(self.tabs.workspaces.len()) {
+                let w = &self.tabs.workspaces[idx];
+                let is_cur = w.id == self.tabs.active_workspace_id;
+                let col = crate::ui::icons::parse_hex_color(&w.color_hex);
+                let ic = crate::ui::icons::icon_handle_colored(
+                    crate::ui::icons::workspace_icon_svg(&w.icon),
+                    if is_cur { &w.color_hex } else { "#a1a1aa" },
+                    13,
+                );
+                let cnt = self.tabs.workspace_tab_count(&w.id);
+                let short_n: String = w.name.chars().take(7).collect();
+                let target_id = w.id.clone();
+                r = r.push(
+                    button(
+                        column![
+                            row![
+                                image(ic).width(Length::Fixed(13.0)).height(Length::Fixed(13.0)),
+                                Space::new().width(Length::Fill),
+                                text(if cnt > 0 {
+                                    format!("{cnt}")
+                                } else {
+                                    format!("{}", idx + 1)
+                                })
+                                .size(10.0)
+                                .color(if is_cur { col } else { p.text_muted }),
+                            ]
+                            .align_y(Alignment::Center),
+                            text(short_n)
+                                .size(10.5)
+                                .color(if is_cur { p.text } else { p.text_muted })
+                                .wrapping(text::Wrapping::None),
+                        ]
+                        .spacing(3),
+                    )
+                    .on_press(Message::SwitchWorkspace(target_id))
+                    .padding([6, 7])
+                    .width(Length::Fill)
+                    .style(move |_, status| button::Style {
+                        background: Some(Background::Color(if is_cur {
+                            Color::from_rgba(col.r, col.g, col.b, 0.18)
+                        } else if matches!(status, button::Status::Hovered) {
+                            p.surface_hover
+                        } else {
+                            p.surface
+                        })),
+                        border: Border {
+                            color: if is_cur { col } else { p.border },
+                            width: if is_cur { 1.3 } else { 1.0 },
+                            radius: 8.0.into(),
+                        },
+                        ..button::Style::default()
+                    }),
+                );
+            }
+            grid = grid.push(r);
+        }
+
+        let footer = row![
+            button(text("Customize").size(11.5).color(p.text))
+                .on_press(Message::OpenWorkspaceModal(Some(ws.id.clone())))
+                .padding([5, 10])
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                        p.surface_hover
+                    } else {
+                        p.surface
+                    })),
+                    border: Border {
+                        color: p.border,
+                        width: 1.0,
+                        radius: 7.0.into(),
+                    },
+                    ..button::Style::default()
+                }),
+            Space::new().width(Length::Fill),
+            button(text("View All").size(11.5).color(ws_col))
+                .on_press(Message::OpenAllWorkspacesModal)
+                .padding([5, 10])
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                        Color::from_rgba(ws_col.r, ws_col.g, ws_col.b, 0.22)
+                    } else {
+                        Color::from_rgba(ws_col.r, ws_col.g, ws_col.b, 0.12)
+                    })),
+                    border: Border {
+                        color: Color::from_rgba(ws_col.r, ws_col.g, ws_col.b, 0.45),
+                        width: 1.0,
+                        radius: 7.0.into(),
+                    },
+                    ..button::Style::default()
+                }),
+        ]
+        .align_y(Alignment::Center);
+
+        let card = container(column![header, grid, footer].spacing(10).padding(12))
+            .width(Length::Fixed(256.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.menu)),
+                border: Border {
+                    color: p.border,
+                    width: 1.0,
+                    radius: 12.0.into(),
+                },
+                shadow: iced::Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.50),
+                    offset: iced::Vector::new(0.0, 10.0),
+                    blur_radius: 28.0,
+                },
+                ..container::Style::default()
+            });
+
+        let left = if self.config.tabs.tab_layout == TabLayout::Horizontal {
+            12.0
+        } else if self.config.sidebar.position_right {
+            (self.window_width - self.sidebar_width - 268.0).max(8.0)
+        } else {
+            self.sidebar_width + 8.0
+        };
+        let top = if self.config.tabs.tab_layout == TabLayout::Horizontal {
+            42.0
+        } else {
+            (self.window_height - 280.0).max(48.0)
+        };
+
+        Some(
+            mouse_area(
+                container(mouse_area(card).on_press(Message::GlanceNoop))
+                    .padding(iced::Padding {
+                        top,
+                        left,
+                        right: 0.0,
+                        bottom: 0.0,
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            )
+            .on_press(Message::CloseOverlays)
+            .into(),
+        )
+    }
+
+    pub(super) fn view_workspace_menu_overlay(&self) -> Option<Element<'_, Message>> {
+        if !self.workspace_menu_open {
+            return None;
+        }
+        let ws = self.tabs.active_workspace()?;
+        let p = self.palette();
+        let ws_col = crate::ui::icons::parse_hex_color(&ws.color_hex);
+        let cur_idx = self
+            .tabs
+            .workspaces
+            .iter()
+            .position(|w| w.id == ws.id)
+            .unwrap_or(0);
+
+        let menu_btn = |label: &'static str, accent_txt: bool, msg: Message| -> Element<'_, Message> {
+            let col = if accent_txt { ws_col } else { p.text };
+            button(text(label).size(12.5).color(col))
+                .on_press(msg)
+                .padding([7, 11])
+                .width(Length::Fill)
+                .style(move |_, status| button::Style {
+                    background: if matches!(status, button::Status::Hovered) {
+                        Some(Background::Color(p.surface_hover))
+                    } else {
+                        None
+                    },
+                    border: Border {
+                        radius: 7.0.into(),
+                        ..Border::default()
+                    },
+                    ..button::Style::default()
+                })
+                .into()
+        };
+
+        let col = column![
+            container(
+                row![
+                    text(ws.name.clone()).size(11.5).color(p.text_muted),
+                    Space::new().width(Length::Fill),
+                    text(format!("Ctrl+{}", cur_idx + 1))
+                        .size(10.5)
+                        .color(ws_col),
+                ]
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 10]),
+            menu_btn(
+                "Customize This Space",
+                false,
+                Message::OpenWorkspaceModal(Some(ws.id.clone())),
+            ),
+            menu_btn(
+                "Sleep Inactive Spaces (Free RAM)",
+                false,
+                Message::SleepInactiveWorkspaces,
+            ),
+            container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(
+                move |_| container::Style {
+                    background: Some(Background::Color(p.divider)),
+                    ..container::Style::default()
+                },
+            ),
+            menu_btn(
+                "View All Workspaces",
+                true,
+                Message::OpenAllWorkspacesModal,
+            ),
+        ]
+        .spacing(2)
+        .padding(6);
+
+        let card = container(col)
+            .width(Length::Fixed(228.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.menu)),
+                border: Border {
+                    color: p.border,
+                    width: 1.0,
+                    radius: 11.0.into(),
+                },
+                shadow: iced::Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.48),
+                    offset: iced::Vector::new(0.0, 8.0),
+                    blur_radius: 24.0,
+                },
+                ..container::Style::default()
+            });
+
+        let left = if self.config.tabs.tab_layout == TabLayout::Horizontal {
+            12.0
+        } else if self.config.sidebar.position_right {
+            (self.window_width - self.sidebar_width - 236.0).max(8.0)
+        } else {
+            self.sidebar_width + 8.0
+        };
+        let top = if self.config.tabs.tab_layout == TabLayout::Horizontal {
+            42.0
+        } else {
+            (self.window_height - 170.0).max(48.0)
+        };
+
+        Some(
+            mouse_area(
+                container(mouse_area(card).on_press(Message::GlanceNoop))
+                    .padding(iced::Padding {
+                        top,
+                        left,
+                        right: 0.0,
+                        bottom: 0.0,
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            )
+            .on_press(Message::CloseOverlays)
+            .into(),
+        )
+    }
+
+    pub(super) fn view_all_workspaces_modal_overlay(&self) -> Option<Element<'_, Message>> {
+        if !self.workspace_all_modal_open {
+            return None;
+        }
+        let p = self.palette();
+        let accent = self.ui_accent();
+
+        let mut list = column![].spacing(6);
+        for (idx, ws) in self.tabs.workspaces.iter().enumerate() {
+            let is_cur = ws.id == self.tabs.active_workspace_id;
+            let ws_col = crate::ui::icons::parse_hex_color(&ws.color_hex);
+            let ws_icon = crate::ui::icons::icon_handle_colored(
+                crate::ui::icons::workspace_icon_svg(&ws.icon),
+                &ws.color_hex,
+                16,
+            );
+            let tab_cnt = self.tabs.workspace_tab_count(&ws.id);
+            let theme_lbl = ws
+                .theme_override
+                .as_deref()
+                .unwrap_or("global");
+            let wp_lbl = ws
+                .wallpaper_override
+                .as_deref()
+                .unwrap_or("global");
+            let switch_id = ws.id.clone();
+            let edit_id = ws.id.clone();
+
+            let row_card = container(
+                row![
+                    container(image(ws_icon).width(Length::Fixed(16.0)).height(Length::Fixed(16.0)))
+                        .width(Length::Fixed(32.0))
+                        .height(Length::Fixed(32.0))
+                        .center_x(Length::Fill)
+                        .center_y(Length::Fill)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(Color::from_rgba(
+                                ws_col.r, ws_col.g, ws_col.b, 0.16,
+                            ))),
+                            border: Border {
+                                color: Color::from_rgba(ws_col.r, ws_col.g, ws_col.b, 0.50),
+                                width: 1.0,
+                                radius: 8.0.into(),
+                            },
+                            ..container::Style::default()
+                        }),
+                    column![
+                        row![
+                            text(ws.name.clone()).size(13.0).color(p.text),
+                            text(format!("Ctrl+{}", idx + 1))
+                                .size(10.5)
+                                .color(ws_col),
+                            if is_cur {
+                                text("· Active").size(10.5).color(ws_col)
+                            } else {
+                                text("").size(10.5)
+                            },
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                        text(format!("{tab_cnt} tabs · theme: {theme_lbl} · wp: {wp_lbl}"))
+                            .size(11.0)
+                            .color(p.text_muted),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                    button(text("Edit").size(11.5).color(p.text))
+                        .on_press(Message::OpenWorkspaceModal(Some(edit_id)))
+                        .padding([5, 11])
+                        .style(move |_, status| button::Style {
+                            background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                                p.surface_hover
+                            } else {
+                                p.surface
+                            })),
+                            border: Border {
+                                color: p.border,
+                                width: 1.0,
+                                radius: 7.0.into(),
+                            },
+                            ..button::Style::default()
+                        }),
+                    button(text(if is_cur { "Open" } else { "Switch" }).size(11.5).color(if is_cur {
+                        p.text_muted
+                    } else {
+                        Color::WHITE
+                    }))
+                        .on_press(Message::SwitchWorkspace(switch_id))
+                        .padding([5, 11])
+                        .style(move |_, status| button::Style {
+                            background: Some(Background::Color(if is_cur {
+                                p.surface
+                            } else if matches!(status, button::Status::Hovered) {
+                                Color::from_rgba(ws_col.r, ws_col.g, ws_col.b, 0.85)
+                            } else {
+                                ws_col
+                            })),
+                            border: Border {
+                                color: if is_cur { p.border } else { ws_col },
+                                width: 1.0,
+                                radius: 7.0.into(),
+                            },
+                            ..button::Style::default()
+                        }),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .padding([8, 10])
+            .style(move |_| container::Style {
+                background: Some(Background::Color(if is_cur {
+                    Color::from_rgba(ws_col.r, ws_col.g, ws_col.b, 0.08)
+                } else {
+                    p.surface
+                })),
+                border: Border {
+                    color: if is_cur { ws_col } else { p.border },
+                    width: if is_cur { 1.2 } else { 1.0 },
+                    radius: 10.0.into(),
+                },
+                ..container::Style::default()
+            });
+
+            list = list.push(row_card);
+        }
+
+        let card = container(
+            column![
+                row![
+                    column![
+                        text("All Workspaces").size(16.0).color(p.text),
+                        text("Switch with Ctrl+1..9 or edit any Space's name, icon, accent, theme & wallpaper.")
+                            .size(11.5)
+                            .color(p.text_muted),
+                    ]
+                    .spacing(2),
+                    Space::new().width(Length::Fill),
+                    button(text("Done").size(12.0).color(Color::WHITE))
+                        .on_press(Message::CloseAllWorkspacesModal)
+                        .padding([6, 14])
+                        .style(move |_, status| button::Style {
+                            background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                                Color::from_rgba(accent.r, accent.g, accent.b, 0.85)
+                            } else {
+                                accent
+                            })),
+                            border: Border {
+                                radius: 8.0.into(),
+                                ..Border::default()
+                            },
+                            ..button::Style::default()
+                        }),
+                ]
+                .align_y(Alignment::Center),
+                scrollable(list)
+                    .direction(Self::slim_scrollbar_dir())
+                    .style(Self::slim_scrollbar_style(self.is_light_theme()))
+                    .height(Length::Fixed(420.0)),
+            ]
+            .spacing(12)
+            .padding(18),
+        )
+        .width(Length::Fixed(520.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.menu)),
+            border: Border {
+                color: p.border,
+                width: 1.0,
+                radius: 14.0.into(),
+            },
+            shadow: iced::Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.55),
+                offset: iced::Vector::new(0.0, 12.0),
+                blur_radius: 32.0,
+            },
+            ..container::Style::default()
+        });
+
+        Some(
+            mouse_area(
+                container(mouse_area(card).on_press(Message::GlanceNoop))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .style(|_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.45))),
+                        ..container::Style::default()
+                    }),
+            )
+            .on_press(Message::CloseAllWorkspacesModal)
+            .into(),
+        )
+    }
 }

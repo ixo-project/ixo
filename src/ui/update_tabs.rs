@@ -719,6 +719,9 @@ impl IxoApp {
                 self.app_menu_open = false;
                 self.suggest_open = false;
                 self.workspace_modal_open = false;
+                self.workspace_popover_open = false;
+                self.workspace_menu_open = false;
+                self.workspace_all_modal_open = false;
                 if let Some(sid) = self.split_tab_id {
                     if self
                         .tabs
@@ -789,6 +792,8 @@ impl IxoApp {
                 self.tab_menu_id = None;
                 self.web_panel_menu = None;
                 self.app_menu_open = false;
+                self.workspace_popover_open = false;
+                self.workspace_menu_open = false;
                 let target_id = edit_id.unwrap_or_else(|| self.tabs.active_workspace_id.clone());
                 if let Some(ws) = self.tabs.workspaces.iter().find(|w| w.id == target_id) {
                     self.workspace_modal_name = ws.name.clone();
@@ -799,6 +804,67 @@ impl IxoApp {
                 }
                 self.workspace_modal_edit_id = Some(target_id);
                 self.workspace_modal_open = true;
+                Task::none()
+            }
+            Message::ToggleWorkspacePopover => {
+                let next = !self.workspace_popover_open;
+                self.tab_menu_id = None;
+                self.web_panel_menu = None;
+                self.app_menu_open = false;
+                self.workspace_menu_open = false;
+                self.workspace_popover_open = next;
+                Task::none()
+            }
+            Message::ToggleWorkspaceMenu => {
+                let next = !self.workspace_menu_open;
+                self.tab_menu_id = None;
+                self.web_panel_menu = None;
+                self.app_menu_open = false;
+                self.workspace_popover_open = false;
+                self.workspace_menu_open = next;
+                Task::none()
+            }
+            Message::OpenAllWorkspacesModal => {
+                self.workspace_popover_open = false;
+                self.workspace_menu_open = false;
+                self.workspace_modal_open = false;
+                self.workspace_all_modal_open = true;
+                Task::none()
+            }
+            Message::CloseAllWorkspacesModal => {
+                self.workspace_all_modal_open = false;
+                Task::none()
+            }
+            Message::SleepInactiveWorkspaces => {
+                self.workspace_popover_open = false;
+                self.workspace_menu_open = false;
+                let active_ws = self.tabs.active_workspace_id.clone();
+                let keep_audio = self.config.performance.keep_audio_awake;
+                let keep_pinned = self.config.performance.keep_pinned_awake;
+                let protected: Vec<bool> = self
+                    .tabs
+                    .tabs
+                    .iter()
+                    .map(|t| self.tabs.is_url_protected_from_hibernation(&t.url))
+                    .collect();
+                let mut slept = Vec::new();
+                for (tab, is_prot) in self.tabs.tabs.iter_mut().zip(protected) {
+                    if tab.workspace_id != active_ws
+                        && !tab.is_sleeping()
+                        && !is_prot
+                        && !(tab.is_audio_playing && keep_audio)
+                        && !(tab.is_pinned && keep_pinned)
+                    {
+                        tab.detach_webview();
+                        slept.push(tab.id);
+                    }
+                }
+                if !slept.is_empty() {
+                    for id in slept {
+                        self.hover_thumbs.remove(&id);
+                    }
+                    crate::ui::app::trim_process_heap();
+                }
                 Task::none()
             }
             Message::CloseWorkspaceModal => {
@@ -896,6 +962,8 @@ impl IxoApp {
                 self.url_selected_all = false;
                 self.tab_menu_id = None;
                 self.web_panel_menu = None;
+                self.workspace_popover_open = false;
+                self.workspace_menu_open = false;
                 self.engine_picker_open = false;
                 self.site_shield_open = false;
                 self.site_perms_open = false;

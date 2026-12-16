@@ -584,6 +584,9 @@ impl IxoApp {
                         self.pending_confirm_quit = false;
                         self.pending_confirm_close_others = None;
                         self.workspace_modal_open = false;
+                        self.workspace_popover_open = false;
+                        self.workspace_menu_open = false;
+                        self.workspace_all_modal_open = false;
                         return Task::none();
                     }
 

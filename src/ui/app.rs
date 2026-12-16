@@ -417,6 +417,11 @@ pub enum Message {
     WorkspaceModalIconSelected(String),
     WorkspaceModalThemeSelected(Option<String>),
     WorkspaceModalWallpaperSelected(Option<String>),
+    ToggleWorkspacePopover,
+    ToggleWorkspaceMenu,
+    OpenAllWorkspacesModal,
+    CloseAllWorkspacesModal,
+    SleepInactiveWorkspaces,
     SaveWorkspaceModal,
     DeleteWorkspace(String),
     OpenTabMenu(u64),
@@ -751,6 +756,9 @@ pub struct IxoApp {
     pub(super) container_color_input: String,
     pub(super) container_icon_input: String,
     pub(super) workspace_modal_open: bool,
+    pub(super) workspace_popover_open: bool,
+    pub(super) workspace_menu_open: bool,
+    pub(super) workspace_all_modal_open: bool,
     pub(super) workspace_modal_edit_id: Option<String>,
     pub(super) workspace_modal_name: String,
     pub(super) workspace_modal_color: String,
@@ -1595,6 +1603,9 @@ impl IxoApp {
             container_color_input: "#3b82f6".to_string(),
             container_icon_input: "fingerprint".to_string(),
             workspace_modal_open: false,
+            workspace_popover_open: false,
+            workspace_menu_open: false,
+            workspace_all_modal_open: false,
             workspace_modal_edit_id: None,
             workspace_modal_name: String::new(),
             workspace_modal_color: "#f97316".to_string(),
@@ -3445,6 +3456,15 @@ impl IxoApp {
         }
         if let Some(cont_modal) = self.view_container_modal_overlay() {
             layers = layers.push(cont_modal);
+        }
+        if let Some(ws_pop) = self.view_workspace_popover_overlay() {
+            layers = layers.push(ws_pop);
+        }
+        if let Some(ws_menu) = self.view_workspace_menu_overlay() {
+            layers = layers.push(ws_menu);
+        }
+        if let Some(ws_all) = self.view_all_workspaces_modal_overlay() {
+            layers = layers.push(ws_all);
         }
         if let Some(ws_modal) = self.view_workspace_modal_overlay() {
             layers = layers.push(ws_modal);
