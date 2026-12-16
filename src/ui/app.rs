@@ -1566,7 +1566,10 @@ impl IxoApp {
 
     pub fn subscription(&self) -> Subscription<Message> {
         TRACK_CURSOR_LIVE.store(
-            self.dragging_tab.is_some() || self.resizing_sidebar || self.resizing_devtools,
+            self.dragging_tab.is_some()
+                || self.resizing_sidebar
+                || self.resizing_devtools
+                || self.resizing_web_panel,
             Ordering::Relaxed,
         );
         let tick_sub = if self.is_high_rate_needed() {
@@ -3099,8 +3102,8 @@ impl IxoApp {
             if matches!(self.drawer_display, ActiveDrawer::WebPanel(_)) && self.drawer_width > 2.0 {
                 Some(
                     mouse_area(
-                        container(Space::new().width(Length::Fixed(4.0)).height(Length::Fill))
-                            .width(Length::Fixed(4.0))
+                        container(Space::new().width(Length::Fixed(6.0)).height(Length::Fill))
+                            .width(Length::Fixed(6.0))
                             .height(Length::Fill)
                             .style(move |_| container::Style {
                                 background: Some(Background::Color(if resizing_wp {

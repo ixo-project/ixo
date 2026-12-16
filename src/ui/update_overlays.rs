@@ -771,7 +771,8 @@ impl IxoApp {
                 self.web_panel_menu = if self.web_panel_menu.map(|(i, _, _)| i) == Some(idx) {
                     None
                 } else {
-                    Some((idx, self.cursor_pos.0, self.cursor_pos.1))
+                    let (cx, cy) = super::app::last_cursor_pos();
+                    Some((idx, cx, cy))
                 };
                 Task::none()
             }
