@@ -2410,17 +2410,8 @@ wrap_load_handler! {
             );
             let empty = CefString::from("");
             f.execute_java_script(Some(&observer_js), Some(&empty), 0);
-            let scrollbar_js = CefString::from(
-                r#"(function(){
-                    if (!document.getElementById('__ixo_scrollbar')) {
-                        var st = document.createElement('style');
-                        st.id = '__ixo_scrollbar';
-                        st.textContent = 'html,body{scrollbar-width:thin!important;scrollbar-gutter:auto!important;}';
-                        (document.head || document.documentElement).appendChild(st);
-                    }
-                })();"#,
-            );
-            f.execute_java_script(Some(&scrollbar_js), Some(&empty), 0);
+            // Leave Chromium's native OverlayScrollbar untouched (CSS `scrollbar-width: thin`
+            // forces a classic opaque non-overlay track with arrows in Blink).
             if let Some(host) = crate::filter::extract_host_lower(&url) {
                 let notif_js_str = build_notification_bridge_js(&host);
                 let notif_js = CefString::from(notif_js_str.as_str());
