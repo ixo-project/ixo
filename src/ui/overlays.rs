@@ -2770,9 +2770,14 @@ impl IxoApp {
         let p = self.palette();
         let accent = self.ui_accent();
         let eco_on = self.effective_eco_mode();
-        let total_tabs = self.tabs.tab_count();
-        let sleeping_tabs = self.tabs.sleeping_tab_count();
-        let awake_tabs = total_tabs.saturating_sub(sleeping_tabs);
+        let real_tabs: Vec<_> = self
+            .tabs
+            .tabs
+            .iter()
+            .filter(|t| !t.url.is_empty() && t.url != "ixo://start" && t.url != "about:blank")
+            .collect();
+        let awake_tabs = real_tabs.iter().filter(|t| !t.is_sleeping()).count();
+        let sleeping_tabs = real_tabs.iter().filter(|t| t.is_sleeping()).count();
         let live_panels = self.web_panel_views.len();
         let ram_str = if self.cached_process_ram_bytes > 0 {
             crate::storage::format_bytes(self.cached_process_ram_bytes)

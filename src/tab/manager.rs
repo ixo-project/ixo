@@ -95,6 +95,29 @@ impl TabManager {
         }
 
         let prev_ws = self.active_workspace_id.clone();
+        // If leaving a workspace that only had a single untouched Startpage tab, prune it
+        // so peeking at empty Spaces never accumulates ghost sleeping tabs.
+        let prev_ws_tabs: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.workspace_id == prev_ws)
+            .map(|(i, _)| i)
+            .collect();
+        if prev_ws_tabs.len() == 1 {
+            let idx = prev_ws_tabs[0];
+            let is_empty_start = !self.tabs[idx].is_pinned
+                && (self.tabs[idx].url.is_empty()
+                    || self.tabs[idx].url == "ixo://start"
+                    || self.tabs[idx].url == "about:blank");
+            if is_empty_start {
+                let removed = self.tabs.remove(idx);
+                if self.active_tab_id == Some(removed.id) {
+                    self.active_tab_id = None;
+                }
+                self.workspace_last_active_tab.remove(&prev_ws);
+            }
+        }
         if let Some(aid) = self.active_tab_id {
             if self
                 .get_tab(aid)
