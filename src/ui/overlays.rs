@@ -1808,7 +1808,12 @@ impl IxoApp {
         )
     }
 
-    pub(super) fn view_web_panel_menu(&self, idx: usize) -> Option<Element<'_, Message>> {
+    pub(super) fn view_web_panel_menu(
+        &self,
+        idx: usize,
+        anchor_x: f32,
+        anchor_y: f32,
+    ) -> Option<Element<'_, Message>> {
         let wp = self.config.web_panels.get(idx)?;
         let p = self.palette();
         let is_open = self.active_drawer == crate::ui::app::ActiveDrawer::WebPanel(idx);
@@ -1903,13 +1908,12 @@ impl IxoApp {
                 ..container::Style::default()
             });
 
-        let (cx, cy) = self.cursor_pos;
-        let left = (cx + 8.0).clamp(8.0, (self.window_width - 196.0).max(8.0));
-        let top = (cy - 120.0).clamp(44.0, (self.window_height - 220.0).max(44.0));
+        let left = (anchor_x + 8.0).clamp(8.0, (self.window_width - 196.0).max(8.0));
+        let top = (anchor_y - 120.0).clamp(44.0, (self.window_height - 220.0).max(44.0));
 
         Some(
             mouse_area(
-                container(card)
+                container(mouse_area(card).on_press(Message::GlanceNoop))
                     .padding(iced::Padding {
                         top,
                         left,

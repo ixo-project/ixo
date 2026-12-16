@@ -485,7 +485,7 @@ impl IxoApp {
                 self.chrome_ctx_menu = None;
                 self.app_menu_open = false;
                 self.tab_menu_id = None;
-                self.web_panel_menu_idx = None;
+                self.web_panel_menu = None;
                 let target = if self.config.general.new_tab_url.trim().is_empty() {
                     "ixo://start".to_string()
                 } else {
@@ -497,7 +497,7 @@ impl IxoApp {
             }
             Message::SwitchTab(id) => {
                 self.tab_menu_id = None;
-                self.web_panel_menu_idx = None;
+                self.web_panel_menu = None;
                 self.app_menu_open = false;
                 self.suggest_open = false;
                 self.engine_picker_open = false;
@@ -541,7 +541,7 @@ impl IxoApp {
                     }
                 }
                 self.tab_menu_id = None;
-                self.web_panel_menu_idx = None;
+                self.web_panel_menu = None;
                 if self.split_tab_id == Some(id) {
                     self.split_tab_id = None;
                 }
@@ -569,7 +569,7 @@ impl IxoApp {
             }
             Message::CloseOtherTabs(keep_id) => {
                 self.tab_menu_id = None;
-                self.web_panel_menu_idx = None;
+                self.web_panel_menu = None;
                 let to_close: Vec<u64> = self
                     .tabs
                     .tabs
@@ -602,7 +602,7 @@ impl IxoApp {
             }
             Message::ReloadTab(id) => {
                 self.tab_menu_id = None;
-                self.web_panel_menu_idx = None;
+                self.web_panel_menu = None;
                 if let Some(wv) = self.tabs.get_tab(id).and_then(|t| t.webview.as_ref()) {
                     wv.reload();
                 }
@@ -610,7 +610,7 @@ impl IxoApp {
             }
             Message::DuplicateTab(id) => {
                 self.tab_menu_id = None;
-                self.web_panel_menu_idx = None;
+                self.web_panel_menu = None;
                 if let Some(url) = self.tabs.get_tab(id).map(|t| t.url.clone()) {
                     self.open_tab_with_url(&url);
                 }
@@ -618,7 +618,7 @@ impl IxoApp {
             }
             Message::TogglePinTab(id) => {
                 self.tab_menu_id = None;
-                self.web_panel_menu_idx = None;
+                self.web_panel_menu = None;
                 if let Some(tab) = self.tabs.get_tab_mut(id) {
                     tab.is_pinned = !tab.is_pinned;
                 }
@@ -627,7 +627,7 @@ impl IxoApp {
             }
             Message::ToggleMuteTab(id) => {
                 self.tab_menu_id = None;
-                self.web_panel_menu_idx = None;
+                self.web_panel_menu = None;
                 if let Some(tab) = self.tabs.get_tab_mut(id) {
                     tab.is_muted = !tab.is_muted;
                     let muted = tab.is_muted;
@@ -639,7 +639,7 @@ impl IxoApp {
             }
             Message::SleepTab(id) => {
                 self.tab_menu_id = None;
-                self.web_panel_menu_idx = None;
+                self.web_panel_menu = None;
                 if self.tabs.active_tab_id != Some(id) && self.split_tab_id != Some(id) {
                     if let Some(tab) = self.tabs.get_tab_mut(id) {
                         tab.detach_webview();
@@ -649,7 +649,7 @@ impl IxoApp {
             }
             Message::MoveTabUp(id) => {
                 self.tab_menu_id = None;
-                self.web_panel_menu_idx = None;
+                self.web_panel_menu = None;
                 if let Some(idx) = self.tabs.tabs.iter().position(|t| t.id == id) {
                     if idx > 0 {
                         let target_id = self.tabs.tabs[idx - 1].id;
@@ -660,7 +660,7 @@ impl IxoApp {
             }
             Message::MoveTabDown(id) => {
                 self.tab_menu_id = None;
-                self.web_panel_menu_idx = None;
+                self.web_panel_menu = None;
                 if let Some(idx) = self.tabs.tabs.iter().position(|t| t.id == id) {
                     if idx + 1 < self.tabs.tabs.len() {
                         let target_id = self.tabs.tabs[idx + 1].id;
@@ -709,7 +709,7 @@ impl IxoApp {
                 self.url_focused = false;
                 self.url_selected_all = false;
                 self.tab_menu_id = None;
-                self.web_panel_menu_idx = None;
+                self.web_panel_menu = None;
                 self.engine_picker_open = false;
                 self.site_shield_open = false;
                 self.site_perms_open = false;
@@ -731,7 +731,7 @@ impl IxoApp {
             }
             Message::ToggleSidebar => {
                 self.tab_menu_id = None;
-                self.web_panel_menu_idx = None;
+                self.web_panel_menu = None;
                 if self.config.tabs.tab_layout == TabLayout::Horizontal {
                     self.layout.mode = match self.layout.mode {
                         SidebarMode::Hidden => SidebarMode::Compact,
@@ -748,7 +748,7 @@ impl IxoApp {
             Message::ToggleTabLayout => {
                 self.chrome_ctx_menu = None;
                 self.tab_menu_id = None;
-                self.web_panel_menu_idx = None;
+                self.web_panel_menu = None;
                 self.config.tabs.tab_layout = match self.config.tabs.tab_layout {
                     TabLayout::Vertical => TabLayout::Horizontal,
                     TabLayout::Horizontal => TabLayout::Vertical,
@@ -764,7 +764,7 @@ impl IxoApp {
             }
             Message::OpenInSplitView(id) => {
                 self.tab_menu_id = None;
-                self.web_panel_menu_idx = None;
+                self.web_panel_menu = None;
                 if self.tabs.active_tab_id != Some(id) {
                     self.split_tab_id = Some(id);
                     let sz = self.split_viewport_size;
@@ -866,7 +866,7 @@ impl IxoApp {
                             self.mouse_buttons_mask |= bit;
                             self.url_focused = false;
                             self.tab_menu_id = None;
-                self.web_panel_menu_idx = None;
+                self.web_panel_menu = None;
                             self.suggest_open = false;
                             self.engine_picker_open = false;
                             self.bookmark_popover_open = false;
@@ -975,7 +975,7 @@ impl IxoApp {
                             self.mouse_buttons_mask |= bit;
                             self.url_focused = false;
                             self.tab_menu_id = None;
-                self.web_panel_menu_idx = None;
+                self.web_panel_menu = None;
                             self.split_focused = true;
                             self.viewport_focused = false;
                         } else {

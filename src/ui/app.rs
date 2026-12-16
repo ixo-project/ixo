@@ -610,7 +610,7 @@ pub struct IxoApp {
     pub(super) web_panel_views: HashMap<usize, LiveWebPanel>,
     pub(super) web_panel_focused: bool,
     pub(super) web_panel_url_input: String,
-    pub(super) web_panel_menu_idx: Option<usize>,
+    pub(super) web_panel_menu: Option<(usize, f32, f32)>,
     pub(super) resizing_web_panel: bool,
     pub(super) bookmarks_search: String,
     pub(super) expanded_bm_folders: HashSet<String>,
@@ -1405,7 +1405,7 @@ impl IxoApp {
             web_panel_views: HashMap::new(),
             web_panel_focused: false,
             web_panel_url_input: String::new(),
-            web_panel_menu_idx: None,
+            web_panel_menu: None,
             resizing_web_panel: false,
             bookmarks_search: String::new(),
             expanded_bm_folders,
@@ -3187,8 +3187,8 @@ impl IxoApp {
                 layers = layers.push(menu);
             }
         }
-        if let Some(wp_idx) = self.web_panel_menu_idx {
-            if let Some(menu) = self.view_web_panel_menu(wp_idx) {
+        if let Some((wp_idx, mx, my)) = self.web_panel_menu {
+            if let Some(menu) = self.view_web_panel_menu(wp_idx, mx, my) {
                 layers = layers.push(menu);
             }
         }

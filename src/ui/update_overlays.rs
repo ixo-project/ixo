@@ -654,7 +654,7 @@ impl IxoApp {
             Message::ToggleWebPanel(idx) => {
                 self.chrome_ctx_menu = None;
                 self.app_menu_open = false;
-                self.web_panel_menu_idx = None;
+                self.web_panel_menu = None;
                 if idx < self.config.web_panels.len() {
                     self.set_drawer(ActiveDrawer::WebPanel(idx));
                 }
@@ -663,7 +663,7 @@ impl IxoApp {
             Message::ToggleAddWebPanel => {
                 self.chrome_ctx_menu = None;
                 self.app_menu_open = false;
-                self.web_panel_menu_idx = None;
+                self.web_panel_menu = None;
                 self.set_drawer(ActiveDrawer::AddWebPanel);
                 Task::none()
             }
@@ -716,7 +716,7 @@ impl IxoApp {
                 Task::none()
             }
             Message::RemoveWebPanel(idx) => {
-                self.web_panel_menu_idx = None;
+                self.web_panel_menu = None;
                 if idx < self.config.web_panels.len() {
                     if let Some(live) = self.web_panel_views.remove(&idx) {
                         live.webview.close_now();
@@ -740,19 +740,19 @@ impl IxoApp {
                 Task::none()
             }
             Message::SleepWebPanel(idx) => {
-                self.web_panel_menu_idx = None;
+                self.web_panel_menu = None;
                 self.sleep_web_panel(idx);
                 Task::none()
             }
             Message::ReloadWebPanel(idx) => {
-                self.web_panel_menu_idx = None;
+                self.web_panel_menu = None;
                 if let Some(live) = self.web_panel_views.get(&idx) {
                     live.webview.reload();
                 }
                 Task::none()
             }
             Message::OpenWebPanelInTab(idx) => {
-                self.web_panel_menu_idx = None;
+                self.web_panel_menu = None;
                 let url = self
                     .web_panel_views
                     .get(&idx)
@@ -768,10 +768,10 @@ impl IxoApp {
                 self.tab_menu_id = None;
                 self.chrome_ctx_menu = None;
                 self.web_ctx_menu = None;
-                self.web_panel_menu_idx = if self.web_panel_menu_idx == Some(idx) {
+                self.web_panel_menu = if self.web_panel_menu.map(|(i, _, _)| i) == Some(idx) {
                     None
                 } else {
-                    Some(idx)
+                    Some((idx, self.cursor_pos.0, self.cursor_pos.1))
                 };
                 Task::none()
             }
