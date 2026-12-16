@@ -725,7 +725,6 @@ pub struct IxoApp {
     pub(super) efficiency_on: bool,
     pub(super) pending_resize: Option<(Instant, i32, i32)>,
     pub(super) pending_split_resize: Option<(Instant, i32, i32)>,
-    pub(super) favicon_poll_tick: u32,
     pub(super) dl_anim_started_at: Option<Instant>,
     pub(super) dl_completed_at: Option<Instant>,
     pub(super) chrome_ctx_menu: Option<(ChromeContextMenu, f32, f32)>,
@@ -745,6 +744,8 @@ pub struct IxoApp {
     pub(super) last_activity_at: Instant,
     pub(super) last_battery_check: Instant,
     pub(super) last_idle_hibernate_check: Instant,
+    pub(super) last_favicon_poll: Instant,
+    pub(super) last_minimized_poll: Instant,
     pub(super) on_battery: bool,
 }
 
@@ -1523,7 +1524,6 @@ impl IxoApp {
             efficiency_on: false,
             pending_resize: None,
             pending_split_resize: None,
-            favicon_poll_tick: 0,
             dl_anim_started_at: None,
             dl_completed_at: None,
             chrome_ctx_menu: None,
@@ -1543,6 +1543,8 @@ impl IxoApp {
             last_activity_at: Instant::now(),
             last_battery_check: Instant::now(),
             last_idle_hibernate_check: Instant::now(),
+            last_favicon_poll: Instant::now(),
+            last_minimized_poll: Instant::now(),
             on_battery: crate::engine::is_on_battery_power(),
         };
 
@@ -2141,6 +2143,10 @@ impl IxoApp {
         }
         if let Some(ref dt) = self.devtools_webview {
             dt.set_windowless_frame_rate(if unfocused { 20 } else { base_fps });
+        }
+        for live in self.web_panel_views.values() {
+            live.webview
+                .set_windowless_frame_rate(if unfocused { 20 } else { base_fps });
         }
         self.tabs.max_active_tabs = if eco {
             self.config.performance.max_active_tabs.min(2).max(1)

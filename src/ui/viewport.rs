@@ -963,19 +963,20 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                 if let Some(pos) = cursor.position_in(bounds) {
                     let x = pos.x.round() as i32;
                     let y = pos.y.round() as i32;
-                    let (fx, fy) = match *delta {
-                        mouse::ScrollDelta::Lines { x, y } => (x * 120.0, y * 120.0),
-                        mouse::ScrollDelta::Pixels { x, y } => (x, y),
+                    let (is_lines, fx, fy) = match *delta {
+                        mouse::ScrollDelta::Lines { x, y } => (true, x * 120.0, y * 120.0),
+                        mouse::ScrollDelta::Pixels { x, y } => (false, x, y),
                     };
                     state.scroll_rem_x += fx;
                     state.scroll_rem_y += fy;
                     let now = std::time::Instant::now();
-                    // Coalesce high-frequency touchpad pixel-scroll streams (~120-240Hz)
-                    // and forward directly to CEF without rebuilding the Iced chrome widget tree.
-                    let ready = state
-                        .last_wheel_sent
-                        .map(|prev| now.duration_since(prev).as_millis() >= 4)
-                        .unwrap_or(true);
+                    // Forward discrete mouse-wheel ticks immediately (0ms delay), and coalesce
+                    // high-frequency touchpad pixel-scroll streams at 3ms (< half a 144Hz frame).
+                    let ready = is_lines
+                        || state
+                            .last_wheel_sent
+                            .map(|prev| now.duration_since(prev).as_millis() >= 3)
+                            .unwrap_or(true);
                     if ready {
                         let dx = state.scroll_rem_x.trunc() as i32;
                         let dy = state.scroll_rem_y.trunc() as i32;

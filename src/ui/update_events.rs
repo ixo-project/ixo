@@ -29,8 +29,12 @@ impl IxoApp {
                 self.drain_engine_events();
                 self.tick_sidebar_anim();
 
-                self.favicon_poll_tick = self.favicon_poll_tick.wrapping_add(1);
-                if self.favicon_poll_tick % 90 == 0 {
+                // Run favicon/heap housekeeping on a wall-clock timer (every 4s, never during active
+                // scroll/input bursts) instead of frame-count modulo, which fired 1.6x/sec at 144Hz.
+                if self.last_favicon_poll.elapsed().as_secs() >= 4
+                    && self.last_activity_at.elapsed().as_millis() >= 600
+                {
+                    self.last_favicon_poll = Instant::now();
                     for tab in self.tabs.tabs.iter_mut() {
                         tab.mem_bytes = crate::engine::tab_js_heap(&tab.url);
                     }
@@ -135,7 +139,12 @@ impl IxoApp {
                         }
                     }
                 }
-                if self.favicon_poll_tick % 10 == 0 {
+                // Poll minimized state on a 2s wall-clock interval (and skip when actively scrolling)
+                // instead of every 10 ticks, which caused 14+ Wayland roundtrips/sec at 144Hz.
+                if self.last_minimized_poll.elapsed().as_secs() >= 2
+                    && self.last_activity_at.elapsed().as_millis() >= 800
+                {
+                    self.last_minimized_poll = Instant::now();
                     self.update_efficiency();
                     return self.query_window_minimized();
                 }
