@@ -609,6 +609,8 @@ pub struct IxoApp {
     pub(super) find_query: String,
     pub(super) find_input_id: iced::widget::Id,
     pub(super) pending_focus_window: bool,
+    pub(super) web_fullscreen: bool,
+    pub(super) pending_fullscreen_mode: Option<bool>,
     pub(super) settings_category: SettingsCategory,
     pub(super) settings_search: String,
     pub(super) settings_homepage_input: String,
@@ -943,16 +945,205 @@ fn load_custom_wallpaper_previews(cfg: &mut Config) -> HashMap<String, image::Ha
 }
 
 pub(super) fn check_is_default_browser() -> bool {
-    std::process::Command::new("xdg-settings")
-        .args(["get", "default-web-browser"])
-        .output()
-        .ok()
-        .map(|o| {
+    #[cfg(target_os = "windows")]
+    {
+        let out = std::process::Command::new("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice",
+                "/v",
+                "ProgId",
+            ])
+            .no_console()
+            .output()
+            .ok();
+        out.map(|o| {
             String::from_utf8_lossy(&o.stdout)
-                .to_lowercase()
-                .contains("ixo")
+                .to_ascii_lowercase()
+                .contains("ixourl")
         })
         .unwrap_or(false)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("defaults")
+            .args([
+                "read",
+                "com.apple.LaunchServices/com.apple.launchservices.secure",
+                "LSHandlers",
+            ])
+            .output()
+            .ok()
+            .map(|o| {
+                let s = String::from_utf8_lossy(&o.stdout).to_ascii_lowercase();
+                s.contains("https") && s.contains("ixo")
+            })
+            .unwrap_or(false)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-settings")
+            .args(["get", "default-web-browser"])
+            .output()
+            .ok()
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .to_lowercase()
+                    .contains("ixo")
+            })
+            .unwrap_or(false)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn ensure_windows_browser_registration() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let exe_str = exe.to_string_lossy().to_string();
+    let icon_str = exe
+        .parent()
+        .map(|p| p.join("ixo.ico"))
+        .filter(|p| p.exists())
+        .map(|p| format!("{},0", p.to_string_lossy()))
+        .unwrap_or_else(|| format!("{exe_str},0"));
+    let open_cmd = format!("\"{exe_str}\" \"%1\"");
+
+    let entries: &[(&str, Option<&str>, &str)] = &[
+        (r"HKCU\Software\Clients\StartMenuInternet\Ixo", None, "Ixo Browser"),
+        (
+            r"HKCU\Software\Clients\StartMenuInternet\Ixo\Capabilities",
+            Some("ApplicationName"),
+            "Ixo Browser",
+        ),
+        (
+            r"HKCU\Software\Clients\StartMenuInternet\Ixo\Capabilities",
+            Some("ApplicationDescription"),
+            "Ultra-lightweight, private, native Rust web browser",
+        ),
+        (
+            r"HKCU\Software\Clients\StartMenuInternet\Ixo\Capabilities",
+            Some("ApplicationIcon"),
+            &icon_str,
+        ),
+        (
+            r"HKCU\Software\Clients\StartMenuInternet\Ixo\Capabilities\URLAssociations",
+            Some("http"),
+            "IxoURL",
+        ),
+        (
+            r"HKCU\Software\Clients\StartMenuInternet\Ixo\Capabilities\URLAssociations",
+            Some("https"),
+            "IxoURL",
+        ),
+        (
+            r"HKCU\Software\Clients\StartMenuInternet\Ixo\Capabilities\FileAssociations",
+            Some(".htm"),
+            "IxoHTML",
+        ),
+        (
+            r"HKCU\Software\Clients\StartMenuInternet\Ixo\Capabilities\FileAssociations",
+            Some(".html"),
+            "IxoHTML",
+        ),
+        (
+            r"HKCU\Software\Clients\StartMenuInternet\Ixo\DefaultIcon",
+            None,
+            &icon_str,
+        ),
+        (
+            r"HKCU\Software\Clients\StartMenuInternet\Ixo\shell\open\command",
+            None,
+            &open_cmd,
+        ),
+        (
+            r"HKCU\Software\RegisteredApplications",
+            Some("Ixo"),
+            r"Software\Clients\StartMenuInternet\Ixo\Capabilities",
+        ),
+        (r"HKCU\Software\Classes\IxoURL", None, "Ixo URL"),
+        (r"HKCU\Software\Classes\IxoURL", Some("URL Protocol"), ""),
+        (r"HKCU\Software\Classes\IxoURL\DefaultIcon", None, &icon_str),
+        (
+            r"HKCU\Software\Classes\IxoURL\shell\open\command",
+            None,
+            &open_cmd,
+        ),
+        (r"HKCU\Software\Classes\IxoHTML", None, "Ixo HTML Document"),
+        (r"HKCU\Software\Classes\IxoHTML\DefaultIcon", None, &icon_str),
+        (
+            r"HKCU\Software\Classes\IxoHTML\shell\open\command",
+            None,
+            &open_cmd,
+        ),
+    ];
+
+    for (key, name, val) in entries {
+        let mut cmd = std::process::Command::new("reg");
+        cmd.args(["add", key]);
+        if let Some(vname) = name {
+            cmd.args(["/v", vname]);
+        } else {
+            cmd.arg("/ve");
+        }
+        cmd.args(["/t", "REG_SZ", "/d", val, "/f"]);
+        let _ = cmd.no_console().output();
+    }
+}
+
+pub(super) fn make_default_browser() -> (bool, String) {
+    #[cfg(target_os = "windows")]
+    {
+        ensure_windows_browser_registration();
+        if check_is_default_browser() {
+            return (true, "Ixo is already set as your default browser.".to_string());
+        }
+        let launched = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "start",
+                "",
+                "ms-settings:defaultapps?registeredAppUser=Ixo",
+            ])
+            .no_console()
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !launched {
+            let _ = std::process::Command::new("cmd")
+                .args(["/C", "start", "", "ms-settings:defaultapps"])
+                .no_console()
+                .status();
+        }
+        (
+            check_is_default_browser(),
+            "Opened Windows Default Apps — select Ixo Browser and click 'Set default'.".to_string(),
+        )
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.Desktop-Settings.extension")
+            .status();
+        (
+            check_is_default_browser(),
+            "Opened macOS Settings — select Ixo under Default web browser.".to_string(),
+        )
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let status = std::process::Command::new("xdg-settings")
+            .args(["set", "default-web-browser", "ixo.desktop"])
+            .status();
+        let is_default = check_is_default_browser()
+            || status.map(|s| s.success()).unwrap_or(false);
+        let msg = if is_default {
+            "Ixo is set as your default browser.".to_string()
+        } else {
+            "Could not register ixo.desktop via xdg-settings.".to_string()
+        };
+        (is_default, msg)
+    }
 }
 
 fn fetch_web_search_suggestions(query: &str, use_ddg: bool) -> Vec<String> {
@@ -1121,8 +1312,10 @@ impl IxoApp {
         let settings_kb_new_tab = config.keybindings.new_tab.clone();
         let settings_kb_close_tab = config.keybindings.close_tab.clone();
         let settings_kb_sidebar = config.keybindings.toggle_sidebar.clone();
-        let settings_disk_usage_text = crate::storage::format_bytes(crate::storage::profile_disk_usage_bytes());
-        let settings_is_default_browser = check_is_default_browser();
+        // Defer recursive profile disk walk and OS default-browser subprocess checks until
+        // ixo://settings is opened so cold startup stays instant (especially on Windows NTFS).
+        let settings_disk_usage_text = "—".to_string();
+        let settings_is_default_browser = false;
         let init_zoom = config.appearance.default_zoom;
         let mut app = Self {
             config,
@@ -1199,6 +1392,8 @@ impl IxoApp {
             find_query: String::new(),
             find_input_id: iced::widget::Id::new("ixo-find-input"),
             pending_focus_window: false,
+            web_fullscreen: false,
+            pending_fullscreen_mode: None,
             settings_category: SettingsCategory::HomeStartup,
             settings_search: String::new(),
             settings_homepage_input,
@@ -1951,6 +2146,9 @@ impl IxoApp {
             .and_then(|sid| self.tabs.get_tab(sid))
             .and_then(|t| t.webview.as_ref());
         for wv in active.into_iter().chain(split) {
+            if minimized {
+                wv.set_window_focus(false);
+            }
             wv.set_hidden(minimized);
         }
     }
@@ -1967,6 +2165,17 @@ impl IxoApp {
     }
 
     pub(super) fn sync_tab_visibility(&mut self) {
+        if self.web_fullscreen
+            && self
+                .tabs
+                .active_tab()
+                .map(|t| is_internal_page(&t.url))
+                .unwrap_or(true)
+        {
+            self.web_fullscreen = false;
+            self.pending_fullscreen_mode = Some(false);
+            self.sync_viewport_after_layout_change();
+        }
         let active_id = self.tabs.active_tab_id;
         let split_id = self.split_tab_id;
         let eco = self.effective_eco_mode();
@@ -1986,6 +2195,12 @@ impl IxoApp {
             }
             if let Some(ref wv) = tab.webview {
                 if is_visible {
+                    let (vw, vh) = if Some(tab.id) == split_id {
+                        self.split_viewport_size
+                    } else {
+                        self.viewport_size
+                    };
+                    wv.resize(vw, vh);
                     wv.set_hidden(self.window_minimized);
                 } else {
                     if want_thumbs && !self.hover_thumbs.contains_key(&tab.id) {
@@ -1993,6 +2208,7 @@ impl IxoApp {
                             self.hover_thumbs.insert(tab.id, thumb);
                         }
                     }
+                    wv.set_window_focus(false);
                     wv.set_hidden(true);
                     wv.release_frame_buffer();
                     released_any = true;
@@ -2248,6 +2464,16 @@ impl IxoApp {
     }
 
     pub(super) fn sync_viewport_after_layout_change(&mut self) {
+        if self.web_fullscreen {
+            let total_w = self.window_width.round().max(200.0) as i32;
+            let total_h = self.window_height.round().max(160.0) as i32;
+            self.viewport_size = (total_w, total_h);
+            self.pending_resize = None;
+            if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                wv.resize(total_w, total_h);
+            }
+            return;
+        }
         let is_vert = self.config.tabs.tab_layout == TabLayout::Vertical;
         let sb_w = if self.layout.mode != SidebarMode::Hidden {
             self.sidebar_width
@@ -2319,6 +2545,7 @@ impl IxoApp {
             }
         } else {
             self.viewport_size = (total_w, total_h);
+            self.pending_resize = None;
             if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
                 wv.resize(total_w, total_h);
             }
@@ -2483,6 +2710,13 @@ impl IxoApp {
                 EngineEvent::AudioState { tab_id, playing } => {
                     if let Some(tab) = self.tabs.get_tab_mut(tab_id) {
                         tab.is_audio_playing = playing;
+                    }
+                }
+                EngineEvent::FullscreenModeChanged { tab_id, fullscreen } => {
+                    if self.tabs.active_tab_id == Some(tab_id) && self.web_fullscreen != fullscreen {
+                        self.web_fullscreen = fullscreen;
+                        self.pending_fullscreen_mode = Some(fullscreen);
+                        self.sync_viewport_after_layout_change();
                     }
                 }
                 EngineEvent::OpenInGlance(url) => {
@@ -2650,6 +2884,12 @@ impl IxoApp {
     pub fn view(&self) -> Element<'_, Message> {
         if !self.config.general.onboarding_completed {
             return self.view_onboarding();
+        }
+        if self.web_fullscreen {
+            return container(self.view_primary_pane())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
         }
         let mut content_row = row![self.view_primary_pane()]
             .width(Length::Fill)

@@ -680,6 +680,9 @@ impl IxoApp {
                 self.app_menu_open = false;
                 self.downloads_popover_open = false;
                 self.download_menu_id = None;
+                if url == "ixo://settings" {
+                    self.settings_is_default_browser = super::app::check_is_default_browser();
+                }
                 self.open_tab_with_url(&url);
                 Task::none()
             }

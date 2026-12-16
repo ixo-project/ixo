@@ -60,7 +60,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    println!("Ixo v1.0.0-beta Initializing Chromium (CEF) + GPU (iced/wgpu)...");
+    println!(
+        "Ixo v{} Initializing Chromium (CEF) + GPU (iced/wgpu)...",
+        env!("CARGO_PKG_VERSION")
+    );
     engine::initialize_cef()?;
 
     let saved_session = storage::SessionState::load_raw();

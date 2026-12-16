@@ -9,6 +9,7 @@ use crate::storage::{
 };
 use crate::ui::app::{
     check_is_default_browser, load_wallpaper_handle, make_custom_wallpaper_preview_for,
+    make_default_browser,
     CachedIcons, Message, SettingsCategory, IxoApp,
 };
 
@@ -31,16 +32,9 @@ impl IxoApp {
                 Task::none()
             }
             Message::SettingMakeDefaultBrowser => {
-                let status = std::process::Command::new("xdg-settings")
-                    .args(["set", "default-web-browser", "ixo.desktop"])
-                    .status();
-                self.settings_is_default_browser = check_is_default_browser()
-                    || status.map(|s| s.success()).unwrap_or(false);
-                self.settings_status_toast = Some(if self.settings_is_default_browser {
-                    "Ixo is set as your default browser.".to_string()
-                } else {
-                    "Could not register ixo.desktop via xdg-settings.".to_string()
-                });
+                let (is_def, toast) = make_default_browser();
+                self.settings_is_default_browser = is_def;
+                self.settings_status_toast = Some(toast);
                 Task::none()
             }
             Message::SettingRestoreSession(v) => {
