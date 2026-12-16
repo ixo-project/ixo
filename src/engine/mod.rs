@@ -2423,8 +2423,26 @@ wrap_load_handler! {
             );
             let empty = CefString::from("");
             f.execute_java_script(Some(&observer_js), Some(&empty), 0);
-            // Leave Chromium's native OverlayScrollbar untouched (CSS `scrollbar-width: thin`
-            // forces a classic opaque non-overlay track with arrows in Blink).
+            // Style Chromium Aura scrollbars cleanly (removes classic up/down arrow buttons and
+            // opaque track on Linux/Windows OSR, giving a slim floating pill thumb on transparent track).
+            let scrollbar_js = CefString::from(
+                r#"(function(){
+                    if (!document.getElementById('__ixo_scrollbar')) {
+                        var st = document.createElement('style');
+                        st.id = '__ixo_scrollbar';
+                        st.textContent =
+                            '::-webkit-scrollbar{width:8px;height:8px;background:transparent;}' +
+                            '::-webkit-scrollbar-button{display:none!important;width:0;height:0;}' +
+                            '::-webkit-scrollbar-track{background:transparent;}' +
+                            '::-webkit-scrollbar-track:hover{background:rgba(128,128,128,0.12);}' +
+                            '::-webkit-scrollbar-thumb{background:rgba(155,165,180,0.36);border-radius:999px;border:2px solid transparent;background-clip:content-box;}' +
+                            '::-webkit-scrollbar-thumb:hover{background:rgba(175,185,200,0.68);border:1px solid transparent;background-clip:content-box;}' +
+                            '::-webkit-scrollbar-corner{background:transparent;}';
+                        (document.head || document.documentElement).appendChild(st);
+                    }
+                })();"#,
+            );
+            f.execute_java_script(Some(&scrollbar_js), Some(&empty), 0);
             for ext_js in crate::browser::extensions::build_injection_scripts_for_url(
                 &url,
                 "document_end",
