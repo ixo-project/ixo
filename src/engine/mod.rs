@@ -555,6 +555,17 @@ pub fn init_platform_env() {
         if std::env::var_os("GTK_OVERLAY_SCROLLING").is_none() {
             std::env::set_var("GTK_OVERLAY_SCROLLING", "1");
         }
+        // On Wayland, winit already paces RedrawRequested to the compositor's exact
+        // wl_surface::frame VSync callback via pre_present_notify(). Keeping wgpu in
+        // AutoVsync (Fifo) + desired_maximum_frame_latency=1 adds a second blocking
+        // wl_surface::frame inside Mesa's Vulkan WSI, slashing 144Hz down to ~36fps.
+        // AutoNoVsync (Immediate/Mailbox fallback) eliminates the double-VSync stall
+        // while remaining compositor-VSynced and tear-free under Wayland.
+        if std::env::var_os("WAYLAND_DISPLAY").is_some()
+            && std::env::var_os("ICED_PRESENT_MODE").is_none()
+        {
+            std::env::set_var("ICED_PRESENT_MODE", "no_vsync");
+        }
         if zero_copy {
             if std::env::var_os("WGPU_BACKEND").is_none() {
                 std::env::set_var("WGPU_BACKEND", "vulkan");
@@ -1213,6 +1224,48 @@ pub fn pump_cef_once() {
 /// multi_threaded_message_loop is unsupported; no-op on Windows & Linux.
 static FRAME_READY: AtomicBool = AtomicBool::new(false);
 static FRAME_WAKER: iced::futures::task::AtomicWaker = iced::futures::task::AtomicWaker::new();
+static CEF_FRAME_GEN: AtomicU64 = AtomicU64::new(0);
+static CEF_PAINT_COUNT: AtomicU64 = AtomicU64::new(0);
+static FAST_DRAW_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+static ENGINE_EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
+
+#[inline]
+fn monotonic_ms() -> u64 {
+    ENGINE_EPOCH
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
+}
+
+#[inline]
+pub fn cef_frame_generation() -> u64 {
+    CEF_FRAME_GEN.load(Ordering::Acquire)
+}
+
+#[inline]
+pub fn extend_fast_draw_until(duration_ms: u64) {
+    let target = monotonic_ms().saturating_add(duration_ms);
+    FAST_DRAW_UNTIL_MS.fetch_max(target, Ordering::Release);
+}
+
+#[inline]
+pub fn take_cef_paint_count() -> u64 {
+    CEF_PAINT_COUNT.swap(0, Ordering::Relaxed)
+}
+
+#[inline]
+fn notify_cef_frame_painted() {
+    CEF_FRAME_GEN.fetch_add(1, Ordering::Release);
+    CEF_PAINT_COUNT.fetch_add(1, Ordering::Relaxed);
+    // When CefViewport is actively pacing redraws via Action::request_redraw() (0 view()
+    // rebuilds), skip waking frame_ready_stream() so Iced doesn't rebuild the entire UI tree
+    // on every webpage frame. Once CefViewport goes idle, FAST_DRAW_UNTIL_MS expires first,
+    // guaranteeing the next CEF paint wakes the event loop cleanly.
+    if monotonic_ms() >= FAST_DRAW_UNTIL_MS.load(Ordering::Acquire) {
+        FRAME_READY.store(true, Ordering::Release);
+        FRAME_WAKER.wake();
+    }
+}
 
 pub fn frame_ready_stream() -> impl iced::futures::Stream<Item = ()> {
     iced::futures::stream::poll_fn(|cx| {
@@ -1866,8 +1919,7 @@ wrap_render_handler! {
                         self.frame_gen.store(fb.generation, Ordering::Release);
                         #[cfg(not(target_os = "macos"))]
                         {
-                            FRAME_READY.store(true, Ordering::Release);
-                            FRAME_WAKER.wake();
+                            notify_cef_frame_painted();
                         }
                         #[cfg(target_os = "macos")]
                         {
@@ -1875,8 +1927,10 @@ wrap_render_handler! {
                             // synchronously inside handle_tick() -> pump_cef_burst().
                             let in_pump = CEF_PUMP_BUSY.with(|b| b.get());
                             if !in_pump {
-                                FRAME_READY.store(true, Ordering::Release);
-                                FRAME_WAKER.wake();
+                                notify_cef_frame_painted();
+                            } else {
+                                CEF_FRAME_GEN.fetch_add(1, Ordering::Release);
+                                CEF_PAINT_COUNT.fetch_add(1, Ordering::Relaxed);
                             }
                         }
                     }
@@ -2006,8 +2060,7 @@ wrap_render_handler! {
                     fb.accelerated = Some(accel);
                     fb.generation = fb.generation.wrapping_add(1);
                     self.frame_gen.store(fb.generation, Ordering::Release);
-                    FRAME_READY.store(true, Ordering::Release);
-                    FRAME_WAKER.wake();
+                    notify_cef_frame_painted();
                 }
             }
         }
