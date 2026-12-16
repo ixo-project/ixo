@@ -733,8 +733,12 @@ impl IxoApp {
                 Task::none()
             }
             Message::RetryDownload(url) => {
-                self.downloads_popover_open = false;
-                if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                if url.starts_with("http://") || url.starts_with("https://") {
+                    crate::browser::turbo_download::start_direct_download(
+                        url,
+                        self.engine_tx.clone(),
+                    );
+                } else if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
                     wv.start_download(&url);
                 } else {
                     self.open_tab_with_url(&url);

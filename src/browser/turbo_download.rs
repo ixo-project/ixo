@@ -29,6 +29,218 @@ const TURBO_USER_AGENT: &str =
 
 static TURBO_ENABLED: AtomicBool = AtomicBool::new(true);
 static TURBO_SEGMENTS: AtomicU8 = AtomicU8::new(8);
+static DIRECT_DL_ID: AtomicU64 = AtomicU64::new(1_000_000);
+
+fn filename_from_url(url: &str) -> String {
+    let without_query = url.split('?').next().unwrap_or(url);
+    let without_frag = without_query.split('#').next().unwrap_or(without_query);
+    let seg = without_frag.rsplit('/').next().unwrap_or("");
+    let decoded = percent_encoding::percent_decode_str(seg)
+        .decode_utf8_lossy()
+        .trim()
+        .to_string();
+    if decoded.is_empty() || decoded == "." || decoded == ".." {
+        "download.bin".to_string()
+    } else {
+        decoded.replace(['/', '\\', '\0'], "_")
+    }
+}
+
+/// Starts or retries a direct HTTP/HTTPS download from the UI (e.g. Retry button on
+/// `ixo://downloads`), using multi-segment parallel mode whenever supported and falling
+/// back to a single streaming connection otherwise.
+pub fn start_direct_download(url: String, tx: mpsc::Sender<EngineEvent>) {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return;
+    }
+    let dl_id = DIRECT_DL_ID.fetch_add(1, Ordering::Relaxed);
+    let raw_name = filename_from_url(&url);
+    let dir = crate::storage::effective_downloads_dir();
+    let _ = fs::create_dir_all(&dir);
+    let mut dest = dir.join(&raw_name);
+    if dest.exists() {
+        dest = dir.join(format!("{}_{}", dl_id % 10000, raw_name));
+    }
+    let final_name = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_string())
+        .unwrap_or(raw_name);
+    let started_at = chrono::Local::now().format("%H:%M").to_string();
+
+    let _ = std::thread::Builder::new()
+        .name(format!("ixo-dl-retry-{dl_id}"))
+        .spawn(move || {
+            if is_turbo_enabled() {
+                if let Some(probe) = probe_range_support(&url, "", "") {
+                    if start_turbo_download(
+                        dl_id,
+                        final_name.clone(),
+                        url.clone(),
+                        probe.resolved_url,
+                        String::new(),
+                        String::new(),
+                        dest.clone(),
+                        probe.total_bytes,
+                        started_at.clone(),
+                        tx.clone(),
+                    )
+                    .is_ok()
+                    {
+                        return;
+                    }
+                }
+            }
+            // Single-stream fallback when parallel mode is off or server lacks Range support.
+            run_single_stream_download(dl_id, final_name, url, dest, started_at, tx);
+        });
+}
+
+fn run_single_stream_download(
+    id: u64,
+    filename: String,
+    url: String,
+    dest_path: PathBuf,
+    started_at: String,
+    tx: mpsc::Sender<EngineEvent>,
+) {
+    let dest_str = dest_path.to_string_lossy().to_string();
+    let agent = build_agent(8, 30);
+    let resp = match agent.get(&url).set("User-Agent", TURBO_USER_AGENT).call() {
+        Ok(r) if (200..300).contains(&r.status()) => r,
+        _ => {
+            let _ = tx.send(EngineEvent::DownloadUpdated(DownloadEntry {
+                id,
+                filename,
+                url,
+                destination: dest_str,
+                progress: 0.0,
+                received_bytes: 0,
+                total_bytes: 0,
+                speed_bytes_per_sec: 0,
+                status: DownloadStatus::Failed,
+                started_at,
+                is_turbo: false,
+                turbo_segments: 0,
+                segment_progress: Vec::new(),
+            }));
+            return;
+        }
+    };
+    let total_bytes = resp
+        .header("content-length")
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let part_path = PathBuf::from(format!("{}.ixopart", dest_str));
+    let Ok(mut file) = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&part_path)
+    else {
+        return;
+    };
+    let mut reader = resp.into_reader();
+    let mut buf = vec![0u8; IO_BUF_BYTES];
+    let mut received = 0u64;
+    let mut last_tick = Instant::now();
+    let mut last_bytes = 0u64;
+
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if file.write_all(&buf[..n]).is_err() {
+                    let _ = fs::remove_file(&part_path);
+                    let _ = tx.send(EngineEvent::DownloadUpdated(DownloadEntry {
+                        id,
+                        filename,
+                        url,
+                        destination: dest_str,
+                        progress: 0.0,
+                        received_bytes: received,
+                        total_bytes,
+                        speed_bytes_per_sec: 0,
+                        status: DownloadStatus::Failed,
+                        started_at,
+                        is_turbo: false,
+                        turbo_segments: 0,
+                        segment_progress: Vec::new(),
+                    }));
+                    return;
+                }
+                received += n as u64;
+                if last_tick.elapsed() >= Duration::from_millis(160) {
+                    let dt = last_tick.elapsed().as_secs_f64().max(0.05);
+                    let speed = ((received - last_bytes) as f64 / dt) as u64;
+                    let progress = if total_bytes > 0 {
+                        (received as f64 / total_bytes as f64).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let _ = tx.send(EngineEvent::DownloadUpdated(DownloadEntry {
+                        id,
+                        filename: filename.clone(),
+                        url: url.clone(),
+                        destination: dest_str.clone(),
+                        progress,
+                        received_bytes: received,
+                        total_bytes,
+                        speed_bytes_per_sec: speed,
+                        status: DownloadStatus::InProgress,
+                        started_at: started_at.clone(),
+                        is_turbo: false,
+                        turbo_segments: 0,
+                        segment_progress: Vec::new(),
+                    }));
+                    last_tick = Instant::now();
+                    last_bytes = received;
+                }
+            }
+            Err(_) => {
+                let _ = fs::remove_file(&part_path);
+                let _ = tx.send(EngineEvent::DownloadUpdated(DownloadEntry {
+                    id,
+                    filename,
+                    url,
+                    destination: dest_str,
+                    progress: 0.0,
+                    received_bytes: received,
+                    total_bytes,
+                    speed_bytes_per_sec: 0,
+                    status: DownloadStatus::Failed,
+                    started_at,
+                    is_turbo: false,
+                    turbo_segments: 0,
+                    segment_progress: Vec::new(),
+                }));
+                return;
+            }
+        }
+    }
+    drop(file);
+    let ok = fs::rename(&part_path, &dest_path).is_ok()
+        || (fs::copy(&part_path, &dest_path).is_ok() && fs::remove_file(&part_path).is_ok());
+    let _ = tx.send(EngineEvent::DownloadUpdated(DownloadEntry {
+        id,
+        filename,
+        url,
+        destination: dest_str,
+        progress: if ok { 1.0 } else { 0.0 },
+        received_bytes: received,
+        total_bytes: total_bytes.max(received),
+        speed_bytes_per_sec: 0,
+        status: if ok {
+            DownloadStatus::Completed
+        } else {
+            DownloadStatus::Failed
+        },
+        started_at,
+        is_turbo: false,
+        turbo_segments: 0,
+        segment_progress: Vec::new(),
+    }));
+}
 
 pub fn set_turbo_config(enabled: bool, segments: u8) {
     TURBO_ENABLED.store(enabled, Ordering::Relaxed);
