@@ -744,7 +744,7 @@ wrap_app! {
                 cmd.append_switch_with_value(
                     Some(&CefString::from("enable-features")),
                     Some(&CefString::from(
-                        "AsyncDns,DnsOverHttps,OverlayScrollbar,OverlayScrollbarFlashAfterAnyScrollUpdate,OverlayScrollbarFlashWhenMouseEnter,IntensiveWakeUpThrottling",
+                        "AsyncDns,DnsOverHttps,FluentOverlayScrollbar,OverlayScrollbar,OverlayScrollbarFlashAfterAnyScrollUpdate,OverlayScrollbarFlashWhenMouseEnter,IntensiveWakeUpThrottling",
                     )),
                 );
                 let doh_template = match cfg.privacy.doh_mode.as_str() {
