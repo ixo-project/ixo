@@ -688,12 +688,13 @@ impl IxoApp {
             );
         } else {
             for dl in self.downloads.entries.iter().take(6) {
-                list = list.push(self.view_download_row(dl));
+                list = list.push(self.view_download_row(dl, true));
             }
         }
 
         let pop_bg = Color::from_rgba(p.menu.r, p.menu.g, p.menu.b, prog);
         let pop_border = Color::from_rgba(p.border.r, p.border.g, p.border.b, prog);
+        let pop_w = (self.window_width - 24.0).clamp(320.0, 384.0);
 
         let card = container(
             column![
@@ -731,7 +732,7 @@ impl IxoApp {
             .spacing(10)
             .padding(12),
         )
-        .width(Length::Fixed(340.0))
+        .width(Length::Fixed(pop_w))
         .style(move |_| container::Style {
             background: Some(Background::Color(pop_bg)),
             border: Border {
@@ -743,11 +744,11 @@ impl IxoApp {
         });
 
         let (card_left, arrow_left) =
-            self.popover_horizontal_placement(340.0, (self.window_width - 170.0).max(200.0));
+            self.popover_horizontal_placement(pop_w, (self.window_width - 170.0).max(200.0));
         let top_y = (self.popover_top_y() - 10.0) + 10.0 * prog;
         let popover_with_arrow = column![
             container(PopoverArrow::up(pop_bg, pop_border))
-                .width(Length::Fixed(340.0))
+                .width(Length::Fixed(pop_w))
                 .padding(iced::Padding {
                     top: 0.0,
                     right: 0.0,
@@ -775,48 +776,36 @@ impl IxoApp {
         )
     }
 
-    pub(super) fn view_download_row<'a>(&'a self, dl: &'a DownloadEntry) -> Element<'a, Message> {
+    pub(super) fn view_download_row<'a>(
+        &'a self,
+        dl: &'a DownloadEntry,
+        compact: bool,
+    ) -> Element<'a, Message> {
         let p = self.palette();
         let accent = self.ui_accent();
         let icon_img = image(file_icon_for(&self.icons, &dl.filename))
             .width(Length::Fixed(24.0))
             .height(Length::Fixed(24.0));
 
-        let fname = if dl.filename.chars().count() > 22 {
-            format!("{}…", dl.filename.chars().take(21).collect::<String>())
+        let max_chars = if compact { 26 } else { 54 };
+        let fname = if dl.filename.chars().count() > max_chars {
+            format!(
+                "{}…",
+                dl.filename
+                    .chars()
+                    .take(max_chars.saturating_sub(1))
+                    .collect::<String>()
+            )
         } else {
             dl.filename.clone()
         };
         let status_txt = dl_status_line(dl);
-        let mut title_row = row![text(fname).size(13).color(p.text)]
-            .spacing(6)
-            .align_y(Alignment::Center);
-        if dl.is_turbo && dl.turbo_segments > 0 {
-            let badge_txt = format!("TURBO {}x", dl.turbo_segments);
-            title_row = title_row.push(
-                container(
-                    text(badge_txt)
-                        .size(9.5)
-                        .color(accent)
-                        .wrapping(iced::widget::text::Wrapping::None),
-                )
-                .padding([1, 5])
-                .style(move |_| container::Style {
-                        background: Some(Background::Color(Color::from_rgba(
-                            accent.r, accent.g, accent.b, 0.14,
-                        ))),
-                        border: Border {
-                            color: Color::from_rgba(accent.r, accent.g, accent.b, 0.35),
-                            width: 1.0,
-                            radius: 4.0.into(),
-                        },
-                        ..container::Style::default()
-                    }),
-            );
-        }
-        let mut info_col = column![title_row]
-            .spacing(4)
-            .width(Length::Fill);
+        let mut info_col = column![text(fname)
+            .size(13)
+            .color(p.text)
+            .wrapping(iced::widget::text::Wrapping::None)]
+        .spacing(5)
+        .width(Length::Fill);
 
         if matches!(dl.status, DownloadStatus::InProgress | DownloadStatus::Paused)
             && dl.total_bytes > 0
@@ -897,11 +886,42 @@ impl IxoApp {
             }
         }
 
-        info_col = info_col.push(
-            text(status_txt)
-                .size(11.5)
-                .color(p.text_muted),
-        );
+        let mut meta_row = row![text(status_txt)
+            .size(11.5)
+            .color(p.text_muted)
+            .wrapping(iced::widget::text::Wrapping::None)]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        if dl.is_turbo
+            && dl.turbo_segments > 0
+            && matches!(dl.status, DownloadStatus::InProgress | DownloadStatus::Paused)
+        {
+            let chip_txt = if compact {
+                format!("{}×", dl.turbo_segments)
+            } else {
+                format!("{}× streams", dl.turbo_segments)
+            };
+            meta_row = meta_row.push(
+                container(
+                    text(chip_txt)
+                        .size(10.0)
+                        .color(accent)
+                        .wrapping(iced::widget::text::Wrapping::None),
+                )
+                .padding([1, 5])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(
+                        accent.r, accent.g, accent.b, 0.12,
+                    ))),
+                    border: Border {
+                        radius: 4.0.into(),
+                        ..Border::default()
+                    },
+                    ..container::Style::default()
+                }),
+            );
+        }
+        info_col = info_col.push(meta_row);
 
         let dl_id = dl.id;
         let dl_path = dl.destination.clone();
@@ -1070,57 +1090,97 @@ impl IxoApp {
             );
         } else {
             for dl in &self.downloads.entries {
-                list = list.push(self.view_download_row(dl));
+                list = list.push(self.view_download_row(dl, false));
             }
         }
 
-        let body = column![
+        let accent = self.ui_accent();
+        let has_clearable = self.downloads.entries.iter().any(|e| {
+            !matches!(
+                e.status,
+                DownloadStatus::InProgress | DownloadStatus::Paused
+            )
+        });
+        let open_folder_btn = button(text("Open Downloads Folder").size(12.5).color(p.text))
+            .on_press(Message::OpenDownloadsFolder)
+            .padding([8, 14])
+            .style(move |_, status| {
+                let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: Some(Background::Color(if hov {
+                        p.surface_hover
+                    } else {
+                        p.pill_bg
+                    })),
+                    border: Border {
+                        color: if hov { accent } else { p.border },
+                        width: 1.0,
+                        radius: 8.0.into(),
+                    },
+                    ..button::Style::default()
+                }
+            });
+        let mut clear_btn = button(
+            text("Clear Completed")
+                .size(12.5)
+                .color(if has_clearable { p.text } else { p.text_muted }),
+        )
+        .padding([8, 14])
+        .style(move |_, status| {
+            let hov = has_clearable
+                && matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(Background::Color(if hov {
+                    Color::from_rgba(0.92, 0.28, 0.28, 0.16)
+                } else {
+                    p.pill_bg
+                })),
+                border: Border {
+                    color: if hov {
+                        Color::from_rgba(0.95, 0.36, 0.36, 0.55)
+                    } else {
+                        p.border
+                    },
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..button::Style::default()
+            }
+        });
+        if has_clearable {
+            clear_btn = clear_btn.on_press(Message::ClearCompletedDownloads);
+        }
+
+        let header: Element<'_, Message> = if self.window_width < 760.0 {
+            column![
+                text("Downloads").size(24).color(p.text),
+                row![open_folder_btn, clear_btn].spacing(8),
+            ]
+            .spacing(10)
+            .into()
+        } else {
             row![
                 text("Downloads").size(24).color(p.text),
                 Space::new().width(Length::Fill),
-                button(text("Open Downloads Folder").size(12.5).color(p.text))
-                    .on_press(Message::OpenDownloadsFolder)
-                    .padding([8, 14])
-                    .style(move |_, status| button::Style {
-                        background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
-                            p.card_hover
-                        } else {
-                            p.pill_bg
-                        })),
-                        border: Border {
-                            color: p.border,
-                            width: 1.0,
-                            radius: 8.0.into(),
-                        },
-                        ..button::Style::default()
-                    }),
-                button(text("Clear Completed").size(12.5).color(p.text_muted))
-                    .on_press(Message::ClearCompletedDownloads)
-                    .padding([8, 14])
-                    .style(move |_, status| button::Style {
-                        background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
-                            p.card_hover
-                        } else {
-                            p.pill_bg
-                        })),
-                        border: Border {
-                            color: p.border,
-                            width: 1.0,
-                            radius: 8.0.into(),
-                        },
-                        ..button::Style::default()
-                    }),
+                open_folder_btn,
+                clear_btn,
             ]
             .spacing(10)
-            .align_y(Alignment::Center),
+            .align_y(Alignment::Center)
+            .into()
+        };
+
+        let body = column![
+            header,
             scrollable(list)
                 .direction(Self::slim_scrollbar_dir())
                 .style(Self::slim_scrollbar_style(p.is_light))
                 .height(Length::Fill),
         ]
         .spacing(16)
-        .padding(32)
-        .max_width(820);
+        .padding(if self.window_width < 760.0 { 16 } else { 32 })
+        .width(Length::Fill)
+        .max_width(860);
 
         container(body)
             .width(Length::Fill)

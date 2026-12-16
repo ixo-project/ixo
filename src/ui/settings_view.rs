@@ -1856,8 +1856,8 @@ impl IxoApp {
                         Message::SettingOpenPdfInternally,
                     ),
                     self.toggle_row(
-                        "Ixo Turbo Downloader (Multi-Segment Parallel Acceleration)",
-                        "Splits large downloads (>= 2 MB) into parallel HTTP Range connections with real Pause/Resume.",
+                        "Parallel Multi-Segment Downloads",
+                        "Splits large downloads (>= 2 MB) across parallel HTTP Range connections with Pause/Resume.",
                         self.config.downloads.turbo_download,
                         Message::SettingTurboDownload,
                     ),
