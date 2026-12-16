@@ -297,3 +297,33 @@
   - [ ] Auto-hibernate non-audio, non-whitelisted tabs in inactive workspaces upon switching
 - [ ] **21.2 — Sidebar Workspace Switcher & Command Palette Integration**
   - [ ] Add compact Workspace switcher pills in the sidebar + keyboard shortcuts (`Ctrl+Alt+1..9`) and `Ctrl+K` Command Palette actions
+
+---
+
+### Phase 22: Built-in Reader Mode & Quick Scratchpad
+> **Goal:** Distraction-free reading for long articles and an instant local notes scratchpad right in the sidebar (~0 MB RAM overhead).
+
+- [ ] **22.1 — One-Click Reader Mode**
+  - [ ] Add Reader Mode toggle button in the address bar that extracts clean article typography/content (dark/sepia/light themes + font size controls) without ads or clutter
+- [ ] **22.2 — Quick Scratchpad Drawer**
+  - [ ] Add a lightweight local Scratchpad drawer (`scratchpad.md` auto-saved in profile dir) with 1-click **"Clip Current Page URL/Title"** for fast notes while browsing
+
+---
+
+### Phase 23: Live Memory & Eco Dashboard ("Free RAM Now")
+> **Goal:** Showcase Ixo's core ultra-lightweight identity with live memory visibility and one-click RAM reclamation.
+
+- [ ] **23.1 — Live Process RAM & Tab State Telemetry**
+  - [ ] Display active vs. sleeping tab counts and live Ixo total process memory (PSS/Working Set) in a compact Eco pill / dashboard
+- [ ] **23.2 — One-Click "Free RAM Now" Action**
+  - [ ] Add a 1-click **"Hibernate Idle Tabs & Free RAM"** button that sleeps all eligible background tabs, trims allocator heap, and shows a toast of how much RAM was reclaimed
+
+---
+
+### Phase 24: Supercharged Command Palette (`Ctrl+K`)
+> **Goal:** Keyboard-first power-user command bar to jump anywhere or trigger any browser action in milliseconds.
+
+- [ ] **24.1 — Unified Search & Action Index**
+  - [ ] Fuzzy-search across open tabs, bookmarks, history, workspaces, Web Panels, and built-in actions (`Sleep Idle Tabs`, `Toggle Reader Mode`, `Open Extensions`, `Free RAM Now`, `New Workspace`, etc.)
+- [ ] **24.2 — Keyboard Navigation & Instant Execution**
+  - [ ] Add `↑`/`↓`/`Enter`/`Esc` keyboard navigation with crisp category badges and shortcut hints
