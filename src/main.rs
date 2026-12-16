@@ -86,7 +86,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .title(IxoApp::title)
         .theme(IxoApp::theme)
         .subscription(IxoApp::subscription)
-        .antialiasing(true)
+        .antialiasing(false)
         .window(window::Settings {
             size: Size::new(init_w, init_h),
             min_size: Some(Size::new(640.0, 420.0)),

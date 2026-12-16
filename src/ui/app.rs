@@ -1587,16 +1587,21 @@ impl IxoApp {
                 || self.resizing_web_panel,
             Ordering::Relaxed,
         );
-        let tick_sub = if self.is_high_rate_needed() {
+        let high_rate = self.is_high_rate_needed();
+        let tick_sub = if high_rate {
             window::frames().map(|_| Message::Tick)
         } else {
-            iced::time::every(std::time::Duration::from_millis(100)).map(|_| Message::Tick)
+            Subscription::batch([
+                iced::time::every(std::time::Duration::from_millis(100)).map(|_| Message::Tick),
+                Subscription::run(|| {
+                    iced::futures::StreamExt::map(crate::engine::frame_ready_stream(), |_| {
+                        Message::Tick
+                    })
+                }),
+            ])
         };
         Subscription::batch([
             tick_sub,
-            Subscription::run(|| {
-                iced::futures::StreamExt::map(crate::engine::frame_ready_stream(), |_| Message::Tick)
-            }),
             iced::event::listen_with(|ev, status, _| match &ev {
                 Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
                     LAST_CURSOR_X.store(position.x.to_bits(), Ordering::Relaxed);
