@@ -74,6 +74,9 @@ impl IxoApp {
                         SuggestAction::SwitchTab(tid) => {
                             return Ok(self.update(Message::SwitchTab(*tid)));
                         }
+                        SuggestAction::SwitchWorkspace(ws_id) => {
+                            return Ok(self.update(Message::SwitchWorkspace(ws_id.clone())));
+                        }
                     }
                 }
                 Task::none()

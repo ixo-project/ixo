@@ -559,6 +559,17 @@ impl IxoApp {
                     }
                     return Ok(iced::exit());
                 }
+                if self.tabs.active_tab_id.is_none() {
+                    let url = self.config.general.new_tab_url.clone();
+                    let (new_id, _) = self.tabs.create_tab(&url);
+                    if let Some(t) = self.tabs.get_tab_mut(new_id) {
+                        t.title = if url == "ixo://start" {
+                            "New Tab".to_string()
+                        } else {
+                            url
+                        };
+                    }
+                }
                 if let Some(t) = self.tabs.active_tab() {
                     self.url_input = format_display_url(&t.url);
                     self.viewport_focused = !is_internal_page(&t.url);
@@ -666,6 +677,162 @@ impl IxoApp {
                         let target_id = self.tabs.tabs[idx + 1].id;
                         self.tabs.reorder_tab(id, target_id, true);
                     }
+                }
+                Task::none()
+            }
+            Message::MoveTabToWorkspace(tab_id, ws_id) => {
+                self.tab_menu_id = None;
+                self.web_panel_menu = None;
+                if self.split_tab_id == Some(tab_id) {
+                    self.split_tab_id = None;
+                }
+                self.tabs.move_tab_to_workspace(tab_id, &ws_id);
+                if self.tabs.active_tab_id.is_none() {
+                    let url = self.config.general.new_tab_url.clone();
+                    let (new_id, _) = self.tabs.create_tab(&url);
+                    if let Some(t) = self.tabs.get_tab_mut(new_id) {
+                        t.title = if url == "ixo://start" {
+                            "New Tab".to_string()
+                        } else {
+                            url
+                        };
+                    }
+                }
+                if let Some(t) = self.tabs.active_tab() {
+                    self.url_input = format_display_url(&t.url);
+                    self.viewport_focused = !is_internal_page(&t.url);
+                }
+                self.ensure_active_webview();
+                self.sync_tab_visibility();
+                self.save_session();
+                Task::none()
+            }
+            Message::SwitchWorkspaceByIndex(idx) => {
+                if let Some(ws_id) = self.tabs.workspaces.get(idx).map(|w| w.id.clone()) {
+                    return Ok(self.update(Message::SwitchWorkspace(ws_id)));
+                }
+                Task::none()
+            }
+            Message::SwitchWorkspace(ws_id) => {
+                self.tab_menu_id = None;
+                self.web_panel_menu = None;
+                self.app_menu_open = false;
+                self.suggest_open = false;
+                self.workspace_modal_open = false;
+                if let Some(sid) = self.split_tab_id {
+                    if self
+                        .tabs
+                        .get_tab(sid)
+                        .map(|t| t.workspace_id != ws_id)
+                        .unwrap_or(true)
+                    {
+                        self.split_tab_id = None;
+                    }
+                }
+                let (activated, hibernated) = self.tabs.switch_workspace(
+                    &ws_id,
+                    self.config.performance.keep_audio_awake,
+                    self.config.performance.keep_pinned_awake,
+                );
+                if !hibernated.is_empty() {
+                    for hid in &hibernated {
+                        self.hover_thumbs.remove(hid);
+                    }
+                    crate::ui::app::trim_process_heap();
+                }
+                if activated.is_none() {
+                    let url = self.config.general.new_tab_url.clone();
+                    let (new_id, _) = self.tabs.create_tab(&url);
+                    if let Some(t) = self.tabs.get_tab_mut(new_id) {
+                        t.title = if url == "ixo://start" {
+                            "New Tab".to_string()
+                        } else {
+                            url
+                        };
+                    }
+                }
+                let url = self
+                    .tabs
+                    .active_tab()
+                    .map(|t| t.url.clone())
+                    .unwrap_or_default();
+                self.url_input = format_display_url(&url);
+                self.viewport_focused = !is_internal_page(&url);
+                self.split_focused = false;
+                self.ensure_active_webview();
+                self.sync_tab_visibility();
+                if self.devtools_open {
+                    self.open_devtools_for_active_tab(None);
+                }
+                self.save_session();
+                Task::none()
+            }
+            Message::OpenWorkspaceModal(edit_id) => {
+                self.tab_menu_id = None;
+                self.web_panel_menu = None;
+                self.app_menu_open = false;
+                if let Some(ref id) = edit_id {
+                    if let Some(ws) = self.tabs.workspaces.iter().find(|w| w.id == *id) {
+                        self.workspace_modal_name = ws.name.clone();
+                        self.workspace_modal_color = ws.color_hex.clone();
+                    }
+                } else {
+                    self.workspace_modal_name =
+                        format!("Space {}", self.tabs.workspaces.len() + 1);
+                    let palette = [
+                        "#f97316", "#3b82f6", "#10b981", "#a855f7", "#ec4899", "#eab308",
+                    ];
+                    self.workspace_modal_color =
+                        palette[self.tabs.workspaces.len() % palette.len()].to_string();
+                }
+                self.workspace_modal_edit_id = edit_id;
+                self.workspace_modal_open = true;
+                Task::none()
+            }
+            Message::CloseWorkspaceModal => {
+                self.workspace_modal_open = false;
+                self.workspace_modal_edit_id = None;
+                Task::none()
+            }
+            Message::WorkspaceModalNameChanged(val) => {
+                self.workspace_modal_name = val;
+                Task::none()
+            }
+            Message::WorkspaceModalColorSelected(hex) => {
+                self.workspace_modal_color = hex;
+                Task::none()
+            }
+            Message::SaveWorkspaceModal => {
+                let name = self.workspace_modal_name.clone();
+                let color = self.workspace_modal_color.clone();
+                if let Some(edit_id) = self.workspace_modal_edit_id.take() {
+                    self.tabs
+                        .update_workspace(&edit_id, name, color, "globe".to_string());
+                    self.workspace_modal_open = false;
+                    self.save_session();
+                    Task::none()
+                } else {
+                    self.workspace_modal_open = false;
+                    if let Some(new_ws_id) =
+                        self.tabs.create_workspace(name, color, "globe".to_string())
+                    {
+                        return Ok(self.update(Message::SwitchWorkspace(new_ws_id)));
+                    }
+                    self.save_session();
+                    Task::none()
+                }
+            }
+            Message::DeleteWorkspace(ws_id) => {
+                self.workspace_modal_open = false;
+                self.workspace_modal_edit_id = None;
+                if self.tabs.delete_workspace(&ws_id).is_some() {
+                    if let Some(t) = self.tabs.active_tab() {
+                        self.url_input = format_display_url(&t.url);
+                        self.viewport_focused = !is_internal_page(&t.url);
+                    }
+                    self.ensure_active_webview();
+                    self.sync_tab_visibility();
+                    self.save_session();
                 }
                 Task::none()
             }

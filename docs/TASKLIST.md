@@ -292,11 +292,11 @@
 ### Phase 21: Workspaces / Spaces (Auto-Hibernate Tab Groups)
 > **Goal:** Organize tabs into switchable Workspaces (Personal, Work, Dev, etc.) that automatically hibernate tabs from inactive workspaces to keep RAM ultra-low.
 
-- [ ] **21.1 — Workspace Model & Session Persistence**
-  - [ ] Add `Workspace` list and `workspace_id` per tab in `TabManager` & `SessionState` with create/rename/delete/icon support
-  - [ ] Auto-hibernate non-audio, non-whitelisted tabs in inactive workspaces upon switching
-- [ ] **21.2 — Sidebar Workspace Switcher & Command Palette Integration**
-  - [ ] Add compact Workspace switcher pills in the sidebar + keyboard shortcuts (`Ctrl+Alt+1..9`) and `Ctrl+K` Command Palette actions
+- [x] **21.1 — Workspace Model & Session Persistence**
+  - [x] Add `Workspace` list and `workspace_id` per tab in `TabManager` & `SessionState` with create/rename/delete/icon support
+  - [x] Auto-hibernate non-audio, non-whitelisted tabs in inactive workspaces upon switching
+- [x] **21.2 — Sidebar Workspace Switcher & Command Palette Integration**
+  - [x] Add compact Workspace switcher pills in the sidebar + keyboard shortcuts (`Ctrl+1..9`) and `Ctrl+K` Command Palette actions
 
 ---
 

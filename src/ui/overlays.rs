@@ -1286,7 +1286,7 @@ impl IxoApp {
                 .into()
         };
 
-        let items = column![
+        let mut items = column![
             menu_item("New Tab", false, Message::NewTab),
             sep(),
             menu_item("Reload Tab", false, Message::ReloadTab(tid)),
@@ -1307,13 +1307,71 @@ impl IxoApp {
             ),
             menu_item("Unload Tab (Sleep)", false, Message::SleepTab(tid)),
             menu_item("Duplicate Tab", false, Message::DuplicateTab(tid)),
-            sep(),
-            menu_item("Close Tab", true, Message::CloseTab(tid)),
-            menu_item("Close Other Tabs", false, Message::CloseOtherTabs(tid)),
         ]
         .spacing(2)
         .padding(8)
         .width(Length::Fixed(224.0));
+
+        if self.tabs.workspaces.len() > 1 {
+            items = items.push(sep());
+            items = items.push(
+                container(text("Move to Space").size(11).color(p.text_muted)).padding([2, 10]),
+            );
+            for ws in &self.tabs.workspaces {
+                if ws.id == tab.workspace_id {
+                    continue;
+                }
+                let ws_col = crate::ui::icons::parse_hex_color(&ws.color_hex);
+                let ws_id = ws.id.clone();
+                let ws_name = ws.name.clone();
+                items = items.push(
+                    button(
+                        row![
+                            container(
+                                Space::new()
+                                    .width(Length::Fixed(7.0))
+                                    .height(Length::Fixed(7.0))
+                            )
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(ws_col)),
+                                border: Border {
+                                    radius: 99.0.into(),
+                                    ..Border::default()
+                                },
+                                ..container::Style::default()
+                            }),
+                            text(ws_name).size(12.5).color(p.text),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .on_press(Message::MoveTabToWorkspace(tid, ws_id))
+                    .padding([7, 12])
+                    .width(Length::Fill)
+                    .style(move |_, status| button::Style {
+                        background: if matches!(status, button::Status::Hovered) {
+                            Some(Background::Color(p.surface_hover))
+                        } else {
+                            None
+                        },
+                        border: Border {
+                            radius: 8.0.into(),
+                            ..Border::default()
+                        },
+                        ..button::Style::default()
+                    }),
+                );
+            }
+        }
+
+        items = items
+            .push(sep())
+            .push(menu_item("Close Tab", true, Message::CloseTab(tid)))
+            .push(menu_item(
+                "Close Other Tabs",
+                false,
+                Message::CloseOtherTabs(tid),
+            ));
 
         let card = container(items).style(move |_| container::Style {
             background: Some(Background::Color(p.menu)),
@@ -1924,6 +1982,165 @@ impl IxoApp {
                     .height(Length::Fill),
             )
             .on_press(Message::CloseOverlays)
+            .into(),
+        )
+    }
+
+    pub(super) fn view_workspace_modal_overlay(&self) -> Option<Element<'_, Message>> {
+        if !self.workspace_modal_open {
+            return None;
+        }
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let is_edit = self.workspace_modal_edit_id.is_some();
+        let title_str = if is_edit {
+            "Edit Space"
+        } else {
+            "New Space"
+        };
+
+        let colors = [
+            "#f97316", "#3b82f6", "#10b981", "#a855f7", "#ec4899", "#eab308",
+        ];
+        let mut color_row = row![].spacing(8).align_y(Alignment::Center);
+        for hex in colors {
+            let col = crate::ui::icons::parse_hex_color(hex);
+            let selected = self.workspace_modal_color.eq_ignore_ascii_case(hex);
+            color_row = color_row.push(
+                button(Space::new().width(Length::Fixed(22.0)).height(Length::Fixed(22.0)))
+                    .on_press(Message::WorkspaceModalColorSelected(hex.to_string()))
+                    .padding(0)
+                    .style(move |_, _| button::Style {
+                        background: Some(Background::Color(col)),
+                        border: Border {
+                            color: if selected {
+                                Color::WHITE
+                            } else {
+                                Color::TRANSPARENT
+                            },
+                            width: if selected { 2.0 } else { 0.0 },
+                            radius: 99.0.into(),
+                        },
+                        ..button::Style::default()
+                    }),
+            );
+        }
+
+        let name_input = text_input("Space name (e.g. Work, Study, Gaming)", &self.workspace_modal_name)
+            .on_input(Message::WorkspaceModalNameChanged)
+            .on_submit(Message::SaveWorkspaceModal)
+            .padding([8, 12])
+            .size(13.5);
+
+        let mut actions = row![].spacing(8).align_y(Alignment::Center);
+        if let Some(ref edit_id) = self.workspace_modal_edit_id {
+            if self.tabs.workspaces.len() > 1 {
+                actions = actions.push(
+                    button(
+                        text("Delete")
+                            .size(12.5)
+                            .color(Color::from_rgb8(0xf8, 0x71, 0x71)),
+                    )
+                    .on_press(Message::DeleteWorkspace(edit_id.clone()))
+                    .padding([7, 12])
+                    .style(move |_, status| button::Style {
+                        background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                            Color::from_rgba(0.97, 0.44, 0.44, 0.16)
+                        } else {
+                            Color::TRANSPARENT
+                        })),
+                        border: Border {
+                            color: Color::from_rgba(0.97, 0.44, 0.44, 0.45),
+                            width: 1.0,
+                            radius: 8.0.into(),
+                        },
+                        ..button::Style::default()
+                    }),
+                );
+            }
+        }
+        actions = actions
+            .push(Space::new().width(Length::Fill))
+            .push(
+                button(text("Cancel").size(12.5).color(p.text_muted))
+                    .on_press(Message::CloseWorkspaceModal)
+                    .padding([7, 14])
+                    .style(move |_, status| button::Style {
+                        background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                            p.surface_hover
+                        } else {
+                            p.surface
+                        })),
+                        border: Border {
+                            color: p.border,
+                            width: 1.0,
+                            radius: 8.0.into(),
+                        },
+                        ..button::Style::default()
+                    }),
+            )
+            .push(
+                button(text(if is_edit { "Save" } else { "Create" }).size(12.5).color(Color::WHITE))
+                    .on_press(Message::SaveWorkspaceModal)
+                    .padding([7, 16])
+                    .style(move |_, status| button::Style {
+                        background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                            Color::from_rgba(accent.r, accent.g, accent.b, 0.85)
+                        } else {
+                            accent
+                        })),
+                        border: Border {
+                            radius: 8.0.into(),
+                            ..Border::default()
+                        },
+                        ..button::Style::default()
+                    }),
+            );
+
+        let card = container(
+            column![
+                text(title_str).size(15.5).color(p.text),
+                text("Switch Spaces anytime with Ctrl+1..9. Inactive Space tabs auto-hibernate to save RAM.")
+                    .size(11.5)
+                    .color(p.text_muted),
+                name_input,
+                row![text("Accent").size(12).color(p.text_muted), color_row]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                actions,
+            ]
+            .spacing(12)
+            .padding(18),
+        )
+        .width(Length::Fixed(340.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.menu)),
+            border: Border {
+                color: p.border,
+                width: 1.0,
+                radius: 14.0.into(),
+            },
+            shadow: iced::Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.55),
+                offset: iced::Vector::new(0.0, 12.0),
+                blur_radius: 32.0,
+            },
+            ..container::Style::default()
+        });
+
+        Some(
+            mouse_area(
+                container(mouse_area(card).on_press(Message::GlanceNoop))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .style(|_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.45))),
+                        ..container::Style::default()
+                    }),
+            )
+            .on_press(Message::CloseWorkspaceModal)
             .into(),
         )
     }

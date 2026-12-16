@@ -582,6 +582,7 @@ impl IxoApp {
                         self.pending_external_protocol = None;
                         self.pending_confirm_quit = false;
                         self.pending_confirm_close_others = None;
+                        self.workspace_modal_open = false;
                         return Task::none();
                     }
 
@@ -710,21 +711,15 @@ impl IxoApp {
                             }
                         }
                         if let Some(idx) = digit_key_index(&key, &physical_key) {
-                            let target = if idx == 8 {
-                                self.tabs.tabs.last().map(|t| t.id)
-                            } else {
-                                self.tabs.tabs.get(idx).map(|t| t.id)
-                            };
-                            if let Some(tid) = target {
-                                return self.update(Message::SwitchTab(tid));
-                            }
+                            return self.update(Message::SwitchWorkspaceByIndex(idx));
                         }
                     } else if modifiers.alt() {
                         if let Some(idx) = digit_key_index(&key, &physical_key) {
+                            let ws_ids = self.tabs.active_workspace_tab_ids();
                             let target = if idx == 8 {
-                                self.tabs.tabs.last().map(|t| t.id)
+                                ws_ids.last().copied()
                             } else {
-                                self.tabs.tabs.get(idx).map(|t| t.id)
+                                ws_ids.get(idx).copied()
                             };
                             if let Some(tid) = target {
                                 return self.update(Message::SwitchTab(tid));

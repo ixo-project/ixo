@@ -123,6 +123,7 @@ pub(super) struct WebContextMenuState {
 pub(super) enum SuggestAction {
     Navigate(String),
     SwitchTab(u64),
+    SwitchWorkspace(String),
 }
 
 #[derive(Debug, Clone)]
@@ -406,6 +407,15 @@ pub enum Message {
     SleepTab(u64),
     MoveTabUp(u64),
     MoveTabDown(u64),
+    MoveTabToWorkspace(u64, String),
+    SwitchWorkspace(String),
+    SwitchWorkspaceByIndex(usize),
+    OpenWorkspaceModal(Option<String>),
+    CloseWorkspaceModal,
+    WorkspaceModalNameChanged(String),
+    WorkspaceModalColorSelected(String),
+    SaveWorkspaceModal,
+    DeleteWorkspace(String),
     OpenTabMenu(u64),
     HoverTab(Option<u64>),
     CloseOverlays,
@@ -737,6 +747,10 @@ pub struct IxoApp {
     pub(super) container_name_input: String,
     pub(super) container_color_input: String,
     pub(super) container_icon_input: String,
+    pub(super) workspace_modal_open: bool,
+    pub(super) workspace_modal_edit_id: Option<String>,
+    pub(super) workspace_modal_name: String,
+    pub(super) workspace_modal_color: String,
     pub(super) onboarding_step: u8,
     pub(super) onboarding_started_at: Instant,
     pub(super) onboarding_anim_at: Instant,
@@ -1287,8 +1301,12 @@ impl IxoApp {
 
         if !had_cli_url && config.general.restore_session {
             if let Some(sess) = SessionState::load() {
+                if !sess.workspaces.is_empty() {
+                    tabs.set_workspaces(sess.workspaces.clone(), sess.active_workspace_id.clone());
+                }
                 for (i, st) in sess.tabs.iter().enumerate() {
                     let (id, _) = tabs.create_tab(&st.url);
+                    let valid_ws = tabs.workspaces.iter().any(|w| w.id == st.workspace_id);
                     if let Some(t) = tabs.get_tab_mut(id) {
                         t.title = if st.title.is_empty() {
                             if st.url == "ixo://start" {
@@ -1300,6 +1318,9 @@ impl IxoApp {
                             st.title.clone()
                         };
                         t.is_pinned = st.is_pinned;
+                        if valid_ws {
+                            t.workspace_id = st.workspace_id.clone();
+                        }
                     }
                     if i == sess.active_index {
                         restored_active_id = Some(id);
@@ -1536,6 +1557,10 @@ impl IxoApp {
             container_name_input: String::new(),
             container_color_input: "#3b82f6".to_string(),
             container_icon_input: "fingerprint".to_string(),
+            workspace_modal_open: false,
+            workspace_modal_edit_id: None,
+            workspace_modal_name: String::new(),
+            workspace_modal_color: "#f97316".to_string(),
             onboarding_step: 0,
             onboarding_started_at: Instant::now(),
             onboarding_anim_at: Instant::now(),
@@ -1690,16 +1715,35 @@ impl IxoApp {
     }
 
     pub(super) fn horiz_regular_tab_width(&self) -> f32 {
-        let pinned_cnt = self.tabs.tabs.iter().filter(|t| t.is_pinned).count();
-        let reg_cnt = self.tabs.tabs.len().saturating_sub(pinned_cnt).max(1);
-        let avail = (self.window_width - 176.0 - (pinned_cnt as f32) * 38.0).max(120.0);
+        let ws = &self.tabs.active_workspace_id;
+        let pinned_cnt = self
+            .tabs
+            .tabs
+            .iter()
+            .filter(|t| t.workspace_id == *ws && t.is_pinned)
+            .count();
+        let total_ws = self
+            .tabs
+            .tabs
+            .iter()
+            .filter(|t| t.workspace_id == *ws)
+            .count();
+        let reg_cnt = total_ws.saturating_sub(pinned_cnt).max(1);
+        let ws_pill_w = if self.tabs.workspaces.len() > 1 { 104.0 } else { 0.0 };
+        let avail = (self.window_width - 176.0 - ws_pill_w - (pinned_cnt as f32) * 38.0).max(120.0);
         let per = (avail - (reg_cnt as f32) * 4.0) / (reg_cnt as f32);
         per.clamp(36.0, 200.0)
     }
 
     pub(super) fn horiz_tab_metrics(&self) -> (f32, f32, f32, f32) {
-        let pinned_cnt = self.tabs.tabs.iter().filter(|t| t.is_pinned).count();
-        let pin_start_x = 10.0;
+        let ws = &self.tabs.active_workspace_id;
+        let pinned_cnt = self
+            .tabs
+            .tabs
+            .iter()
+            .filter(|t| t.workspace_id == *ws && t.is_pinned)
+            .count();
+        let pin_start_x = if self.tabs.workspaces.len() > 1 { 114.0 } else { 10.0 };
         let pin_stride = 38.0;
         let reg_start_x = pin_start_x + (pinned_cnt as f32) * pin_stride;
         let reg_stride = self.horiz_regular_tab_width() + 4.0;
@@ -1707,14 +1751,27 @@ impl IxoApp {
     }
 
     pub(super) fn horiz_tab_center_x(&self, tid: u64) -> f32 {
+        let ws = &self.tabs.active_workspace_id;
         let (pin_x, pin_stride, reg_x, reg_stride) = self.horiz_tab_metrics();
         let reg_w = self.horiz_regular_tab_width();
-        for (i, t) in self.tabs.tabs.iter().filter(|t| t.is_pinned).enumerate() {
+        for (i, t) in self
+            .tabs
+            .tabs
+            .iter()
+            .filter(|t| t.workspace_id == *ws && t.is_pinned)
+            .enumerate()
+        {
             if t.id == tid {
                 return pin_x + (i as f32) * pin_stride + 17.0;
             }
         }
-        for (i, t) in self.tabs.tabs.iter().filter(|t| !t.is_pinned).enumerate() {
+        for (i, t) in self
+            .tabs
+            .tabs
+            .iter()
+            .filter(|t| t.workspace_id == *ws && !t.is_pinned)
+            .enumerate()
+        {
             if t.id == tid {
                 return reg_x + (i as f32) * reg_stride + reg_w * 0.5;
             }
@@ -1806,6 +1863,29 @@ impl IxoApp {
 
         let mut seen = std::collections::HashSet::new();
         let mut local_count = 0usize;
+
+        for (widx, ws) in self.tabs.workspaces.iter().enumerate() {
+            if local_count >= 3 {
+                break;
+            }
+            if ws.name.to_lowercase().contains(&q) || "space".contains(&q) || "workspace".contains(&q)
+            {
+                let cnt = self.tabs.workspace_tab_count(&ws.id);
+                out.push(SuggestItem {
+                    label: format!("Space: {}", ws.name),
+                    sub: format!("{} tabs · Ctrl+{}", cnt, widx + 1),
+                    badge: Some(if ws.id == self.tabs.active_workspace_id {
+                        "Active Space".to_string()
+                    } else {
+                        "Switch Space".to_string()
+                    }),
+                    is_local: true,
+                    url_for_icon: None,
+                    action: SuggestAction::SwitchWorkspace(ws.id.clone()),
+                });
+                local_count += 1;
+            }
+        }
 
         if self.config.search.suggest_open_tabs {
             for tab in &self.tabs.tabs {
@@ -2054,10 +2134,13 @@ impl IxoApp {
                     url: t.url.clone(),
                     title: t.title.clone(),
                     is_pinned: t.is_pinned,
+                    workspace_id: t.workspace_id.clone(),
                 })
                 .collect(),
             active_index: active_idx,
             closed_tabs: self.closed_tabs.clone(),
+            workspaces: self.tabs.workspaces.clone(),
+            active_workspace_id: self.tabs.active_workspace_id.clone(),
             window_width: if self.window_maximized {
                 SessionState::load_raw().and_then(|s| s.window_width)
             } else {
@@ -3273,6 +3356,9 @@ impl IxoApp {
         }
         if let Some(cont_modal) = self.view_container_modal_overlay() {
             layers = layers.push(cont_modal);
+        }
+        if let Some(ws_modal) = self.view_workspace_modal_overlay() {
+            layers = layers.push(ws_modal);
         }
         if let Some(confirm_modal) = self.view_confirm_dialog_overlay() {
             layers = layers.push(confirm_modal);
