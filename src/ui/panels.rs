@@ -87,6 +87,8 @@ impl IxoApp {
             ActiveDrawer::History => self.view_history_drawer_inner(),
             ActiveDrawer::Passwords => self.view_passwords_drawer_inner(),
             ActiveDrawer::Customize => self.view_customize_drawer_inner(),
+            ActiveDrawer::WebPanel(idx) => self.view_web_panel_drawer_inner(idx),
+            ActiveDrawer::AddWebPanel => self.view_add_web_panel_drawer_inner(),
             ActiveDrawer::None => Space::new().width(Length::Fill).height(Length::Fill).into(),
         };
 
@@ -2748,5 +2750,315 @@ impl IxoApp {
         .on_press(Message::CloseGlance);
 
         Some(backdrop.into())
+    }
+
+    pub(super) fn view_web_panel_drawer_inner(&self, idx: usize) -> Element<'_, Message> {
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let Some(cfg) = self.config.web_panels.get(idx) else {
+            return container(text("Web panel not found.").size(13).color(p.text_muted))
+                .padding(16)
+                .into();
+        };
+        let label = if cfg.title.chars().count() > 24 {
+            format!("{}…", cfg.title.chars().take(23).collect::<String>())
+        } else {
+            cfg.title.clone()
+        };
+        let icon_el: Element<'_, Message> = if let Some(h) = self.favicons.get_cached_handle(&cfg.url) {
+            image(h)
+                .width(Length::Fixed(16.0))
+                .height(Length::Fixed(16.0))
+                .into()
+        } else {
+            image(self.icons.globe.clone())
+                .width(Length::Fixed(15.0))
+                .height(Length::Fixed(15.0))
+                .into()
+        };
+
+        let header = container(
+            row![
+                icon_el,
+                text(label)
+                    .size(13)
+                    .color(p.text)
+                    .wrapping(iced::widget::text::Wrapping::None),
+                Space::new().width(Length::Fill),
+                Self::svg_btn(
+                    self.icons.reload.clone(),
+                    13.0,
+                    Message::ReloadWebPanel(idx),
+                    true,
+                ),
+                button(text("↗").size(12.5).color(p.text_muted))
+                    .on_press(Message::OpenWebPanelInTab(idx))
+                    .padding([4, 7])
+                    .style(move |_, status| button::Style {
+                        background: if matches!(status, button::Status::Hovered) {
+                            Some(Background::Color(p.surface_hover))
+                        } else {
+                            None
+                        },
+                        border: Border {
+                            radius: 6.0.into(),
+                            ..Border::default()
+                        },
+                        ..button::Style::default()
+                    }),
+                button(text("Sleep").size(11.0).color(accent))
+                    .on_press(Message::SleepWebPanel(idx))
+                    .padding([4, 8])
+                    .style(move |_, status| button::Style {
+                        background: Some(Background::Color(if matches!(
+                            status,
+                            button::Status::Hovered
+                        ) {
+                            Color::from_rgba(accent.r, accent.g, accent.b, 0.22)
+                        } else {
+                            Color::from_rgba(accent.r, accent.g, accent.b, 0.12)
+                        })),
+                        border: Border {
+                            radius: 6.0.into(),
+                            ..Border::default()
+                        },
+                        ..button::Style::default()
+                    }),
+                Self::svg_btn(self.icons.close.clone(), 12.0, Message::CloseDrawer, true),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .height(Length::Fixed(40.0))
+        .padding([6, 10])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.surface)),
+            border: Border {
+                color: p.divider,
+                width: 0.0,
+                radius: 0.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+        let body: Element<'_, Message> = if let Some(live) = self.web_panel_views.get(&idx) {
+            crate::ui::viewport::CefViewport::view(
+                live.tab_id,
+                Some(live.webview.frame_buffer()),
+                Some(live.webview.direct_input()),
+                self.cef_modifiers(),
+                self.modifiers.control(),
+                self.web_panel_focused,
+                Message::WebPanelViewport,
+            )
+        } else {
+            container(text("Loading web panel…").size(12.5).color(p.text_muted))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .into()
+        };
+
+        column![header, body]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    pub(super) fn view_add_web_panel_drawer_inner(&self) -> Element<'_, Message> {
+        let p = self.palette();
+        let accent = self.ui_accent();
+
+        let header = row![
+            text("Web Panels").size(14.5).color(p.text),
+            Space::new().width(Length::Fill),
+            Self::svg_btn(self.icons.close.clone(), 12.0, Message::CloseDrawer, true),
+        ]
+        .align_y(Alignment::Center);
+
+        let url_field = text_input("https://app.example.com", &self.web_panel_url_input)
+            .on_input(Message::WebPanelUrlInputChanged)
+            .on_submit(Message::AddWebPanelSubmit)
+            .padding([8, 10])
+            .size(12.5)
+            .style(move |_, status| {
+                let focused = matches!(status, text_input::Status::Focused { .. });
+                text_input::Style {
+                    background: Background::Color(p.pill_bg),
+                    border: Border {
+                        color: if focused { accent } else { p.border },
+                        width: 1.0,
+                        radius: 8.0.into(),
+                    },
+                    icon: p.text_muted,
+                    placeholder: p.text_muted,
+                    value: p.text,
+                    selection: Color::from_rgba(accent.r, accent.g, accent.b, 0.35),
+                }
+            });
+
+        let can_add = self.config.web_panels.len() < 6;
+        let can_pin_current = can_add
+            && self
+                .tabs
+                .active_tab()
+                .map(|t| t.url.starts_with("http://") || t.url.starts_with("https://"))
+                .unwrap_or(false);
+
+        let mut add_btn = button(
+            container(text("Add Panel").size(12.5).color(Color::WHITE)).center_x(Length::Fill),
+        )
+        .width(Length::Fill)
+        .padding([8, 12])
+        .style(move |_, status| button::Style {
+            background: Some(Background::Color(if !can_add {
+                p.border
+            } else if matches!(status, button::Status::Hovered) {
+                Color::from_rgba(accent.r, accent.g, accent.b, 0.88)
+            } else {
+                accent
+            })),
+            border: Border {
+                radius: 8.0.into(),
+                ..Border::default()
+            },
+            ..button::Style::default()
+        });
+        if can_add && !self.web_panel_url_input.trim().is_empty() {
+            add_btn = add_btn.on_press(Message::AddWebPanelSubmit);
+        }
+
+        let mut pin_cur_btn = button(
+            container(
+                text("Pin Current Tab as Panel")
+                    .size(12.0)
+                    .color(if can_pin_current { p.text } else { p.text_muted }),
+            )
+            .center_x(Length::Fill),
+        )
+        .width(Length::Fill)
+        .padding([7, 10])
+        .style(move |_, status| button::Style {
+            background: Some(Background::Color(if can_pin_current
+                && matches!(status, button::Status::Hovered)
+            {
+                p.surface_hover
+            } else {
+                p.pill_bg
+            })),
+            border: Border {
+                color: p.border,
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            ..button::Style::default()
+        });
+        if can_pin_current {
+            pin_cur_btn = pin_cur_btn.on_press(Message::PinCurrentPageAsWebPanel);
+        }
+
+        let mut list = column![].spacing(6);
+        if self.config.web_panels.is_empty() {
+            list = list.push(
+                text("Pin up to 6 web apps to your sidebar for quick side-by-side multitasking. Closed panels can sleep at 0 MB RAM.")
+                    .size(11.5)
+                    .color(p.text_muted),
+            );
+        } else {
+            for (idx, wp) in self.config.web_panels.iter().enumerate() {
+                let is_live = self.web_panel_views.contains_key(&idx);
+                let title = if wp.title.chars().count() > 18 {
+                    format!("{}…", wp.title.chars().take(17).collect::<String>())
+                } else {
+                    wp.title.clone()
+                };
+                let icon_el: Element<'_, Message> = if let Some(h) = self.favicons.get_cached_handle(&wp.url) {
+                    image(h)
+                        .width(Length::Fixed(16.0))
+                        .height(Length::Fixed(16.0))
+                        .into()
+                } else {
+                    image(self.icons.globe.clone())
+                        .width(Length::Fixed(15.0))
+                        .height(Length::Fixed(15.0))
+                        .into()
+                };
+                let status_dot = container(Space::new().width(Length::Fixed(6.0)).height(Length::Fixed(6.0)))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(if is_live {
+                            Color::from_rgb(0.24, 0.82, 0.48)
+                        } else {
+                            p.text_muted
+                        })),
+                        border: Border {
+                            radius: 3.0.into(),
+                            ..Border::default()
+                        },
+                        ..container::Style::default()
+                    });
+                let row_el = container(
+                    row![
+                        button(
+                            row![icon_el, text(title).size(12.5).color(p.text), status_dot]
+                                .spacing(8)
+                                .align_y(Alignment::Center)
+                        )
+                        .on_press(Message::ToggleWebPanel(idx))
+                        .width(Length::Fill)
+                        .padding([4, 4])
+                        .style(move |_, _| button::Style {
+                            background: None,
+                            ..button::Style::default()
+                        }),
+                        Self::svg_btn(
+                            self.icons.close.clone(),
+                            11.0,
+                            Message::RemoveWebPanel(idx),
+                            true,
+                        ),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .padding([6, 8])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(p.pill_bg)),
+                    border: Border {
+                        color: p.border,
+                        width: 1.0,
+                        radius: 8.0.into(),
+                    },
+                    ..container::Style::default()
+                });
+                list = list.push(row_el);
+            }
+        }
+
+        column![
+            header,
+            text("Add a side app (chat, AI, notes, docs)")
+                .size(11.5)
+                .color(p.text_muted),
+            url_field,
+            add_btn,
+            pin_cur_btn,
+            container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(
+                move |_| container::Style {
+                    background: Some(Background::Color(p.divider)),
+                    ..container::Style::default()
+                }
+            ),
+            scrollable(list)
+                .direction(Self::slim_scrollbar_dir())
+                .style(Self::slim_scrollbar_style(p.is_light))
+                .height(Length::Fill),
+        ]
+        .spacing(10)
+        .padding(14)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
     }
 }

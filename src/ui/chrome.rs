@@ -886,6 +886,22 @@ impl IxoApp {
                     Message::OpenInternalPage("ixo://downloads".to_string()),
                 ));
             }
+            for (idx, wp) in self.config.web_panels.iter().enumerate() {
+                let icon_h = self
+                    .favicons
+                    .get_cached_handle(&wp.url)
+                    .unwrap_or_else(|| self.icons.globe.clone());
+                top_tools = top_tools.push(tool_btn(
+                    icon_h,
+                    self.active_drawer == ActiveDrawer::WebPanel(idx),
+                    Message::ToggleWebPanel(idx),
+                ));
+            }
+            top_tools = top_tools.push(tool_btn(
+                self.icons.plus.clone(),
+                self.active_drawer == ActiveDrawer::AddWebPanel,
+                Message::ToggleAddWebPanel,
+            ));
 
             let gear_btn = tool_btn(
                 self.icons.settings.clone(),
@@ -1547,6 +1563,35 @@ impl IxoApp {
                 .into()
         };
 
+        let mut panel_btns: Vec<Element<'_, Message>> = Vec::new();
+        for (idx, wp) in self.config.web_panels.iter().enumerate() {
+            let icon_h = self
+                .favicons
+                .get_cached_handle(&wp.url)
+                .unwrap_or_else(|| self.icons.globe.clone());
+            panel_btns.push(footer_btn(
+                icon_h,
+                self.active_drawer == ActiveDrawer::WebPanel(idx),
+                Message::ToggleWebPanel(idx),
+            ));
+        }
+        panel_btns.push(footer_btn(
+            self.icons.plus.clone(),
+            self.active_drawer == ActiveDrawer::AddWebPanel,
+            Message::ToggleAddWebPanel,
+        ));
+        let panel_strip: Element<'_, Message> = if is_compact {
+            column(panel_btns)
+                .spacing(4)
+                .align_x(Alignment::Center)
+                .into()
+        } else {
+            row(panel_btns)
+                .spacing(4)
+                .align_y(Alignment::Center)
+                .into()
+        };
+
         let body = column![
             mouse_area(
                 scrollable(list)
@@ -1555,6 +1600,13 @@ impl IxoApp {
                     .height(Length::Fill),
             )
             .on_right_press(Message::OpenChromeMenu(ChromeContextMenu::SidebarEmpty)),
+            container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(
+                move |_| container::Style {
+                    background: Some(Background::Color(p.divider)),
+                    ..container::Style::default()
+                }
+            ),
+            container(panel_strip).center_x(Length::Fill),
             container(footer_tools).center_x(Length::Fill),
         ]
         .spacing(8)

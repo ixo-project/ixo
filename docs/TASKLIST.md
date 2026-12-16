@@ -270,11 +270,11 @@
 ### Phase 19: Web Panels (Multitasking Floating Side Apps)
 > **Goal:** Pin 1–3 favorite web apps to the sidebar as toggleable slide-over Web Panels with lazy initialization and zero idle RAM overhead when closed.
 
-- [ ] **19.1 — Web Panel State & Lazy `CefTabHandle` Lifecycle**
-  - [ ] Add configurable `web_panels` entries in `Config` (`src/config.rs`) with add/remove/reorder controls
-  - [ ] Lazily instantiate panel `CefTabHandle` on first open and support instant hibernate/sleep when closed
-- [ ] **19.2 — Slide-Over Panel UI & Controls**
-  - [ ] Render pinned panel icons in the sidebar and a resizable slide-over drawer hosting the live panel viewport with Reload, Open in Tab, Sleep, and Close actions
+- [x] **19.1 — Web Panel State & Lazy `CefTabHandle` Lifecycle**
+  - [x] Add configurable `web_panels` entries in `Config` (`src/config.rs`) with add/remove/reorder controls
+  - [x] Lazily instantiate panel `CefTabHandle` on first open and support instant hibernate/sleep when closed
+- [x] **19.2 — Slide-Over Panel UI & Controls**
+  - [x] Render pinned panel icons in the sidebar and a resizable slide-over drawer hosting the live panel viewport with Reload, Open in Tab, Sleep, and Close actions
 
 ---
 
