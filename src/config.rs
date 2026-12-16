@@ -430,6 +430,10 @@ impl Default for AppearanceConfig {
     }
 }
 
+fn default_turbo_segments() -> u8 {
+    8
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadsConfig {
     #[serde(default)]
@@ -440,6 +444,10 @@ pub struct DownloadsConfig {
     pub clear_on_exit: bool,
     #[serde(default = "default_true")]
     pub open_pdf_internally: bool,
+    #[serde(default = "default_true")]
+    pub turbo_download: bool,
+    #[serde(default = "default_turbo_segments")]
+    pub turbo_segments: u8,
 }
 
 impl Default for DownloadsConfig {
@@ -449,6 +457,8 @@ impl Default for DownloadsConfig {
             ask_where_to_save: false,
             clear_on_exit: false,
             open_pdf_internally: true,
+            turbo_download: true,
+            turbo_segments: 8,
         }
     }
 }

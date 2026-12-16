@@ -1252,9 +1252,30 @@ pub fn shutdown_cef() {
 }
 
 static CANCEL_DOWNLOAD_IDS: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();
+static TURBO_HANDOFF_IDS: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();
 static FORCE_SAVE_DIALOG: AtomicBool = AtomicBool::new(false);
 
+fn mark_turbo_handoff(id: u64) {
+    if let Ok(mut set) = TURBO_HANDOFF_IDS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+    {
+        set.insert(id);
+    }
+}
+
+fn is_turbo_handoff(id: u64) -> bool {
+    TURBO_HANDOFF_IDS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .map(|set| set.contains(&id))
+        .unwrap_or(false)
+}
+
 pub fn cancel_download(id: u64) {
+    if crate::browser::turbo_download::cancel_turbo_download(id) {
+        return;
+    }
     if let Ok(mut set) = CANCEL_DOWNLOAD_IDS
         .get_or_init(|| Mutex::new(HashSet::new()))
         .lock()
@@ -1262,6 +1283,9 @@ pub fn cancel_download(id: u64) {
         set.insert(id);
     }
 }
+
+struct SendBeforeDownloadCallback(BeforeDownloadCallback);
+unsafe impl Send for SendBeforeDownloadCallback {}
 
 pub fn request_save_dialog_next() {
     FORCE_SAVE_DIALOG.store(true, Ordering::Relaxed);
@@ -1438,7 +1462,7 @@ wrap_download_handler! {
 
         fn on_before_download(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             download_item: Option<&mut DownloadItem>,
             suggested_name: Option<&CefString>,
             callback: Option<&mut BeforeDownloadCallback>,
@@ -1452,6 +1476,10 @@ wrap_download_handler! {
             let url = download_item
                 .as_ref()
                 .map(|d| CefString::from(&d.url()).to_string())
+                .unwrap_or_default();
+            let referer = browser
+                .and_then(|b| b.main_frame())
+                .map(|f| CefString::from(&f.url()).to_string())
                 .unwrap_or_default();
             let total_bytes = download_item
                 .as_ref()
@@ -1485,6 +1513,68 @@ wrap_download_handler! {
             }
 
             let dest_str = dest.to_string_lossy().to_string();
+            let try_turbo = crate::browser::turbo_download::is_turbo_enabled()
+                && (url.starts_with("http://") || url.starts_with("https://"))
+                && (total_bytes == 0
+                    || total_bytes >= crate::browser::turbo_download::TURBO_MIN_BYTES);
+
+            if try_turbo {
+                if let Some(cb) = callback {
+                    let cb_send = SendBeforeDownloadCallback(cb.clone());
+                    let tx_c = self.tx.clone();
+                    let started_at = current_time_hhmm();
+                    std::thread::Builder::new()
+                        .name(format!("ixo-turbo-probe-{dl_id}"))
+                        .spawn(move || {
+                            if let Some(probe) = crate::browser::turbo_download::probe_range_support(
+                                &url,
+                                "",
+                                &referer,
+                            ) {
+                                mark_turbo_handoff(dl_id);
+                                if crate::browser::turbo_download::start_turbo_download(
+                                    dl_id,
+                                    final_name.clone(),
+                                    url.clone(),
+                                    probe.resolved_url,
+                                    String::new(),
+                                    referer,
+                                    dest,
+                                    probe.total_bytes,
+                                    started_at.clone(),
+                                    tx_c.clone(),
+                                )
+                                .is_ok()
+                                {
+                                    // Drop BeforeDownloadCallback without calling cont() so CEF
+                                    // skips its single-stream download while Turbo handles it.
+                                    drop(cb_send);
+                                    return;
+                                }
+                            }
+                            // Fallback seamlessly to CEF's native downloader.
+                            cb_send.0.cont(Some(&CefString::from(dest_str.as_str())), 0);
+                            let _ = tx_c.send(EngineEvent::DownloadUpdated(DownloadEntry {
+                                id: dl_id,
+                                filename: final_name,
+                                url,
+                                destination: dest_str,
+                                progress: 0.0,
+                                received_bytes: 0,
+                                total_bytes,
+                                speed_bytes_per_sec: 0,
+                                status: DownloadStatus::InProgress,
+                                started_at,
+                                is_turbo: false,
+                                turbo_segments: 0,
+                                segment_progress: Vec::new(),
+                            }));
+                        })
+                        .ok();
+                    return 1;
+                }
+            }
+
             if let Some(cb) = callback {
                 cb.cont(Some(&CefString::from(dest_str.as_str())), 0);
             }
@@ -1500,6 +1590,9 @@ wrap_download_handler! {
                 speed_bytes_per_sec: 0,
                 status: DownloadStatus::InProgress,
                 started_at: current_time_hhmm(),
+                is_turbo: false,
+                turbo_segments: 0,
+                segment_progress: Vec::new(),
             }));
 
             1
@@ -1518,6 +1611,12 @@ wrap_download_handler! {
                 return;
             }
             let dl_id = item.id() as u64;
+            if is_turbo_handoff(dl_id) {
+                if let Some(cb) = callback {
+                    cb.cancel();
+                }
+                return;
+            }
             let cancel_requested = take_cancel_request(dl_id);
             if cancel_requested {
                 if let Some(cb) = callback {
@@ -1579,6 +1678,9 @@ wrap_download_handler! {
                 speed_bytes_per_sec: speed,
                 status,
                 started_at: current_time_hhmm(),
+                is_turbo: false,
+                turbo_segments: 0,
+                segment_progress: Vec::new(),
             }));
         }
     }

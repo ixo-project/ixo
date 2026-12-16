@@ -7,6 +7,7 @@ use super::data_dir;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DownloadStatus {
     InProgress,
+    Paused,
     Completed,
     Canceled,
     Failed,
@@ -26,6 +27,12 @@ pub struct DownloadEntry {
     pub speed_bytes_per_sec: u64,
     pub status: DownloadStatus,
     pub started_at: String,
+    #[serde(default)]
+    pub is_turbo: bool,
+    #[serde(default)]
+    pub turbo_segments: u8,
+    #[serde(default)]
+    pub segment_progress: Vec<f32>,
 }
 
 #[derive(Debug, Default)]
@@ -101,8 +108,12 @@ impl DownloadStore {
     }
 
     pub fn clear_completed(&mut self) {
-        self.entries
-            .retain(|e| e.status == DownloadStatus::InProgress);
+        self.entries.retain(|e| {
+            matches!(
+                e.status,
+                DownloadStatus::InProgress | DownloadStatus::Paused
+            )
+        });
         self.save();
     }
 }
