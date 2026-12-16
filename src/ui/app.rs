@@ -197,6 +197,8 @@ pub enum Message {
     SleepWebPanel(usize),
     ReloadWebPanel(usize),
     OpenWebPanelInTab(usize),
+    OpenWebPanelMenu(usize),
+    StartWebPanelResize,
     WebPanelViewport(ViewportInput),
     ToggleBookmarkTreeFolder(String),
     CloseDrawer,
@@ -471,6 +473,7 @@ pub(super) struct CachedIcons {
     pub(super) key: image::Handle,
     pub(super) download: image::Handle,
     pub(super) settings: image::Handle,
+    pub(super) web_panels: image::Handle,
     pub(super) eng_google: image::Handle,
     pub(super) eng_ddg: image::Handle,
     pub(super) eng_bing: image::Handle,
@@ -540,6 +543,7 @@ impl CachedIcons {
             key: icons::icon_handle_colored(icons::ICON_KEY, accent_hex, 16),
             download: icons::icon_handle_colored(icons::ICON_DOWNLOAD, accent_hex, 16),
             settings: icons::icon_handle_colored(icons::ICON_SETTINGS, accent_hex, 16),
+            web_panels: icons::icon_handle_colored(icons::ICON_WEB_PANELS, accent_hex, 16),
             eng_google: icons::icon_handle(icons::ENGINE_GOOGLE, 20),
             eng_ddg: icons::icon_handle(icons::ENGINE_DUCKDUCKGO, 20),
             eng_bing: icons::icon_handle(icons::ENGINE_BING, 20),
@@ -606,6 +610,8 @@ pub struct IxoApp {
     pub(super) web_panel_views: HashMap<usize, LiveWebPanel>,
     pub(super) web_panel_focused: bool,
     pub(super) web_panel_url_input: String,
+    pub(super) web_panel_menu_idx: Option<usize>,
+    pub(super) resizing_web_panel: bool,
     pub(super) bookmarks_search: String,
     pub(super) expanded_bm_folders: HashSet<String>,
     pub(super) history_search: String,
@@ -1399,6 +1405,8 @@ impl IxoApp {
             web_panel_views: HashMap::new(),
             web_panel_focused: false,
             web_panel_url_input: String::new(),
+            web_panel_menu_idx: None,
+            resizing_web_panel: false,
             bookmarks_search: String::new(),
             expanded_bm_folders,
             history_search: String::new(),
@@ -2475,7 +2483,8 @@ impl IxoApp {
     }
 
     pub(super) fn web_panel_dims(&self) -> (i32, i32) {
-        let w = (self.config.web_panel_width.clamp(320.0, 640.0) - 2.0).max(280.0) as i32;
+        let max_w = (self.window_width * 0.75).max(460.0);
+        let w = (self.config.web_panel_width.clamp(320.0, max_w) - 2.0).max(280.0) as i32;
         let top_h = if self.config.tabs.tab_layout == TabLayout::Horizontal {
             72.0
         } else {
@@ -2553,9 +2562,10 @@ impl IxoApp {
             self.ensure_web_panel_live(idx);
         }
         self.sync_web_panel_visibility();
+        let max_wp_w = (self.window_width * 0.75).max(460.0);
         let to = match target_drawer {
             ActiveDrawer::None => 0.0,
-            ActiveDrawer::WebPanel(_) => self.config.web_panel_width.clamp(320.0, 640.0),
+            ActiveDrawer::WebPanel(_) => self.config.web_panel_width.clamp(320.0, max_wp_w),
             _ => DRAWER_OPEN_W,
         };
         if self.effective_eco_mode() {
@@ -3084,9 +3094,37 @@ impl IxoApp {
             None
         };
 
+        let resizing_wp = self.resizing_web_panel;
+        let wp_sash: Option<Element<'_, Message>> =
+            if matches!(self.drawer_display, ActiveDrawer::WebPanel(_)) && self.drawer_width > 2.0 {
+                Some(
+                    mouse_area(
+                        container(Space::new().width(Length::Fixed(4.0)).height(Length::Fill))
+                            .width(Length::Fixed(4.0))
+                            .height(Length::Fill)
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(if resizing_wp {
+                                    accent
+                                } else {
+                                    p.divider
+                                })),
+                                ..container::Style::default()
+                            }),
+                    )
+                    .on_press(Message::StartWebPanelResize)
+                    .interaction(iced::mouse::Interaction::ResizingHorizontally)
+                    .into(),
+                )
+            } else {
+                None
+            };
+
         let mut body = row![].width(Length::Fill).height(Length::Fill);
         if self.config.sidebar.position_right {
             body = body.push(content_area);
+            if let Some(sash) = wp_sash {
+                body = body.push(sash);
+            }
             if let Some(drawer) = self.view_sliding_drawer() {
                 body = body.push(drawer);
             }
@@ -3105,6 +3143,9 @@ impl IxoApp {
             }
             if let Some(drawer) = self.view_sliding_drawer() {
                 body = body.push(drawer);
+            }
+            if let Some(sash) = wp_sash {
+                body = body.push(sash);
             }
             body = body.push(content_area);
         }
@@ -3143,6 +3184,11 @@ impl IxoApp {
         }
         if let Some(tid) = self.tab_menu_id {
             if let Some(menu) = self.view_tab_menu(tid) {
+                layers = layers.push(menu);
+            }
+        }
+        if let Some(wp_idx) = self.web_panel_menu_idx {
+            if let Some(menu) = self.view_web_panel_menu(wp_idx) {
                 layers = layers.push(menu);
             }
         }

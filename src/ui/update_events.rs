@@ -231,6 +231,19 @@ impl IxoApp {
                         self.sync_viewport_after_layout_change();
                         return Task::none();
                     }
+                    if self.resizing_web_panel {
+                        let raw_w = if self.config.sidebar.position_right {
+                            self.window_width - self.sidebar_width - position.x
+                        } else {
+                            position.x - self.sidebar_width
+                        };
+                        let max_w = (self.window_width * 0.75).max(460.0);
+                        let clamped = raw_w.clamp(320.0, max_w);
+                        self.drawer_width = clamped;
+                        self.config.web_panel_width = clamped;
+                        self.sync_viewport_after_layout_change();
+                        return Task::none();
+                    }
                     if self.resizing_sidebar {
                         let raw_w = if self.config.sidebar.position_right {
                             self.window_width - position.x
@@ -372,6 +385,12 @@ impl IxoApp {
                     self.mouse_buttons_mask &= !(1 << 4);
                     if self.resizing_devtools {
                         self.resizing_devtools = false;
+                        let _ = self.config.save();
+                        self.sync_viewport_after_layout_change();
+                        return Task::none();
+                    }
+                    if self.resizing_web_panel {
+                        self.resizing_web_panel = false;
                         let _ = self.config.save();
                         self.sync_viewport_after_layout_change();
                         return Task::none();
