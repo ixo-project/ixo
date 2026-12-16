@@ -1670,6 +1670,7 @@ impl IxoApp {
         };
 
         app.apply_performance_mode();
+        app.refresh_workspace_icons();
         app.sync_internal_assets_memory();
         crate::filter::start_filter_list_sync();
 
@@ -1720,6 +1721,16 @@ impl IxoApp {
         } else {
             self.wallpaper_handle = None;
         }
+    }
+
+    pub(super) fn refresh_workspace_icons(&mut self) {
+        let hex = self
+            .tabs
+            .active_workspace()
+            .map(|w| w.color_hex.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| self.config.appearance.accent_color.clone());
+        self.icons = CachedIcons::new(&hex, self.is_light_theme());
     }
 
     pub(super) fn tick_workspace_slide(&mut self) {

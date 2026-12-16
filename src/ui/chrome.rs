@@ -670,11 +670,7 @@ impl IxoApp {
             .into();
 
         let eco_btn = Self::svg_btn(
-            if self.effective_eco_mode() || self.eco_popover_open {
-                self.icons.bolt.clone()
-            } else {
-                self.icons.bolt_muted.clone()
-            },
+            self.icons.bolt.clone(),
             15.0,
             Message::ToggleEcoPopover,
             true,

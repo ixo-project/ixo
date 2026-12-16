@@ -784,6 +784,7 @@ impl IxoApp {
                 self.ensure_active_webview();
                 self.sync_tab_visibility();
                 self.refresh_workspace_wallpaper();
+                self.refresh_workspace_icons();
                 if self.devtools_open {
                     self.open_devtools_for_active_tab(None);
                 }
@@ -912,6 +913,7 @@ impl IxoApp {
                 }
                 self.workspace_modal_open = false;
                 self.refresh_workspace_wallpaper();
+                self.refresh_workspace_icons();
                 self.save_session();
                 Task::none()
             }
