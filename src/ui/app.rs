@@ -414,6 +414,9 @@ pub enum Message {
     CloseWorkspaceModal,
     WorkspaceModalNameChanged(String),
     WorkspaceModalColorSelected(String),
+    WorkspaceModalIconSelected(String),
+    WorkspaceModalThemeSelected(Option<String>),
+    WorkspaceModalWallpaperSelected(Option<String>),
     SaveWorkspaceModal,
     DeleteWorkspace(String),
     OpenTabMenu(u64),
@@ -751,6 +754,10 @@ pub struct IxoApp {
     pub(super) workspace_modal_edit_id: Option<String>,
     pub(super) workspace_modal_name: String,
     pub(super) workspace_modal_color: String,
+    pub(super) workspace_modal_icon: String,
+    pub(super) workspace_modal_theme: Option<String>,
+    pub(super) workspace_modal_wallpaper: Option<String>,
+    pub(super) workspace_slide_anim: Option<(Instant, i8)>,
     pub(super) onboarding_step: u8,
     pub(super) onboarding_started_at: Instant,
     pub(super) onboarding_anim_at: Instant,
@@ -948,8 +955,8 @@ fn fetch_local_devtools_url(target_url: &str) -> Option<String> {
     }
 }
 
-pub(super) fn load_wallpaper_handle(cfg: &Config) -> Option<image::Handle> {
-    match cfg.startpage.wallpaper.as_str() {
+pub(super) fn load_wallpaper_handle_for(key: &str) -> Option<image::Handle> {
+    match key {
         "none" | "dark" | "obsidian" | "pure_black" => None,
         "bg1" | "wallpaper1" => Some(image::Handle::from_bytes(WALLPAPER_1_BYTES.to_vec())),
         "bg2" | "wallpaper2" | "default" | "" => {
@@ -964,6 +971,10 @@ pub(super) fn load_wallpaper_handle(cfg: &Config) -> Option<image::Handle> {
             }
         }
     }
+}
+
+pub(super) fn load_wallpaper_handle(cfg: &Config) -> Option<image::Handle> {
+    load_wallpaper_handle_for(cfg.startpage.wallpaper.as_str())
 }
 
 fn make_wallpaper_preview(bytes: &[u8]) -> image::Handle {
@@ -1299,11 +1310,24 @@ impl IxoApp {
             .unwrap_or(false);
         let mut restored_active_id: Option<u64> = None;
 
+        // Always restore saved Workspaces & last active Workspace ID across restarts
+        let saved_active_ws = saved_raw
+            .as_ref()
+            .map(|s| s.active_workspace_id.clone())
+            .filter(|id| !id.is_empty());
+        if let Some(ref raw) = saved_raw {
+            if !raw.workspaces.is_empty() || saved_active_ws.is_some() {
+                tabs.set_workspaces(
+                    raw.workspaces.clone(),
+                    saved_active_ws
+                        .clone()
+                        .unwrap_or_else(crate::tab::default_workspace_id),
+                );
+            }
+        }
+
         if !had_cli_url && config.general.restore_session {
             if let Some(sess) = SessionState::load() {
-                if !sess.workspaces.is_empty() {
-                    tabs.set_workspaces(sess.workspaces.clone(), sess.active_workspace_id.clone());
-                }
                 for (i, st) in sess.tabs.iter().enumerate() {
                     let (id, _) = tabs.create_tab(&st.url);
                     let valid_ws = tabs.workspaces.iter().any(|w| w.id == st.workspace_id);
@@ -1329,10 +1353,23 @@ impl IxoApp {
                 if let Some(act_id) = restored_active_id {
                     let _ = tabs.switch_to_tab(act_id);
                 }
+                // Keep the exact last active workspace remembered by OS session
+                if let Some(ref target_ws) = saved_active_ws {
+                    if tabs.active_workspace_id != *target_ws
+                        && tabs.workspaces.iter().any(|w| w.id == *target_ws)
+                    {
+                        let (ws_tab, _) = tabs.switch_workspace(
+                            target_ws,
+                            config.performance.keep_audio_awake,
+                            config.performance.keep_pinned_awake,
+                        );
+                        restored_active_id = ws_tab;
+                    }
+                }
             }
         }
 
-        let start_url = if tabs.tab_count() == 0 {
+        let start_url = if tabs.tab_count() == 0 || tabs.active_tab_id.is_none() {
             let u = initial_cli_url
                 .filter(|u| !u.trim().is_empty())
                 .unwrap_or_else(|| config.general.homepage.clone());
@@ -1561,6 +1598,10 @@ impl IxoApp {
             workspace_modal_edit_id: None,
             workspace_modal_name: String::new(),
             workspace_modal_color: "#f97316".to_string(),
+            workspace_modal_icon: "compass".to_string(),
+            workspace_modal_theme: None,
+            workspace_modal_wallpaper: None,
+            workspace_slide_anim: None,
             onboarding_step: 0,
             onboarding_started_at: Instant::now(),
             onboarding_anim_at: Instant::now(),
@@ -1597,10 +1638,56 @@ impl IxoApp {
     }
 
     pub fn theme(&self) -> Theme {
-        if self.config.appearance.theme == "light" {
+        if self.is_light_theme() {
             Theme::Light
         } else {
             Theme::Dark
+        }
+    }
+
+    pub(super) fn effective_wallpaper_key(&self) -> &str {
+        self.tabs
+            .active_workspace()
+            .and_then(|w| w.wallpaper_override.as_deref())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(self.config.startpage.wallpaper.as_str())
+    }
+
+    pub(super) fn refresh_workspace_wallpaper(&mut self) {
+        let on_startpage = self
+            .tabs
+            .active_tab()
+            .map(|t| is_internal_page(&t.url) && t.url == "ixo://start")
+            .unwrap_or(false);
+        if on_startpage {
+            let key = self.effective_wallpaper_key().to_string();
+            self.wallpaper_handle = load_wallpaper_handle_for(&key);
+        } else {
+            self.wallpaper_handle = None;
+        }
+    }
+
+    pub(super) fn tick_workspace_slide(&mut self) {
+        if let Some((started, dir)) = self.workspace_slide_anim {
+            let t = (started.elapsed().as_secs_f32() / 0.18).clamp(0.0, 1.0);
+            if t >= 1.0 {
+                self.workspace_slide_anim = None;
+                crate::ui::viewport::set_workspace_slide_offset_px(0.0);
+            } else {
+                let ease_out = 1.0 - (1.0 - t).powi(3);
+                let offset = (1.0 - ease_out) * 140.0 * (dir as f32);
+                crate::ui::viewport::set_workspace_slide_offset_px(offset);
+            }
+        }
+    }
+
+    pub(super) fn workspace_tab_slide_pad(&self) -> f32 {
+        if let Some((started, _)) = self.workspace_slide_anim {
+            let t = (started.elapsed().as_secs_f32() / 0.18).clamp(0.0, 1.0);
+            let ease_out = 1.0 - (1.0 - t).powi(3);
+            (1.0 - ease_out) * 16.0
+        } else {
+            0.0
         }
     }
 
@@ -2254,6 +2341,7 @@ impl IxoApp {
             || self.sidebar_anim.is_some()
             || self.drawer_anim.is_some()
             || self.dl_pop_anim.is_some()
+            || self.workspace_slide_anim.is_some()
             || self.dragging_tab.is_some()
             || self.resizing_sidebar
             || self.resizing_devtools
@@ -2403,7 +2491,8 @@ impl IxoApp {
         let mut freed = false;
         if on_start {
             if self.wallpaper_handle.is_none() {
-                self.wallpaper_handle = load_wallpaper_handle(&self.config);
+                let key = self.effective_wallpaper_key().to_string();
+                self.wallpaper_handle = load_wallpaper_handle_for(&key);
             }
         } else if self.wallpaper_handle.is_some() {
             self.wallpaper_handle = None;

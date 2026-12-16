@@ -729,6 +729,23 @@ impl IxoApp {
                         self.split_tab_id = None;
                     }
                 }
+                let old_idx = self
+                    .tabs
+                    .workspaces
+                    .iter()
+                    .position(|w| w.id == self.tabs.active_workspace_id)
+                    .unwrap_or(0);
+                let new_idx = self
+                    .tabs
+                    .workspaces
+                    .iter()
+                    .position(|w| w.id == ws_id)
+                    .unwrap_or(old_idx);
+                if new_idx != old_idx {
+                    let dir: i8 = if new_idx > old_idx { 1 } else { -1 };
+                    self.workspace_slide_anim = Some((Instant::now(), dir));
+                    self.tick_workspace_slide();
+                }
                 let (activated, hibernated) = self.tabs.switch_workspace(
                     &ws_id,
                     self.config.performance.keep_audio_awake,
@@ -761,6 +778,7 @@ impl IxoApp {
                 self.split_focused = false;
                 self.ensure_active_webview();
                 self.sync_tab_visibility();
+                self.refresh_workspace_wallpaper();
                 if self.devtools_open {
                     self.open_devtools_for_active_tab(None);
                 }
@@ -771,21 +789,15 @@ impl IxoApp {
                 self.tab_menu_id = None;
                 self.web_panel_menu = None;
                 self.app_menu_open = false;
-                if let Some(ref id) = edit_id {
-                    if let Some(ws) = self.tabs.workspaces.iter().find(|w| w.id == *id) {
-                        self.workspace_modal_name = ws.name.clone();
-                        self.workspace_modal_color = ws.color_hex.clone();
-                    }
-                } else {
-                    self.workspace_modal_name =
-                        format!("Space {}", self.tabs.workspaces.len() + 1);
-                    let palette = [
-                        "#f97316", "#3b82f6", "#10b981", "#a855f7", "#ec4899", "#eab308",
-                    ];
-                    self.workspace_modal_color =
-                        palette[self.tabs.workspaces.len() % palette.len()].to_string();
+                let target_id = edit_id.unwrap_or_else(|| self.tabs.active_workspace_id.clone());
+                if let Some(ws) = self.tabs.workspaces.iter().find(|w| w.id == target_id) {
+                    self.workspace_modal_name = ws.name.clone();
+                    self.workspace_modal_color = ws.color_hex.clone();
+                    self.workspace_modal_icon = ws.icon.clone();
+                    self.workspace_modal_theme = ws.theme_override.clone();
+                    self.workspace_modal_wallpaper = ws.wallpaper_override.clone();
                 }
-                self.workspace_modal_edit_id = edit_id;
+                self.workspace_modal_edit_id = Some(target_id);
                 self.workspace_modal_open = true;
                 Task::none()
             }
@@ -802,25 +814,32 @@ impl IxoApp {
                 self.workspace_modal_color = hex;
                 Task::none()
             }
+            Message::WorkspaceModalIconSelected(icon) => {
+                self.workspace_modal_icon = icon;
+                Task::none()
+            }
+            Message::WorkspaceModalThemeSelected(theme) => {
+                self.workspace_modal_theme = theme;
+                Task::none()
+            }
+            Message::WorkspaceModalWallpaperSelected(wp) => {
+                self.workspace_modal_wallpaper = wp;
+                Task::none()
+            }
             Message::SaveWorkspaceModal => {
                 let name = self.workspace_modal_name.clone();
                 let color = self.workspace_modal_color.clone();
+                let icon = self.workspace_modal_icon.clone();
+                let theme = self.workspace_modal_theme.clone();
+                let wp = self.workspace_modal_wallpaper.clone();
                 if let Some(edit_id) = self.workspace_modal_edit_id.take() {
                     self.tabs
-                        .update_workspace(&edit_id, name, color, "globe".to_string());
-                    self.workspace_modal_open = false;
-                    self.save_session();
-                    Task::none()
-                } else {
-                    self.workspace_modal_open = false;
-                    if let Some(new_ws_id) =
-                        self.tabs.create_workspace(name, color, "globe".to_string())
-                    {
-                        return Ok(self.update(Message::SwitchWorkspace(new_ws_id)));
-                    }
-                    self.save_session();
-                    Task::none()
+                        .update_workspace_full(&edit_id, name, color, icon, theme, wp);
                 }
+                self.workspace_modal_open = false;
+                self.refresh_workspace_wallpaper();
+                self.save_session();
+                Task::none()
             }
             Message::DeleteWorkspace(ws_id) => {
                 self.workspace_modal_open = false;

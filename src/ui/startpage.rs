@@ -12,7 +12,7 @@ impl IxoApp {
         let p = self.palette();
         let accent = self.ui_accent();
         let has_bg_img = self.wallpaper_handle.is_some();
-        let is_pure_black = !has_bg_img && self.config.startpage.wallpaper == "pure_black";
+        let is_pure_black = !has_bg_img && self.effective_wallpaper_key() == "pure_black";
         let on_dark_backdrop = has_bg_img || is_pure_black;
         let brand_text = if on_dark_backdrop { Color::WHITE } else { p.text };
 
@@ -378,7 +378,7 @@ impl IxoApp {
                 .content_fit(ContentFit::Cover);
             stack![bg_img, fg].width(Length::Fill).height(Length::Fill).into()
         } else {
-            let solid_bg = if self.config.startpage.wallpaper == "pure_black" {
+            let solid_bg = if self.effective_wallpaper_key() == "pure_black" {
                 Color::BLACK
             } else {
                 p.page_bg

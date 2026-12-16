@@ -38,6 +38,11 @@ impl IxoApp {
         if self.tabs.workspaces.len() > 1 {
             if let Some(ws) = self.tabs.active_workspace() {
                 let ws_col = icons::parse_hex_color(&ws.color_hex);
+                let ws_icon = icons::icon_handle_colored(
+                    icons::workspace_icon_svg(&ws.icon),
+                    &ws.color_hex,
+                    14,
+                );
                 let ws_name: String = ws.name.chars().take(10).collect();
                 let cur_idx = self
                     .tabs
@@ -50,15 +55,9 @@ impl IxoApp {
                 let ws_pill = mouse_area(
                     button(
                         row![
-                            container(Space::new().width(Length::Fixed(7.0)).height(Length::Fixed(7.0)))
-                                .style(move |_| container::Style {
-                                    background: Some(Background::Color(ws_col)),
-                                    border: Border {
-                                        radius: 99.0.into(),
-                                        ..Border::default()
-                                    },
-                                    ..container::Style::default()
-                                }),
+                            image(ws_icon)
+                                .width(Length::Fixed(13.0))
+                                .height(Length::Fixed(13.0)),
                             text(ws_name)
                                 .size(11.5)
                                 .color(p.text)
@@ -1681,161 +1680,117 @@ impl IxoApp {
                 .into()
         };
 
-        let mut ws_pills: Vec<Element<'_, Message>> = Vec::new();
-        for ws in &self.tabs.workspaces {
-            let is_cur = ws.id == self.tabs.active_workspace_id;
+        // Single clean active-workspace button placed below Settings at the bottom of the sidebar.
+        // Left-click cycles workspaces (or use Ctrl+1..9 directly); right-click customizes Space.
+        let active_ws_btn: Option<Element<'_, Message>> = self.tabs.active_workspace().map(|ws| {
             let ws_col = icons::parse_hex_color(&ws.color_hex);
-            let ws_id = ws.id.clone();
-            let ws_edit_id = ws.id.clone();
-            let tab_cnt = self.tabs.workspace_tab_count(&ws.id);
-            let pill: Element<'_, Message> = if is_compact {
-                let initial = ws
-                    .name
-                    .chars()
-                    .next()
-                    .map(|c| c.to_ascii_uppercase().to_string())
-                    .unwrap_or_else(|| "S".to_string());
+            let ws_icon = icons::icon_handle_colored(
+                icons::workspace_icon_svg(&ws.icon),
+                &ws.color_hex,
+                16,
+            );
+            let cur_idx = self
+                .tabs
+                .workspaces
+                .iter()
+                .position(|w| w.id == ws.id)
+                .unwrap_or(0);
+            let next_idx = (cur_idx + 1) % self.tabs.workspaces.len().max(1);
+            let edit_id = ws.id.clone();
+            let ws_name: String = if ws.name.chars().count() > 14 {
+                format!("{}…", ws.name.chars().take(13).collect::<String>())
+            } else {
+                ws.name.clone()
+            };
+            let btn: Element<'_, Message> = if is_compact {
                 button(
                     container(
-                        text(initial)
-                            .size(11.5)
-                            .color(if is_cur { ws_col } else { p.text_muted }),
+                        image(ws_icon)
+                            .width(Length::Fixed(16.0))
+                            .height(Length::Fixed(16.0)),
                     )
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .center_x(Length::Fill)
                     .center_y(Length::Fill),
                 )
-                .on_press(Message::SwitchWorkspace(ws_id))
+                .on_press(Message::SwitchWorkspaceByIndex(next_idx))
                 .padding(0)
-                .width(Length::Fixed(32.0))
-                .height(Length::Fixed(26.0))
+                .width(Length::Fixed(34.0))
+                .height(Length::Fixed(34.0))
                 .style(move |_, status| button::Style {
-                    background: Some(Background::Color(if is_cur {
-                        Color::from_rgba(ws_col.r, ws_col.g, ws_col.b, 0.18)
-                    } else if matches!(status, button::Status::Hovered) {
-                        p.surface_hover
+                    background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                        Color::from_rgba(ws_col.r, ws_col.g, ws_col.b, 0.22)
                     } else {
-                        Color::TRANSPARENT
+                        Color::from_rgba(ws_col.r, ws_col.g, ws_col.b, 0.12)
                     })),
                     border: Border {
-                        color: if is_cur {
-                            ws_col
-                        } else {
-                            Color::from_rgba(ws_col.r, ws_col.g, ws_col.b, 0.30)
-                        },
-                        width: if is_cur { 1.4 } else { 1.0 },
-                        radius: 8.0.into(),
+                        color: Color::from_rgba(ws_col.r, ws_col.g, ws_col.b, 0.55),
+                        width: 1.2,
+                        radius: 10.0.into(),
                     },
                     ..button::Style::default()
                 })
                 .into()
             } else {
-                let short_name: String = if ws.name.chars().count() > 10 {
-                    format!("{}…", ws.name.chars().take(9).collect::<String>())
-                } else {
-                    ws.name.clone()
-                };
                 button(
                     row![
-                        container(Space::new().width(Length::Fixed(7.0)).height(Length::Fixed(7.0)))
-                            .style(move |_| container::Style {
-                                background: Some(Background::Color(ws_col)),
-                                border: Border {
-                                    radius: 99.0.into(),
-                                    ..Border::default()
-                                },
-                                ..container::Style::default()
-                            }),
-                        text(short_name)
-                            .size(11.5)
-                            .color(if is_cur { p.text } else { p.text_muted })
+                        image(ws_icon)
+                            .width(Length::Fixed(15.0))
+                            .height(Length::Fixed(15.0)),
+                        text(ws_name)
+                            .size(12.0)
+                            .color(p.text)
                             .wrapping(text::Wrapping::None),
-                        text(format!("{tab_cnt}"))
-                            .size(10.0)
-                            .color(p.text_muted)
-                            .wrapping(text::Wrapping::None),
+                        Space::new().width(Length::Fill),
+                        text(format!("^{}", cur_idx + 1))
+                            .size(10.5)
+                            .color(ws_col),
                     ]
-                    .spacing(5)
+                    .spacing(8)
                     .align_y(Alignment::Center),
                 )
-                .on_press(Message::SwitchWorkspace(ws_id))
-                .padding([4, 8])
+                .on_press(Message::SwitchWorkspaceByIndex(next_idx))
+                .padding([6, 10])
+                .width(Length::Fill)
                 .style(move |_, status| button::Style {
-                    background: Some(Background::Color(if is_cur {
-                        Color::from_rgba(ws_col.r, ws_col.g, ws_col.b, 0.18)
-                    } else if matches!(status, button::Status::Hovered) {
-                        p.surface_hover
+                    background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                        Color::from_rgba(ws_col.r, ws_col.g, ws_col.b, 0.20)
                     } else {
-                        p.surface
+                        Color::from_rgba(ws_col.r, ws_col.g, ws_col.b, 0.10)
                     })),
                     border: Border {
-                        color: if is_cur { ws_col } else { p.border },
-                        width: if is_cur { 1.3 } else { 1.0 },
-                        radius: 8.0.into(),
+                        color: Color::from_rgba(ws_col.r, ws_col.g, ws_col.b, 0.45),
+                        width: 1.1,
+                        radius: 9.0.into(),
                     },
                     ..button::Style::default()
                 })
                 .into()
             };
-            ws_pills.push(
-                mouse_area(pill)
-                    .on_right_press(Message::OpenWorkspaceModal(Some(ws_edit_id)))
-                    .into(),
-            );
-        }
-        if self.tabs.workspaces.len() < 9 {
-            let add_ws = button(
-                container(text("+").size(12.5).color(p.text_muted))
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill),
-            )
-            .on_press(Message::OpenWorkspaceModal(None))
-            .padding(0)
-            .width(Length::Fixed(if is_compact { 32.0 } else { 24.0 }))
-            .height(Length::Fixed(24.0))
-            .style(move |_, status| button::Style {
-                background: if matches!(status, button::Status::Hovered) {
-                    Some(Background::Color(p.surface_hover))
-                } else {
-                    None
-                },
-                border: Border {
-                    color: p.border,
-                    width: 1.0,
-                    radius: 8.0.into(),
-                },
-                ..button::Style::default()
-            });
-            ws_pills.push(add_ws.into());
-        }
+            mouse_area(btn)
+                .on_right_press(Message::OpenWorkspaceModal(Some(edit_id)))
+                .into()
+        });
 
-        let ws_switcher: Element<'_, Message> = if is_compact {
-            container(column(ws_pills).spacing(4).align_x(Alignment::Center))
+        let slide_pad = self.workspace_tab_slide_pad();
+        let tab_list_el: Element<'_, Message> = if slide_pad > 0.1 {
+            container(list)
+                .padding(iced::Padding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: slide_pad,
+                })
                 .width(Length::Fill)
-                .center_x(Length::Fill)
                 .into()
         } else {
-            scrollable(row(ws_pills).spacing(5).align_y(Alignment::Center))
-                .direction(scrollable::Direction::Horizontal(
-                    scrollable::Scrollbar::new()
-                        .width(0)
-                        .scroller_width(0),
-                ))
-                .width(Length::Fill)
-                .into()
+            list.into()
         };
 
-        let body = column![
-            ws_switcher,
-            container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(
-                move |_| container::Style {
-                    background: Some(Background::Color(p.divider)),
-                    ..container::Style::default()
-                }
-            ),
+        let mut body = column![
             mouse_area(
-                scrollable(list)
+                scrollable(tab_list_el)
                     .direction(scrollable::Direction::Vertical(
                         scrollable::Scrollbar::new()
                             .width(0)
@@ -1855,6 +1810,10 @@ impl IxoApp {
         ]
         .spacing(8)
         .padding(8);
+
+        if let Some(ws_btn) = active_ws_btn {
+            body = body.push(container(ws_btn).center_x(Length::Fill));
+        }
 
         Some(
             container(body)

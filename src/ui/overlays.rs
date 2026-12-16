@@ -1991,23 +1991,23 @@ impl IxoApp {
             return None;
         }
         let p = self.palette();
-        let accent = self.ui_accent();
-        let is_edit = self.workspace_modal_edit_id.is_some();
-        let title_str = if is_edit {
-            "Edit Space"
-        } else {
-            "New Space"
-        };
+        let accent = crate::ui::icons::parse_hex_color(&self.workspace_modal_color);
+        let ws_idx = self
+            .workspace_modal_edit_id
+            .as_deref()
+            .and_then(|id| self.tabs.workspaces.iter().position(|w| w.id == id))
+            .unwrap_or(0);
 
         let colors = [
-            "#f97316", "#3b82f6", "#10b981", "#a855f7", "#ec4899", "#eab308",
+            "#f97316", "#3b82f6", "#10b981", "#a855f7", "#ec4899", "#06b6d4", "#eab308", "#f43f5e",
+            "#84cc16",
         ];
-        let mut color_row = row![].spacing(8).align_y(Alignment::Center);
+        let mut color_row = row![].spacing(7).align_y(Alignment::Center);
         for hex in colors {
             let col = crate::ui::icons::parse_hex_color(hex);
             let selected = self.workspace_modal_color.eq_ignore_ascii_case(hex);
             color_row = color_row.push(
-                button(Space::new().width(Length::Fixed(22.0)).height(Length::Fixed(22.0)))
+                button(Space::new().width(Length::Fixed(20.0)).height(Length::Fixed(20.0)))
                     .on_press(Message::WorkspaceModalColorSelected(hex.to_string()))
                     .padding(0)
                     .style(move |_, _| button::Style {
@@ -2026,93 +2026,190 @@ impl IxoApp {
             );
         }
 
-        let name_input = text_input("Space name (e.g. Work, Study, Gaming)", &self.workspace_modal_name)
+        let mut icon_row = row![].spacing(6).align_y(Alignment::Center);
+        for &ikey in crate::ui::icons::WORKSPACE_ICON_KEYS {
+            let selected = self.workspace_modal_icon == ikey;
+            let handle = crate::ui::icons::icon_handle_colored(
+                crate::ui::icons::workspace_icon_svg(ikey),
+                if selected {
+                    &self.workspace_modal_color
+                } else {
+                    "#a1a1aa"
+                },
+                16,
+            );
+            icon_row = icon_row.push(
+                button(
+                    container(image(handle).width(Length::Fixed(16.0)).height(Length::Fixed(16.0)))
+                        .center_x(Length::Fill)
+                        .center_y(Length::Fill),
+                )
+                .on_press(Message::WorkspaceModalIconSelected(ikey.to_string()))
+                .padding(0)
+                .width(Length::Fixed(30.0))
+                .height(Length::Fixed(30.0))
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(if selected {
+                        Color::from_rgba(accent.r, accent.g, accent.b, 0.20)
+                    } else if matches!(status, button::Status::Hovered) {
+                        p.surface_hover
+                    } else {
+                        p.surface
+                    })),
+                    border: Border {
+                        color: if selected { accent } else { p.border },
+                        width: if selected { 1.4 } else { 1.0 },
+                        radius: 8.0.into(),
+                    },
+                    ..button::Style::default()
+                }),
+            );
+        }
+
+        let chip = |label: &'static str, selected: bool, msg: Message| -> Element<'_, Message> {
+            button(
+                text(label)
+                    .size(11.5)
+                    .color(if selected { Color::WHITE } else { p.text_muted }),
+            )
+            .on_press(msg)
+            .padding([5, 10])
+            .style(move |_, status| button::Style {
+                background: Some(Background::Color(if selected {
+                    accent
+                } else if matches!(status, button::Status::Hovered) {
+                    p.surface_hover
+                } else {
+                    p.surface
+                })),
+                border: Border {
+                    color: if selected { accent } else { p.border },
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..button::Style::default()
+            })
+            .into()
+        };
+
+        let theme_row = row![
+            chip(
+                "Global",
+                self.workspace_modal_theme.is_none(),
+                Message::WorkspaceModalThemeSelected(None)
+            ),
+            chip(
+                "Dark",
+                self.workspace_modal_theme.as_deref() == Some("dark"),
+                Message::WorkspaceModalThemeSelected(Some("dark".to_string()))
+            ),
+            chip(
+                "Light",
+                self.workspace_modal_theme.as_deref() == Some("light"),
+                Message::WorkspaceModalThemeSelected(Some("light".to_string()))
+            ),
+        ]
+        .spacing(6);
+
+        let wp_row = row![
+            chip(
+                "Global",
+                self.workspace_modal_wallpaper.is_none(),
+                Message::WorkspaceModalWallpaperSelected(None)
+            ),
+            chip(
+                "BG 1",
+                self.workspace_modal_wallpaper.as_deref() == Some("bg1"),
+                Message::WorkspaceModalWallpaperSelected(Some("bg1".to_string()))
+            ),
+            chip(
+                "BG 2",
+                self.workspace_modal_wallpaper.as_deref() == Some("bg2"),
+                Message::WorkspaceModalWallpaperSelected(Some("bg2".to_string()))
+            ),
+            chip(
+                "Solid",
+                self.workspace_modal_wallpaper.as_deref() == Some("obsidian"),
+                Message::WorkspaceModalWallpaperSelected(Some("obsidian".to_string()))
+            ),
+            chip(
+                "Black",
+                self.workspace_modal_wallpaper.as_deref() == Some("pure_black"),
+                Message::WorkspaceModalWallpaperSelected(Some("pure_black".to_string()))
+            ),
+        ]
+        .spacing(6);
+
+        let name_input = text_input("Space name", &self.workspace_modal_name)
             .on_input(Message::WorkspaceModalNameChanged)
             .on_submit(Message::SaveWorkspaceModal)
             .padding([8, 12])
             .size(13.5);
 
-        let mut actions = row![].spacing(8).align_y(Alignment::Center);
-        if let Some(ref edit_id) = self.workspace_modal_edit_id {
-            if self.tabs.workspaces.len() > 1 {
-                actions = actions.push(
-                    button(
-                        text("Delete")
-                            .size(12.5)
-                            .color(Color::from_rgb8(0xf8, 0x71, 0x71)),
-                    )
-                    .on_press(Message::DeleteWorkspace(edit_id.clone()))
-                    .padding([7, 12])
-                    .style(move |_, status| button::Style {
-                        background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
-                            Color::from_rgba(0.97, 0.44, 0.44, 0.16)
-                        } else {
-                            Color::TRANSPARENT
-                        })),
-                        border: Border {
-                            color: Color::from_rgba(0.97, 0.44, 0.44, 0.45),
-                            width: 1.0,
-                            radius: 8.0.into(),
-                        },
-                        ..button::Style::default()
-                    }),
-                );
-            }
-        }
-        actions = actions
-            .push(Space::new().width(Length::Fill))
-            .push(
-                button(text("Cancel").size(12.5).color(p.text_muted))
-                    .on_press(Message::CloseWorkspaceModal)
-                    .padding([7, 14])
-                    .style(move |_, status| button::Style {
-                        background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
-                            p.surface_hover
-                        } else {
-                            p.surface
-                        })),
-                        border: Border {
-                            color: p.border,
-                            width: 1.0,
-                            radius: 8.0.into(),
-                        },
-                        ..button::Style::default()
-                    }),
-            )
-            .push(
-                button(text(if is_edit { "Save" } else { "Create" }).size(12.5).color(Color::WHITE))
-                    .on_press(Message::SaveWorkspaceModal)
-                    .padding([7, 16])
-                    .style(move |_, status| button::Style {
-                        background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
-                            Color::from_rgba(accent.r, accent.g, accent.b, 0.85)
-                        } else {
-                            accent
-                        })),
-                        border: Border {
-                            radius: 8.0.into(),
-                            ..Border::default()
-                        },
-                        ..button::Style::default()
-                    }),
-            );
+        let actions = row![
+            Space::new().width(Length::Fill),
+            button(text("Cancel").size(12.5).color(p.text_muted))
+                .on_press(Message::CloseWorkspaceModal)
+                .padding([7, 14])
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                        p.surface_hover
+                    } else {
+                        p.surface
+                    })),
+                    border: Border {
+                        color: p.border,
+                        width: 1.0,
+                        radius: 8.0.into(),
+                    },
+                    ..button::Style::default()
+                }),
+            button(text("Save").size(12.5).color(Color::WHITE))
+                .on_press(Message::SaveWorkspaceModal)
+                .padding([7, 16])
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                        Color::from_rgba(accent.r, accent.g, accent.b, 0.85)
+                    } else {
+                        accent
+                    })),
+                    border: Border {
+                        radius: 8.0.into(),
+                        ..Border::default()
+                    },
+                    ..button::Style::default()
+                }),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
 
         let card = container(
             column![
-                text(title_str).size(15.5).color(p.text),
-                text("Switch Spaces anytime with Ctrl+1..9. Inactive Space tabs auto-hibernate to save RAM.")
+                row![
+                    text(format!("Customize Space {}", ws_idx + 1))
+                        .size(15.5)
+                        .color(p.text),
+                    Space::new().width(Length::Fill),
+                    text(format!("Ctrl+{}", ws_idx + 1))
+                        .size(11.5)
+                        .color(accent),
+                ]
+                .align_y(Alignment::Center),
+                text("Each Space has its own accent, icon, theme, and wallpaper. Inactive Spaces auto-hibernate.")
                     .size(11.5)
                     .color(p.text_muted),
                 name_input,
-                row![text("Accent").size(12).color(p.text_muted), color_row]
-                    .spacing(12)
-                    .align_y(Alignment::Center),
+                column![text("Icon").size(11.5).color(p.text_muted), icon_row].spacing(5),
+                column![text("Accent").size(11.5).color(p.text_muted), color_row].spacing(5),
+                column![text("Theme").size(11.5).color(p.text_muted), theme_row].spacing(5),
+                column![text("Startpage Wallpaper").size(11.5).color(p.text_muted), wp_row]
+                    .spacing(5),
                 actions,
             ]
-            .spacing(12)
+            .spacing(11)
             .padding(18),
         )
-        .width(Length::Fixed(340.0))
+        .width(Length::Fixed(376.0))
         .style(move |_| container::Style {
             background: Some(Background::Color(p.menu)),
             border: Border {

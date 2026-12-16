@@ -75,6 +75,13 @@ impl UiPalette {
 
 impl IxoApp {
     pub(super) fn is_light_theme(&self) -> bool {
+        if let Some(ov) = self
+            .tabs
+            .active_workspace()
+            .and_then(|w| w.theme_override.as_deref())
+        {
+            return ov.eq_ignore_ascii_case("light");
+        }
         self.config.appearance.theme.eq_ignore_ascii_case("light")
     }
 
@@ -142,6 +149,11 @@ impl IxoApp {
     }
 
     pub(super) fn ui_accent(&self) -> Color {
+        if let Some(ws) = self.tabs.active_workspace() {
+            if !ws.color_hex.trim().is_empty() {
+                return icons::parse_hex_color(&ws.color_hex);
+            }
+        }
         icons::parse_hex_color(&self.config.appearance.accent_color)
     }
 

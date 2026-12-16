@@ -28,6 +28,7 @@ impl IxoApp {
                 }
                 self.drain_engine_events();
                 self.tick_sidebar_anim();
+                self.tick_workspace_slide();
 
                 // Run favicon/heap housekeeping on a wall-clock timer (every 4s, never during active
                 // scroll/input bursts) instead of frame-count modulo, which fired 1.6x/sec at 144Hz.
