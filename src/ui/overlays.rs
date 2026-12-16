@@ -1136,6 +1136,9 @@ impl IxoApp {
             return None;
         }
         let tid = self.hovered_tab?;
+        if Some(tid) == self.tabs.active_tab_id {
+            return None;
+        }
         let tab = self.tabs.get_tab(tid)?;
         let p = self.palette();
         let title = if tab.title.chars().count() > 30 {

@@ -89,6 +89,19 @@ impl IxoApp {
                     }
                 }
 
+                if let Some(fs) = self.pending_fullscreen_mode.take() {
+                    if let Some(wid) = self.window_id {
+                        return window::set_mode(
+                            wid,
+                            if fs {
+                                window::Mode::Fullscreen
+                            } else {
+                                window::Mode::Windowed
+                            },
+                        );
+                    }
+                }
+
                 if self.pending_focus_window {
                     if let Some(wid) = self.window_id {
                         self.pending_focus_window = false;
@@ -141,6 +154,11 @@ impl IxoApp {
                     for wv in active.into_iter().chain(split) {
                         wv.set_window_focus(focused);
                     }
+                    if !focused {
+                        self.hovered_tab = None;
+                        self.hovered_tab_since = None;
+                        self.hovered_tab_thumb = None;
+                    }
                     self.unfocused_since = if focused { None } else { Some(Instant::now()) };
                     self.update_efficiency();
                     self.apply_performance_mode();
@@ -167,8 +185,27 @@ impl IxoApp {
                         return window::is_maximized(wid).map(Message::WindowMaximized);
                     }
                     return Task::none();
+                } else if let Event::Mouse(iced::mouse::Event::CursorLeft) = ev {
+                    self.hovered_tab = None;
+                    self.hovered_tab_since = None;
+                    self.hovered_tab_thumb = None;
+                    return Task::none();
                 } else if let Event::Mouse(iced::mouse::Event::CursorMoved { position }) = ev {
                     self.cursor_pos = (position.x, position.y);
+                    if self.hovered_tab.is_some() {
+                        let in_tab_strip = if self.config.tabs.tab_layout == TabLayout::Horizontal {
+                            position.y <= 40.0
+                        } else if self.config.sidebar.position_right {
+                            position.x >= (self.window_width - self.sidebar_width - 8.0)
+                        } else {
+                            position.x <= (self.sidebar_width + 8.0)
+                        };
+                        if !in_tab_strip {
+                            self.hovered_tab = None;
+                            self.hovered_tab_since = None;
+                            self.hovered_tab_thumb = None;
+                        }
+                    }
                     if self.resizing_devtools {
                         if self.devtools_bottom {
                             let h = (self.window_height - position.y)
