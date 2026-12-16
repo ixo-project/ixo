@@ -108,34 +108,36 @@ impl IxoApp {
                 tabs_row = tabs_row.push(slot);
                 continue;
             }
-            let max_chars = ((reg_w - 58.0) / 6.8).floor().clamp(6.0, 20.0) as usize;
-            let short = if tab.title.chars().count() > max_chars {
-                format!(
-                    "{}…",
-                    tab.title
-                        .chars()
-                        .take(max_chars.saturating_sub(1))
-                        .collect::<String>()
-                )
-            } else {
-                tab.title.clone()
-            };
+            let compact_tab = reg_w < 68.0;
+            let mut inner = row![self.tab_visual(&tab.url, tab.is_loading, 15.0)]
+                .spacing(6)
+                .align_y(Alignment::Center);
+            if !compact_tab {
+                let max_chars = ((reg_w - 54.0) / 6.8).floor().clamp(3.0, 22.0) as usize;
+                let short = if tab.title.chars().count() > max_chars {
+                    format!(
+                        "{}…",
+                        tab.title
+                            .chars()
+                            .take(max_chars.saturating_sub(1))
+                            .collect::<String>()
+                    )
+                } else {
+                    tab.title.clone()
+                };
+                inner = inner.push(
+                    text(short)
+                        .size(12)
+                        .color(if tab.state == TabState::Sleeping {
+                            p.text_muted
+                        } else {
+                            p.text
+                        })
+                        .wrapping(text::Wrapping::None),
+                );
+            }
 
-            let mut inner = row![
-                self.tab_visual(&tab.url, tab.is_loading, 15.0),
-                text(short)
-                    .size(12)
-                    .color(if tab.state == TabState::Sleeping {
-                        p.text_muted
-                    } else {
-                        p.text
-                    })
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center);
-
-            if tab.is_audio_playing || tab.is_muted {
+            if !compact_tab && (tab.is_audio_playing || tab.is_muted) {
                 inner = inner.push(Self::svg_btn(
                     if tab.is_muted {
                         self.icons.volume_muted.clone()
@@ -148,17 +150,21 @@ impl IxoApp {
                 ));
             }
 
-            let tab_click = button(inner)
-                .on_press(Message::SwitchTab(tid))
-                .padding([5, 6])
-                .width(Length::Fill)
-                .style(|_, _| button::Style {
-                    background: None,
-                    ..button::Style::default()
-                });
+            let tab_click = button(if compact_tab {
+                Element::from(container(inner).width(Length::Fill).center_x(Length::Fill))
+            } else {
+                inner.into()
+            })
+            .on_press(Message::SwitchTab(tid))
+            .padding(if compact_tab { [5, 2] } else { [5, 6] })
+            .width(Length::Fill)
+            .style(|_, _| button::Style {
+                background: None,
+                ..button::Style::default()
+            });
 
             let mut pill_content = row![tab_click].spacing(2).align_y(Alignment::Center);
-            if is_active || is_hovered {
+            if (is_active && reg_w >= 48.0) || (is_hovered && reg_w >= 58.0) {
                 pill_content = pill_content.push(
                     button(
                         image(self.icons.close_tab.clone())
@@ -1602,8 +1608,11 @@ impl IxoApp {
         let body = column![
             mouse_area(
                 scrollable(list)
-                    .direction(Self::slim_scrollbar_dir())
-                    .style(Self::slim_scrollbar_style(p.is_light))
+                    .direction(scrollable::Direction::Vertical(
+                        scrollable::Scrollbar::new()
+                            .width(0)
+                            .scroller_width(0),
+                    ))
                     .height(Length::Fill),
             )
             .on_right_press(Message::OpenChromeMenu(ChromeContextMenu::SidebarEmpty)),

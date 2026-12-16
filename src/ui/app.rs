@@ -1672,8 +1672,9 @@ impl IxoApp {
     pub(super) fn horiz_regular_tab_width(&self) -> f32 {
         let pinned_cnt = self.tabs.tabs.iter().filter(|t| t.is_pinned).count();
         let reg_cnt = self.tabs.tabs.len().saturating_sub(pinned_cnt).max(1);
-        let avail = (self.window_width - 172.0 - (pinned_cnt as f32) * 38.0).max(120.0);
-        (avail / reg_cnt as f32).clamp(112.0, 188.0)
+        let avail = (self.window_width - 176.0 - (pinned_cnt as f32) * 38.0).max(120.0);
+        let per = (avail - (reg_cnt as f32) * 4.0) / (reg_cnt as f32);
+        per.clamp(36.0, 200.0)
     }
 
     pub(super) fn horiz_tab_metrics(&self) -> (f32, f32, f32, f32) {
