@@ -1012,12 +1012,12 @@ impl IxoApp {
                     .set_title("Load Unpacked Extension (folder with manifest.json)")
                     .pick_folder()
                 {
-                    match crate::browser::extensions::ExtensionStore::install_unpacked_mv3(&dir) {
+                    match crate::browser::extensions::ExtensionStore::install_chrome_unpacked(&dir) {
                         Ok(rec) => {
                             self.extensions_list =
                                 crate::browser::extensions::ExtensionStore::snapshot();
                             self.extensions_status_msg = Some(format!(
-                                "Loaded '{}' (MV3) — reload matching tabs to apply.",
+                                "Loaded '{}' — restart Ixo to activate it.",
                                 rec.name
                             ));
                         }
@@ -1031,17 +1031,27 @@ impl IxoApp {
             Message::ToggleExtension(id, enabled) => {
                 crate::browser::extensions::ExtensionStore::toggle(&id, enabled);
                 self.extensions_list = crate::browser::extensions::ExtensionStore::snapshot();
-                self.extensions_status_msg = Some(if enabled {
-                    "Extension enabled — reload matching tabs to apply.".to_string()
+                let apply_hint = if self.is_chrome_extension(&id) {
+                    "restart Ixo to apply"
                 } else {
-                    "Extension disabled — reload matching tabs to apply.".to_string()
+                    "reload matching tabs to apply"
+                };
+                self.extensions_status_msg = Some(if enabled {
+                    format!("Extension enabled — {apply_hint}.")
+                } else {
+                    format!("Extension disabled — {apply_hint}.")
                 });
                 Task::none()
             }
             Message::RemoveExtension(id) => {
+                let was_chrome = self.is_chrome_extension(&id);
                 crate::browser::extensions::ExtensionStore::remove(&id);
                 self.extensions_list = crate::browser::extensions::ExtensionStore::snapshot();
-                self.extensions_status_msg = Some("Extension removed.".to_string());
+                self.extensions_status_msg = Some(if was_chrome {
+                    "Extension removed — restart Ixo to unload it.".to_string()
+                } else {
+                    "Extension removed.".to_string()
+                });
                 Task::none()
             }
             Message::ExtensionUrlInputChanged(v) => {
@@ -1052,8 +1062,20 @@ impl IxoApp {
                 let url = self.extensions_url_input.trim().to_string();
                 if !url.is_empty() {
                     self.extensions_url_input.clear();
-                    self.extensions_status_msg = Some("Downloading & installing userscript…".to_string());
                     let tx_c = self.engine_tx.clone();
+                    if crate::browser::extensions::parse_store_extension_id(&url).is_some() {
+                        self.extensions_status_msg =
+                            Some("Downloading Chrome extension from the Web Store…".to_string());
+                        let _ = std::thread::Builder::new()
+                            .name("ixo-ext-store-install".to_string())
+                            .spawn(move || {
+                                let res = crate::browser::extensions::ExtensionStore::install_chrome_store(&url)
+                                    .map(|r| r.name);
+                                let _ = tx_c.send(crate::engine::EngineEvent::ChromeExtensionInstalled(res));
+                            });
+                        return Ok(Task::none());
+                    }
+                    self.extensions_status_msg = Some("Downloading & installing userscript…".to_string());
                     let _ = std::thread::Builder::new()
                         .name("ixo-ext-url-install".to_string())
                         .spawn(move || {

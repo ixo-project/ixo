@@ -16,6 +16,7 @@ use crate::storage::data_dir;
 pub enum ExtensionKind {
     Userscript,
     UnpackedMv3,
+    Chrome,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -177,36 +178,86 @@ impl ExtensionStore {
         Ok(record)
     }
 
-    pub fn install_unpacked_mv3(dir: &Path) -> Result<ExtensionRecord, String> {
-        let manifest_path = dir.join("manifest.json");
-        let raw = fs::read_to_string(&manifest_path)
+    pub fn install_chrome_unpacked(dir: &Path) -> Result<ExtensionRecord, String> {
+        let raw = fs::read_to_string(dir.join("manifest.json"))
             .map_err(|_| "Selected folder does not contain a readable manifest.json".to_string())?;
-        let parsed = parse_manifest_v3(&raw)?;
-        let id = make_extension_id(&parsed.name);
+        let manifest = read_chrome_manifest(&raw, dir)?;
+        let id = make_extension_id(&manifest.0);
         let dest_dir = extensions_root().join(&id);
         if dest_dir.exists() {
             let _ = fs::remove_dir_all(&dest_dir);
         }
         copy_dir_recursive(dir, &dest_dir)
-            .map_err(|e| format!("Failed to copy unpacked extension: {e}"))?;
+            .map_err(|e| format!("Failed to copy extension: {e}"))?;
+        Ok(Self::register_chrome(id, dest_dir, manifest))
+    }
 
+    pub fn install_chrome_store(input: &str) -> Result<ExtensionRecord, String> {
+        let store_id = parse_store_extension_id(input)
+            .ok_or_else(|| "Not a Chrome Web Store link or extension ID".to_string())?;
+        let url = format!(
+            "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=158.0.0.0&acceptformat=crx2,crx3&x=id%3D{store_id}%26installsource%3Dondemand%26uc"
+        );
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(8))
+            .timeout_read(std::time::Duration::from_secs(60))
+            .redirects(8)
+            .resolver(|addr: &str| {
+                let mut addrs: Vec<std::net::SocketAddr> =
+                    std::net::ToSocketAddrs::to_socket_addrs(addr)?.collect();
+                addrs.sort_by_key(|a| a.is_ipv6());
+                Ok(addrs)
+            })
+            .build();
+        let resp = agent
+            .get(&url)
+            .call()
+            .map_err(|e| format!("Download failed: {e}"))?;
+        let mut crx = Vec::new();
+        std::io::Read::read_to_end(
+            &mut std::io::Read::take(resp.into_reader(), MAX_CRX_BYTES + 1),
+            &mut crx,
+        )
+        .map_err(|e| format!("Download failed: {e}"))?;
+        if crx.len() as u64 > MAX_CRX_BYTES {
+            return Err("Extension package is too large".to_string());
+        }
+        let zip = crx_zip_payload(&crx)?;
+        let dest_dir = extensions_root().join(&store_id);
+        if dest_dir.exists() {
+            let _ = fs::remove_dir_all(&dest_dir);
+        }
+        if let Err(e) = unzip_into(zip, &dest_dir) {
+            let _ = fs::remove_dir_all(&dest_dir);
+            return Err(e);
+        }
+        let raw = fs::read_to_string(dest_dir.join("manifest.json"))
+            .map_err(|_| "Package has no manifest.json".to_string())?;
+        let manifest = read_chrome_manifest(&raw, &dest_dir)?;
+        Ok(Self::register_chrome(store_id, dest_dir, manifest))
+    }
+
+    fn register_chrome(
+        id: String,
+        dest_dir: PathBuf,
+        (name, version, description): (String, String, String),
+    ) -> ExtensionRecord {
         let record = ExtensionRecord {
             id: id.clone(),
-            name: parsed.name,
-            version: parsed.version,
-            description: parsed.description,
-            kind: ExtensionKind::UnpackedMv3,
+            name,
+            version,
+            description,
+            kind: ExtensionKind::Chrome,
             enabled: true,
             dir_path: dest_dir.to_string_lossy().to_string(),
-            rules: parsed.rules,
+            rules: Vec::new(),
         };
-
         if let Ok(mut s) = cached_store().lock() {
             s.items.retain(|e| e.id != id);
             s.items.insert(0, record.clone());
             s.save_to_disk();
         }
-        Ok(record)
+        record
     }
 
     pub fn install_userscript_source(
@@ -503,104 +554,161 @@ pub fn parse_userscript_meta(source: &str, fallback_name: &str) -> ParsedUserscr
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct ParsedManifestV3 {
-    pub name: String,
-    pub version: String,
-    pub description: String,
-    pub rules: Vec<ContentRule>,
+const MAX_CRX_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_UNZIPPED_BYTES: u64 = 256 * 1024 * 1024;
+
+pub fn chrome_load_paths() -> Vec<String> {
+    ExtensionStore::snapshot()
+        .into_iter()
+        .filter(|e| e.enabled && e.kind == ExtensionKind::Chrome && !e.dir_path.contains(','))
+        .filter(|e| Path::new(&e.dir_path).join("manifest.json").is_file())
+        .map(|e| e.dir_path)
+        .collect()
 }
 
-pub fn parse_manifest_v3(raw_json: &str) -> Result<ParsedManifestV3, String> {
+pub fn parse_store_extension_id(input: &str) -> Option<String> {
+    input
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .find(|t| t.len() == 32 && t.bytes().all(|b| (b'a'..=b'p').contains(&b)))
+        .map(str::to_string)
+}
+
+fn read_chrome_manifest(raw_json: &str, dir: &Path) -> Result<(String, String, String), String> {
     let v: serde_json::Value =
-        serde_json::from_str(raw_json).map_err(|e| format!("Invalid manifest.json: {e}"))?;
-    let name = v
-        .get("name")
-        .and_then(|x| x.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| "manifest.json missing 'name'".to_string())?
-        .to_string();
+        serde_json::from_str(raw_json.trim_start_matches('\u{feff}'))
+            .map_err(|e| format!("Invalid manifest.json: {e}"))?;
+    if v.get("manifest_version").and_then(|x| x.as_u64()) != Some(3) {
+        return Err("Only Manifest V3 extensions are supported".to_string());
+    }
+    let field = |key: &str| {
+        let raw = v.get(key).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        localize_manifest_string(&raw, &v, dir).unwrap_or(raw)
+    };
+    let name = field("name");
+    if name.trim().is_empty() {
+        return Err("manifest.json missing 'name'".to_string());
+    }
     let version = v
         .get("version")
         .and_then(|x| x.as_str())
-        .unwrap_or("1.0.0")
+        .unwrap_or("1.0")
         .to_string();
-    let description = v
-        .get("description")
-        .and_then(|x| x.as_str())
-        .unwrap_or("")
-        .to_string();
+    Ok((name, version, field("description")))
+}
 
-    let mut rules = Vec::new();
-    if let Some(arr) = v.get("content_scripts").and_then(|x| x.as_array()) {
-        for item in arr {
-            let matches: Vec<String> = item
-                .get("matches")
-                .and_then(|x| x.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|s| s.as_str().map(|st| st.to_string()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if matches.is_empty() {
-                continue;
+fn localize_manifest_string(raw: &str, manifest: &serde_json::Value, dir: &Path) -> Option<String> {
+    let key = raw.strip_prefix("__MSG_")?.strip_suffix("__")?.to_ascii_lowercase();
+    let locale = manifest.get("default_locale").and_then(|x| x.as_str())?;
+    let messages = fs::read_to_string(dir.join("_locales").join(locale).join("messages.json")).ok()?;
+    let parsed: serde_json::Value =
+        serde_json::from_str(messages.trim_start_matches('\u{feff}')).ok()?;
+    parsed
+        .as_object()?
+        .iter()
+        .find(|(k, _)| k.to_ascii_lowercase() == key)?
+        .1
+        .get("message")?
+        .as_str()
+        .map(str::to_string)
+}
+
+fn crx_zip_payload(crx: &[u8]) -> Result<&[u8], String> {
+    let u32_at = |i: usize| crx.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    if crx.get(..4) != Some(b"Cr24") {
+        return Err("Not a CRX package".to_string());
+    }
+    let start = match u32_at(4) {
+        Some(3) => u32_at(8).map(|h| 12 + h),
+        Some(2) => u32_at(8).zip(u32_at(12)).map(|(k, s)| 16 + k + s),
+        _ => None,
+    }
+    .ok_or_else(|| "Unsupported CRX version".to_string())?;
+    crx.get(start..)
+        .filter(|z| z.starts_with(b"PK\x03\x04"))
+        .ok_or_else(|| "Corrupt CRX package".to_string())
+}
+
+fn unzip_into(zip: &[u8], dest: &Path) -> Result<(), String> {
+    let corrupt = || "Corrupt extension archive".to_string();
+    let u16_at = |i: usize| zip.get(i..i + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize);
+    let u32_at = |i: usize| zip.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let search_from = zip.len().saturating_sub(22 + 65535);
+    let eocd = (search_from..zip.len().saturating_sub(21))
+        .rev()
+        .find(|&i| zip[i..i + 4] == [0x50, 0x4b, 0x05, 0x06])
+        .ok_or_else(corrupt)?;
+    let entries = u16_at(eocd + 10).ok_or_else(corrupt)?;
+    let mut pos = u32_at(eocd + 16).ok_or_else(corrupt)?;
+    let mut total: u64 = 0;
+    for _ in 0..entries {
+        if u32_at(pos) != Some(0x0201_4b50) {
+            return Err(corrupt());
+        }
+        let method = u16_at(pos + 10).ok_or_else(corrupt)?;
+        let comp_size = u32_at(pos + 20).ok_or_else(corrupt)?;
+        let size = u32_at(pos + 24).ok_or_else(corrupt)?;
+        let name_len = u16_at(pos + 28).ok_or_else(corrupt)?;
+        let extra_len = u16_at(pos + 30).ok_or_else(corrupt)?;
+        let comment_len = u16_at(pos + 32).ok_or_else(corrupt)?;
+        let local = u32_at(pos + 42).ok_or_else(corrupt)?;
+        let name = zip
+            .get(pos + 46..pos + 46 + name_len)
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .ok_or_else(corrupt)?;
+        pos += 46 + name_len + extra_len + comment_len;
+        if comp_size == 0xFFFF_FFFF || size == 0xFFFF_FFFF {
+            return Err("ZIP64 archives are not supported".to_string());
+        }
+        let rel = safe_zip_path(name).ok_or_else(|| format!("Unsafe path in archive: {name}"))?;
+        let out = dest.join(&rel);
+        if name.ends_with('/') {
+            fs::create_dir_all(&out).map_err(|e| format!("Failed to extract: {e}"))?;
+            continue;
+        }
+        total += size as u64;
+        if total > MAX_UNZIPPED_BYTES {
+            return Err("Extension archive is too large".to_string());
+        }
+        if u32_at(local) != Some(0x0403_4b50) {
+            return Err(corrupt());
+        }
+        let data_start = local + 30 + u16_at(local + 26).ok_or_else(corrupt)? + u16_at(local + 28).ok_or_else(corrupt)?;
+        let data = zip.get(data_start..data_start + comp_size).ok_or_else(corrupt)?;
+        let bytes = match method {
+            0 => data.to_vec(),
+            8 => {
+                let mut buf = Vec::with_capacity(size);
+                std::io::Read::read_to_end(
+                    &mut std::io::Read::take(flate2::read::DeflateDecoder::new(data), size as u64),
+                    &mut buf,
+                )
+                .map_err(|_| corrupt())?;
+                buf
             }
-            let excludes: Vec<String> = item
-                .get("exclude_matches")
-                .and_then(|x| x.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|s| s.as_str().map(|st| st.to_string()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let js_files: Vec<String> = item
-                .get("js")
-                .and_then(|x| x.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|s| s.as_str().map(|st| st.to_string()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let css_files: Vec<String> = item
-                .get("css")
-                .and_then(|x| x.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|s| s.as_str().map(|st| st.to_string()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let run_at = item
-                .get("run_at")
-                .and_then(|x| x.as_str())
-                .unwrap_or("document_idle")
-                .to_string();
-            rules.push(ContentRule {
-                matches,
-                excludes,
-                js_files,
-                css_files,
-                run_at,
-            });
+            _ => return Err(format!("Unsupported compression in {name}")),
+        };
+        if bytes.len() != size {
+            return Err(corrupt());
+        }
+        if let Some(parent) = out.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("Failed to extract: {e}"))?;
+        }
+        fs::write(&out, bytes).map_err(|e| format!("Failed to extract: {e}"))?;
+    }
+    Ok(())
+}
+
+fn safe_zip_path(name: &str) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for part in name.split(['/', '\\']) {
+        match part {
+            "" | "." => continue,
+            ".." => return None,
+            p if p.contains(':') => return None,
+            p => out.push(p),
         }
     }
-
-    if rules.is_empty() {
-        return Err(
-            "manifest.json has no content_scripts (only content-script extensions are supported in OSR)"
-                .to_string(),
-        );
-    }
-
-    Ok(ParsedManifestV3 {
-        name,
-        version,
-        description,
-        rules,
-    })
+    (!out.as_os_str().is_empty()).then_some(out)
 }
 
 /// Wildcard matcher supporting `<all_urls>`, `*://*/*`, `https://*.domain.com/*`, and `*` globs.
@@ -770,26 +878,81 @@ console.log('hi');
     }
 
     #[test]
-    fn test_parse_manifest_v3_content_scripts() {
-        let raw = r#"{
-            "manifest_version": 3,
-            "name": "Sample Helper",
-            "version": "1.2.3",
-            "description": "Adds custom CSS & JS",
-            "content_scripts": [
-                {
-                    "matches": ["https://*.example.org/*"],
-                    "js": ["content.js"],
-                    "css": ["style.css"],
-                    "run_at": "document_end"
-                }
-            ]
-        }"#;
-        let parsed = parse_manifest_v3(raw).expect("valid manifest");
-        assert_eq!(parsed.name, "Sample Helper");
-        assert_eq!(parsed.rules.len(), 1);
-        assert_eq!(parsed.rules[0].js_files, vec!["content.js"]);
-        assert_eq!(parsed.rules[0].css_files, vec!["style.css"]);
+    fn test_parse_store_extension_id() {
+        let id = "ddkjiahejlhfcafbddmgiahcphecmpfh";
+        assert_eq!(
+            parse_store_extension_id(&format!("https://chromewebstore.google.com/detail/ublock-origin-lite/{id}?hl=en")),
+            Some(id.to_string())
+        );
+        assert_eq!(parse_store_extension_id(id), Some(id.to_string()));
+        assert_eq!(parse_store_extension_id("https://example.com/script.user.js"), None);
+    }
+
+    #[test]
+    fn test_read_chrome_manifest_localized_name() {
+        let dir = std::env::temp_dir().join(format!("ixo_manifest_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("_locales").join("en")).unwrap();
+        fs::write(
+            dir.join("_locales").join("en").join("messages.json"),
+            r#"{"ExtName":{"message":"Real Name"}}"#,
+        )
+        .unwrap();
+        let raw = r#"{"manifest_version":3,"name":"__MSG_extName__","default_locale":"en","version":"2.0"}"#;
+        let (name, version, _) = read_chrome_manifest(raw, &dir).expect("manifest");
+        assert_eq!(name, "Real Name");
+        assert_eq!(version, "2.0");
+        assert!(read_chrome_manifest(r#"{"manifest_version":2,"name":"Old"}"#, &dir).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_safe_zip_path() {
+        assert_eq!(safe_zip_path("js/bg.js"), Some(PathBuf::from("js").join("bg.js")));
+        assert_eq!(safe_zip_path("../evil.js"), None);
+        assert_eq!(safe_zip_path("a/../../evil.js"), None);
+        assert_eq!(safe_zip_path("C:/Windows/evil.js"), None);
+        assert_eq!(safe_zip_path("/"), None);
+    }
+
+    #[test]
+    fn test_crx_and_zip_roundtrip() {
+        let content = b"{\"manifest_version\":3,\"name\":\"T\"}";
+        let mut zip = Vec::new();
+        zip.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        zip.extend_from_slice(&(content.len() as u32).to_le_bytes());
+        zip.extend_from_slice(&(content.len() as u32).to_le_bytes());
+        zip.extend_from_slice(&13u16.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip.extend_from_slice(b"manifest.json");
+        zip.extend_from_slice(content);
+        let cd = zip.len();
+        zip.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02, 20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        zip.extend_from_slice(&(content.len() as u32).to_le_bytes());
+        zip.extend_from_slice(&(content.len() as u32).to_le_bytes());
+        zip.extend_from_slice(&13u16.to_le_bytes());
+        zip.extend_from_slice(&[0; 12]);
+        zip.extend_from_slice(&0u32.to_le_bytes());
+        zip.extend_from_slice(b"manifest.json");
+        let cd_len = zip.len() - cd;
+        zip.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 1, 0, 1, 0]);
+        zip.extend_from_slice(&(cd_len as u32).to_le_bytes());
+        zip.extend_from_slice(&(cd as u32).to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+
+        let mut crx = b"Cr24".to_vec();
+        crx.extend_from_slice(&3u32.to_le_bytes());
+        crx.extend_from_slice(&4u32.to_le_bytes());
+        crx.extend_from_slice(&[9, 9, 9, 9]);
+        crx.extend_from_slice(&zip);
+        assert_eq!(crx_zip_payload(&crx).expect("crx3"), &zip[..]);
+        assert!(crx_zip_payload(b"Cr24\x03\x00\x00\x00\xff\xff\x00\x00").is_err());
+
+        let dir = std::env::temp_dir().join(format!("ixo_unzip_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        unzip_into(&zip, &dir).expect("unzip");
+        assert_eq!(fs::read(dir.join("manifest.json")).unwrap(), content);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1944,6 +1944,7 @@ impl IxoApp {
                 crate::storage::SitePermissionKind::Notifications => "send notifications",
                 crate::storage::SitePermissionKind::Location => "access your location",
                 crate::storage::SitePermissionKind::Clipboard => "read & write clipboard",
+                crate::storage::SitePermissionKind::ScreenShare => "share your screen",
             }
         };
 
@@ -3278,7 +3279,7 @@ impl IxoApp {
                         text("No extensions or userscripts installed yet.")
                             .size(14.5)
                             .color(p.text),
-                        text("Install any .user.js userscript or load an unpacked Manifest V3 folder (content_scripts). Runs with zero background processes and < 1 MB RAM overhead.")
+                        text("Paste a Chrome Web Store link, load an unpacked Manifest V3 folder, or install any .user.js userscript.")
                             .size(12.5)
                             .color(p.text_muted),
                     ]
@@ -3303,6 +3304,7 @@ impl IxoApp {
                 let kind_label = match ext.kind {
                     crate::browser::extensions::ExtensionKind::Userscript => "Userscript",
                     crate::browser::extensions::ExtensionKind::UnpackedMv3 => "MV3",
+                    crate::browser::extensions::ExtensionKind::Chrome => "Chrome",
                 };
                 let matches_txt = ext.matched_summary();
                 let desc = if ext.description.trim().is_empty() {
@@ -3380,11 +3382,11 @@ impl IxoApp {
 
         let mut body = column![
             header,
-            text("Lightweight userscripts (.user.js) & unpacked Manifest V3 content scripts — zero background processes. Clicking any .user.js link on the web auto-installs here.")
+            text("Chrome extensions (Manifest V3, from the Web Store or an unpacked folder) and userscripts (.user.js). Chrome extensions activate after restarting Ixo. Clicking any .user.js link on the web auto-installs here.")
                 .size(12.5)
                 .color(p.text_muted),
             row![
-                text_input("Paste a .user.js URL to install directly…", &self.extensions_url_input)
+                text_input("Paste a Chrome Web Store link or a .user.js URL…", &self.extensions_url_input)
                     .on_input(Message::ExtensionUrlInputChanged)
                     .on_submit(Message::InstallExtensionFromUrl)
                     .padding([8, 12])

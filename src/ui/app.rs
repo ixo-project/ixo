@@ -2466,6 +2466,12 @@ impl IxoApp {
         }
     }
 
+    pub(super) fn is_chrome_extension(&self, id: &str) -> bool {
+        self.extensions_list
+            .iter()
+            .any(|e| e.id == id && e.kind == crate::browser::extensions::ExtensionKind::Chrome)
+    }
+
     pub(super) fn update_efficiency(&mut self) {
         let idle = self
             .unfocused_since
@@ -3117,6 +3123,13 @@ impl IxoApp {
                         Err(e) => format!("Userscript install failed: {e}"),
                     });
                     self.open_tab_with_url("ixo://extensions");
+                }
+                EngineEvent::ChromeExtensionInstalled(res) => {
+                    self.extensions_list = crate::browser::extensions::ExtensionStore::snapshot();
+                    self.extensions_status_msg = Some(match res {
+                        Ok(name) => format!("Installed '{name}' — restart Ixo to activate it."),
+                        Err(e) => format!("Chrome extension install failed: {e}"),
+                    });
                 }
                 EngineEvent::OpenUrlInNewTab(url) => {
                     if self.config.tabs.switch_to_new_tab {

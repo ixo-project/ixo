@@ -965,6 +965,34 @@ impl<Message: 'static> CefViewport<Message> {
     }
 }
 
+#[cfg(windows)]
+fn drop_point(bounds: Rectangle, _cursor: mouse::Cursor) -> Option<(i32, i32)> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetCursorPos, WindowFromPoint, GA_ROOT};
+    let mut pt = POINT::default();
+    unsafe {
+        GetCursorPos(&mut pt).ok()?;
+        let hwnd = GetAncestor(WindowFromPoint(pt), GA_ROOT);
+        if !ScreenToClient(hwnd, &mut pt).as_bool() {
+            return None;
+        }
+        let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+        let pos = iced::Point::new(pt.x as f32 / scale, pt.y as f32 / scale);
+        bounds
+            .contains(pos)
+            .then(|| ((pos.x - bounds.x).round() as i32, (pos.y - bounds.y).round() as i32))
+    }
+}
+
+#[cfg(not(windows))]
+fn drop_point(bounds: Rectangle, cursor: mouse::Cursor) -> Option<(i32, i32)> {
+    cursor
+        .position_in(bounds)
+        .map(|p| (p.x.round() as i32, p.y.round() as i32))
+}
+
 pub struct ViewportState {
     last_size: (i32, i32),
     cursor_in: bool,
@@ -977,6 +1005,9 @@ pub struct ViewportState {
     last_drawn_gen: u64,
     last_gen_at: Option<std::time::Instant>,
     active_until: Option<std::time::Instant>,
+    drop_hovered: usize,
+    drop_files: Vec<std::path::PathBuf>,
+    pending_drop: Option<(std::time::Instant, i32, i32)>,
 }
 
 impl Default for ViewportState {
@@ -993,6 +1024,9 @@ impl Default for ViewportState {
             last_drawn_gen: 0,
             last_gen_at: None,
             active_until: None,
+            drop_hovered: 0,
+            drop_files: Vec::new(),
+            pending_drop: None,
         }
     }
 }
@@ -1189,6 +1223,15 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
         match event {
             Event::Window(window::Event::RedrawRequested(_)) => {
                 crate::engine::pump_cef_burst();
+                if let Some((at, x, y)) = state.pending_drop {
+                    if at.elapsed().as_millis() >= 150 {
+                        state.pending_drop = None;
+                        if let Some(ref di) = self.direct_input {
+                            di.drag_files_drop(x, y);
+                        }
+                    }
+                    request_redraw = true;
+                }
                 let now = std::time::Instant::now();
                 let cur_gen = crate::engine::cef_frame_generation();
                 if cur_gen != state.last_drawn_gen {
@@ -1207,6 +1250,26 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                     request_redraw = true;
                 } else {
                     state.active_until = None;
+                }
+            }
+            Event::Window(window::Event::FileHovered(_)) => {
+                state.drop_hovered += 1;
+            }
+            Event::Window(window::Event::FilesHoveredLeft) => {
+                state.drop_hovered = 0;
+                state.drop_files.clear();
+            }
+            Event::Window(window::Event::FileDropped(path)) => {
+                state.drop_files.push(path.clone());
+                if state.drop_files.len() >= state.drop_hovered {
+                    let files = std::mem::take(&mut state.drop_files);
+                    state.drop_hovered = 0;
+                    if let (Some(di), Some((x, y))) = (&self.direct_input, drop_point(bounds, cursor)) {
+                        di.drag_files_enter(x, y, &files);
+                        state.pending_drop = Some((std::time::Instant::now(), x, y));
+                        request_redraw = true;
+                        captured = true;
+                    }
                 }
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {

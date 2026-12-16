@@ -17,13 +17,14 @@ use cef::{
     wrap_dev_tools_message_observer, BrowserHost, DevToolsMessageObserver,
     ImplDevToolsMessageObserver, Registration, WrapDevToolsMessageObserver,
     wrap_app, wrap_client, wrap_context_menu_handler, wrap_display_handler, wrap_download_handler,
-    wrap_life_span_handler, wrap_load_handler, wrap_permission_handler, wrap_render_handler,
+    wrap_dialog_handler, wrap_life_span_handler, wrap_load_handler, wrap_permission_handler, wrap_render_handler,
     wrap_request_handler, wrap_resource_request_handler, AcceleratedPaintInfo, App,
     BeforeDownloadCallback, Browser,
     BrowserSettings, Callback, CefString, CefStringList, Client, CommandLine, ContextMenuHandler,
-    ContextMenuParams, DisplayHandler, DownloadHandler, DownloadItem, DownloadItemCallback, Frame,
-    ImplApp, ImplBeforeDownloadCallback, ImplBrowser, ImplBrowserHost, ImplClient, ImplCommandLine,
-    ImplContextMenuHandler, ImplContextMenuParams, ImplCookieManager, ImplDisplayHandler,
+    ContextMenuParams, DialogHandler, DisplayHandler, DragOperationsMask, DownloadHandler, DownloadItem, DownloadItemCallback, Frame,
+    FileDialogCallback, FileDialogMode, ImplApp, ImplBeforeDownloadCallback, ImplBrowser, ImplBrowserHost, ImplClient, ImplCommandLine,
+    ImplContextMenuHandler, ImplContextMenuParams, ImplCookieManager, ImplDialogHandler,
+    ImplDisplayHandler, ImplDragData, ImplFileDialogCallback,
     ImplDownloadHandler, ImplDownloadItem, ImplDownloadItemCallback, ImplFrame,
     ImplLifeSpanHandler, ImplLoadHandler, ImplMediaAccessCallback, ImplPermissionHandler,
     ImplPermissionPromptCallback, ImplPreferenceManager, ImplRenderHandler, ImplRequest,
@@ -34,6 +35,7 @@ use cef::{
     Request, RequestHandler, ResourceRequestHandler, ResourceType, ReturnValue,
     RunContextMenuCallback, ScreenInfo,
     Settings, WindowInfo, WindowOpenDisposition, WrapApp, WrapClient, WrapContextMenuHandler,
+    WrapDialogHandler,
     WrapDisplayHandler, WrapDownloadHandler, WrapLifeSpanHandler, WrapLoadHandler,
     WrapPermissionHandler, WrapRenderHandler, WrapRequestHandler, WrapResourceRequestHandler,
 };
@@ -74,6 +76,7 @@ pub enum EngineEvent {
     OpenUrlInNewTab(String),
     OpenInGlance(String),
     UserscriptInstalled(Result<String, String>),
+    ChromeExtensionInstalled(Result<String, String>),
     DownloadUpdated(DownloadEntry),
     OfferSavePassword {
         origin: String,
@@ -698,7 +701,15 @@ wrap_app! {
                     Some(&CefString::from("js-flags")),
                     Some(&CefString::from("--max-old-space-size=512")),
                 );
-                cmd.append_switch(Some(&CefString::from("disable-extensions")));
+                let chrome_extensions = crate::browser::extensions::chrome_load_paths();
+                if chrome_extensions.is_empty() {
+                    cmd.append_switch(Some(&CefString::from("disable-extensions")));
+                } else {
+                    cmd.append_switch_with_value(
+                        Some(&CefString::from("load-extension")),
+                        Some(&CefString::from(chrome_extensions.join(",").as_str())),
+                    );
+                }
                 cmd.append_switch(Some(&CefString::from("disable-sync")));
                 cmd.append_switch(Some(&CefString::from("disable-translate")));
                 cmd.append_switch(Some(&CefString::from("disable-default-apps")));
@@ -2662,9 +2673,12 @@ wrap_permission_handler! {
                     PermissionState::Ask => needs_ask = true,
                 }
             }
-            if needs_ask {
+            let wants_screen = requested_permissions & 12 != 0;
+            if needs_ask || wants_screen {
                 let prompt_id = NEXT_PERM_PROMPT_ID.fetch_add(1, Ordering::Relaxed);
-                let kind = if requested_permissions & 2 != 0 {
+                let kind = if wants_screen {
+                    SitePermissionKind::ScreenShare
+                } else if requested_permissions & 2 != 0 {
                     SitePermissionKind::Camera
                 } else {
                     SitePermissionKind::Microphone
@@ -2799,8 +2813,75 @@ wrap_context_menu_handler! {
     }
 }
 
+wrap_dialog_handler! {
+    struct IxoDialogHandler;
+
+    impl DialogHandler {
+        fn on_file_dialog(
+            &self,
+            _browser: Option<&mut Browser>,
+            mode: FileDialogMode,
+            title: Option<&CefString>,
+            default_file_path: Option<&CefString>,
+            _accept_filters: Option<&mut CefStringList>,
+            accept_extensions: Option<&mut CefStringList>,
+            _accept_descriptions: Option<&mut CefStringList>,
+            callback: Option<&mut FileDialogCallback>,
+        ) -> c_int {
+            use cef::sys::cef_file_dialog_mode_t as M;
+            let Some(cb) = callback else { return 0; };
+            let mut dialog = rfd::FileDialog::new();
+            if let Some(t) = title.map(|t| t.to_string()).filter(|t| !t.is_empty()) {
+                dialog = dialog.set_title(t);
+            }
+            let default_path = default_file_path.map(|p| p.to_string()).unwrap_or_default();
+            if !default_path.is_empty() {
+                let path = std::path::Path::new(&default_path);
+                if path.is_dir() {
+                    dialog = dialog.set_directory(path);
+                } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    dialog = dialog.set_file_name(name);
+                }
+            }
+            let extensions: Vec<String> = accept_extensions
+                .and_then(|list| cef::string_list_copy(Some(list)))
+                .into_iter()
+                .flatten()
+                .flat_map(|group| {
+                    group
+                        .split(';')
+                        .map(|e| e.trim().trim_start_matches('.').to_string())
+                        .filter(|e| !e.is_empty())
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            if !extensions.is_empty() {
+                dialog = dialog.add_filter("Supported files", &extensions);
+                dialog = dialog.add_filter("All files", &["*"]);
+            }
+            let picked: Vec<std::path::PathBuf> = match *mode.as_ref() {
+                M::FILE_DIALOG_OPEN_MULTIPLE => dialog.pick_files().unwrap_or_default(),
+                M::FILE_DIALOG_OPEN_FOLDER => dialog.pick_folder().into_iter().collect(),
+                M::FILE_DIALOG_SAVE => dialog.save_file().into_iter().collect(),
+                _ => dialog.pick_file().into_iter().collect(),
+            };
+            if picked.is_empty() {
+                cb.cancel();
+                return 1;
+            }
+            let mut paths = CefStringList::new();
+            for path in &picked {
+                paths.append(&path.to_string_lossy());
+            }
+            cb.cont(Some(&mut paths));
+            1
+        }
+    }
+}
+
 wrap_client! {
     struct IxoCefClient {
+        dialog: DialogHandler,
         display: DisplayHandler,
         download: DownloadHandler,
         life_span: LifeSpanHandler,
@@ -2812,6 +2893,10 @@ wrap_client! {
     }
 
     impl Client {
+        fn dialog_handler(&self) -> Option<DialogHandler> {
+            Some(self.dialog.clone())
+        }
+
         fn display_handler(&self) -> Option<DisplayHandler> {
             Some(self.display.clone())
         }
@@ -3133,6 +3218,35 @@ impl DirectInputHandle {
         #[cfg(target_os = "macos")]
         pump_cef_once();
     }
+
+    pub fn drag_files_enter(&self, x: i32, y: i32, paths: &[std::path::PathBuf]) {
+        let Ok(guard) = self.browser.lock() else { return; };
+        let Some(host) = guard.as_ref().and_then(|sb| sb.0.host()) else { return; };
+        let Some(mut data) = cef::drag_data_create() else { return; };
+        for path in paths {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            data.add_file(
+                Some(&CefString::from(path.to_string_lossy().as_ref())),
+                Some(&CefString::from(name.as_str())),
+            );
+        }
+        let me = MouseEvent { x, y, modifiers: 0 };
+        let copy = DragOperationsMask::from(cef::sys::cef_drag_operations_mask_t::DRAG_OPERATION_COPY);
+        host.drag_target_drag_enter(Some(&mut data), Some(&me), copy);
+        host.drag_target_drag_over(Some(&me), copy);
+    }
+
+    pub fn drag_files_drop(&self, x: i32, y: i32) {
+        let Ok(guard) = self.browser.lock() else { return; };
+        let Some(host) = guard.as_ref().and_then(|sb| sb.0.host()) else { return; };
+        let me = MouseEvent { x, y, modifiers: 0 };
+        let copy = DragOperationsMask::from(cef::sys::cef_drag_operations_mask_t::DRAG_OPERATION_COPY);
+        host.drag_target_drag_over(Some(&me), copy);
+        host.drag_target_drop(Some(&me));
+    }
 }
 
 pub struct CefTabHandle {
@@ -3179,6 +3293,7 @@ impl CefTabHandle {
         let permission_handler = IxoPermissionHandler::new(tx.clone());
 
         let mut client = IxoCefClient::new(
+            IxoDialogHandler::new(),
             IxoDisplayHandler::new(tab_id, tx.clone()),
             IxoDownloadHandler::new(tx.clone()),
             IxoLifeSpanHandler::new(tab_id, browser.clone(), tx.clone()),
@@ -3520,6 +3635,14 @@ impl CefTabHandle {
         self.with_browser(|b| {
             if let Some(host) = b.host() {
                 host.set_windowless_frame_rate(fps.clamp(5, 240));
+            }
+        });
+    }
+
+    pub fn exit_fullscreen(&self) {
+        self.with_browser(|b| {
+            if let Some(host) = b.host() {
+                host.exit_fullscreen(1);
             }
         });
     }

@@ -25,6 +25,7 @@ pub enum SitePermissionKind {
     Microphone,
     Location,
     Clipboard,
+    ScreenShare,
 }
 
 impl SitePermissionKind {
@@ -43,6 +44,7 @@ impl SitePermissionKind {
             Self::Microphone => "Use the microphone",
             Self::Location => "Access your location",
             Self::Clipboard => "Read & write clipboard",
+            Self::ScreenShare => "Share your screen",
         }
     }
 }

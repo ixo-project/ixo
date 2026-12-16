@@ -9,10 +9,24 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.1.0</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
+  <strong>Status:</strong> <code>v1.1.1</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
 </p>
 
 ---
+
+## What's New in v1.1.1
+
+**New features**
+
+- **Real Chrome extensions (Manifest V3):** Paste a Chrome Web Store link or extension ID in `ixo://extensions` to install it, or load an unpacked MV3 folder. Ixo loads them through Chromium's own extension system, so content scripts, background service workers, `chrome.storage`, and `declarativeNetRequest` work. Verified with uBlock Origin Lite from the Web Store. Restart Ixo after installing, enabling, disabling, or removing a Chrome extension.
+- **Screen sharing:** `getDisplayMedia()` (Google Meet, Discord, Zoom web) now asks "Allow this site to share your screen?" and shares the screen after you allow it.
+- **Native file picker:** `<input type="file">` (WhatsApp Web attachments, upload forms) opens the Windows file dialog, with single, multiple, folder, and save modes plus the site's file-type filter.
+- **Drag and drop files into pages:** Files dragged from Explorer onto a page reach the site's `drop` handler (WhatsApp Web, Google Drive, upload zones).
+
+**Fixes**
+
+- `Esc` now exits HTML5 video fullscreen.
+- Web Store downloads no longer time out on networks with broken IPv6: the extension downloader prefers IPv4.
 
 ## Highlights
 
@@ -35,8 +49,9 @@
 - **Built-in Reader Mode & Quick Scratchpad:**
   - One-click distraction-free **Reader Mode** in the address bar on article/documentation pages (Dark/Sepia/Light themes, `A-`/`A+` font sizing, Serif/Sans toggle, `Esc` exit).
   - Auto-saved local **Scratchpad** drawer (`scratchpad.md`) with **`+ Clip Page`** and right-click **"Save Selection to Scratchpad"** quote clipping — toggleable from *Customize Sidebar*.
-- **Userscripts & Micro-Extensions (`ixo://extensions`):**
-  - Pure-Rust `.user.js` & unpacked Manifest V3 content-script engine with 1-click `.user.js` web auto-install and a curated 0-MB Discover gallery.
+- **Chrome Extensions, Userscripts & Micro-Extensions (`ixo://extensions`):**
+  - Install real Manifest V3 Chrome extensions from a Chrome Web Store link or an unpacked folder, run by Chromium's own extension system.
+  - Pure-Rust `.user.js` engine with 1-click `.user.js` web auto-install and a curated 0-MB Discover gallery.
 - **Glance Mode (`Shift + Click`):**
   - `Shift + Left-Click` any link (or right-click → **Open Link in Glance**) to peek at pages in a frameless, animated floating preview card without cluttering your tab bar, with 1-click **Expand to Tab** (zero reload) or `Esc` to dismiss and free 100% of preview RAM.
 - **Aggressive Tab Hibernation & Power Efficiency:**
@@ -99,6 +114,8 @@ Measured on Windows 11 (RTX 3050 Laptop GPU, 1920×1080 @ 144 Hz, CPU seconds pe
 
 - **Chromium Engine Baseline:** Because Ixo renders webpages with CEF (Chromium 158), a single heavy web app still uses standard Chromium renderer memory. Ixo's RAM advantage comes from its pure-Rust UI, strict renderer caps, `was_hidden` background pausing, and automatic 0 MB tab hibernation across many open tabs.
 - **Zero-Copy Driver Sensitivity:** True zero-copy GPU texture sharing depends on OS/GPU drivers (Vulkan DMA-BUF on Linux, DX12 on Windows, Metal on macOS). If a specific GPU driver exhibits flicker or a blank viewport, switch to **Compatibility Mode** in `ixo://settings` (or launch with `IXO_ZERO_COPY=0`).
+- **Proprietary Video Codecs:** The stock CEF build has no H.264, AAC, or HEVC decoders. YouTube (VP9/AV1 + Opus) plays, but many movie and anime streaming sites that serve H.264/AAC over HLS do not, and neither do some WhatsApp Web videos. Fixing this needs a CEF build with `proprietary_codecs=true`, which is planned.
+- **Chrome Extension UI:** Extension toolbar icons and popups are not shown yet, and the Web Store "Add to Chrome" button does not work. Install by pasting the Web Store link in `ixo://extensions`.
 - **Unsigned Community Binaries:** Release binaries are not yet signed with paid Windows EV/OV or Apple Developer ID certificates, so Windows SmartScreen or macOS Gatekeeper may show a first-run warning. Every release includes a `SHA256SUMS.txt` checksum file.
 
 ---
