@@ -91,10 +91,65 @@ impl UniformBytes {
     }
 }
 
+fn encode_edge_rgb(edge_rgb: [f32; 3], is_srgb: bool) -> [f32; 4] {
+    if is_srgb {
+        fn srgb_to_linear(c: f32) -> f32 {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        [
+            srgb_to_linear(edge_rgb[0]),
+            srgb_to_linear(edge_rgb[1]),
+            srgb_to_linear(edge_rgb[2]),
+            1.0,
+        ]
+    } else {
+        [edge_rgb[0], edge_rgb[1], edge_rgb[2], 1.0]
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DmaBufKey {
+    dev: u64,
+    ino: u64,
+    w: u32,
+    h: u32,
+    modifier: u64,
+    format: wgpu::TextureFormat,
+}
+
+#[cfg(target_os = "linux")]
+fn dmabuf_key_for(accel: &AcceleratedFrame, format: wgpu::TextureFormat) -> Option<DmaBufKey> {
+    use std::os::fd::AsRawFd;
+    let fd = accel.planes.first()?.fd.as_raw_fd();
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::fstat(fd, &mut st) };
+    if rc == 0 && st.st_ino != 0 {
+        Some(DmaBufKey {
+            dev: st.st_dev as u64,
+            ino: st.st_ino as u64,
+            w: accel.width,
+            h: accel.height,
+            modifier: accel.modifier,
+            format,
+        })
+    } else {
+        None
+    }
+}
+
 struct TabGpuEntry {
     texture: wgpu::Texture,
     uniform_buf: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    #[cfg(target_os = "linux")]
+    dmabuf_ring: Vec<(DmaBufKey, wgpu::Texture, wgpu::BindGroup)>,
+    #[cfg(target_os = "linux")]
+    active_dmabuf: Option<usize>,
     tex_size: (u32, u32),
     tex_format: wgpu::TextureFormat,
     last_gen: u64,
@@ -102,6 +157,55 @@ struct TabGpuEntry {
     last_vp_size: (f32, f32),
     last_edge_rgb: [f32; 3],
     last_used: u64,
+}
+
+impl TabGpuEntry {
+    fn active_bind_group(&self) -> &wgpu::BindGroup {
+        #[cfg(target_os = "linux")]
+        if let Some(idx) = self.active_dmabuf {
+            if let Some(slot) = self.dmabuf_ring.get(idx) {
+                return &slot.2;
+            }
+        }
+        &self.bind_group
+    }
+}
+
+fn perf_log_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("IXO_PERF_LOG").is_some())
+}
+
+fn record_perf_sample(hit: bool, elapsed_us: u64) {
+    if !perf_log_enabled() {
+        return;
+    }
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static FRAMES: AtomicU64 = AtomicU64::new(0);
+    static HITS: AtomicU64 = AtomicU64::new(0);
+    static TOTAL_US: AtomicU64 = AtomicU64::new(0);
+    static LAST_PRINT: std::sync::OnceLock<std::sync::Mutex<std::time::Instant>> =
+        std::sync::OnceLock::new();
+    let f = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    if hit {
+        HITS.fetch_add(1, Ordering::Relaxed);
+    }
+    TOTAL_US.fetch_add(elapsed_us, Ordering::Relaxed);
+    let mu = LAST_PRINT.get_or_init(|| std::sync::Mutex::new(std::time::Instant::now()));
+    if let Ok(mut last) = mu.try_lock() {
+        let dt = last.elapsed().as_secs_f64();
+        if dt >= 1.0 {
+            let frames = FRAMES.swap(0, Ordering::Relaxed).max(f);
+            let hits = HITS.swap(0, Ordering::Relaxed);
+            let us = TOTAL_US.swap(0, Ordering::Relaxed);
+            *last = std::time::Instant::now();
+            let fps = frames as f64 / dt;
+            let avg_us = us / frames.max(1);
+            eprintln!(
+                "[ixo][perf] zero_copy_fps={fps:.1} dmabuf_cache_hit={hits}/{frames} avg_prepare_us={avg_us}"
+            );
+        }
+    }
 }
 
 pub struct CefGpuPipeline {
@@ -267,6 +371,190 @@ impl CefGpuPipeline {
 
             // True Zero-Copy Direct Bind across Linux (Vulkan DMA-BUF), Windows (DX12 DXGI),
             // and macOS (Metal IOSurface): zero CPU copy, zero GPU-to-GPU copy, zero extra queue.submit.
+            // On Linux, also cache imported DMA-BUF Vulkan images + bind groups by kernel (st_dev, st_ino)
+            // so CEF's reused swapchain pool buffers take 0 Vulkan allocations / 0 DRM ioctls per frame.
+            let t0 = if perf_log_enabled() {
+                Some(std::time::Instant::now())
+            } else {
+                None
+            };
+            #[cfg(target_os = "linux")]
+            {
+                if let Some(key) = dmabuf_key_for(&accel, desired_format) {
+                    if let Some(existing) = self.tabs.get_mut(&tab_id) {
+                        if let Some(hit_idx) = existing.dmabuf_ring.iter().position(|(k, _, _)| *k == key) {
+                            existing.active_dmabuf = Some(hit_idx);
+                            existing.last_gen = gen;
+                            existing.last_used = self.use_counter;
+                            let dirty = existing.tex_size != (w, h)
+                                || existing.last_vp_size != vp_size
+                                || existing.last_edge_rgb != edge_rgb;
+                            if dirty {
+                                let edge = encode_edge_rgb(edge_rgb, desired_format.is_srgb());
+                                let u = UniformBytes {
+                                    vp_size: [vp_size.0.max(1.0), vp_size.1.max(1.0)],
+                                    tex_size: [w as f32, h as f32],
+                                    edge_rgb: edge,
+                                };
+                                queue.write_buffer(&existing.uniform_buf, 0, u.as_bytes());
+                                existing.tex_size = (w, h);
+                                existing.last_vp_size = vp_size;
+                                existing.last_edge_rgb = edge_rgb;
+                                existing.edge_rgb = edge_rgb;
+                            }
+                            if let Some(start) = t0 {
+                                record_perf_sample(true, start.elapsed().as_micros() as u64);
+                            }
+                            return;
+                        }
+                    }
+                    // Cache miss: import DMA-BUF once and retain in a 6-slot per-tab ring.
+                    match import_zero_copy_texture(device, accel, desired_format) {
+                        Ok(tex) => {
+                            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+                            if let Some(existing) = self.tabs.get_mut(&tab_id) {
+                                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                                    label: Some("ixo_cef_bg"),
+                                    layout: &self.bind_group_layout,
+                                    entries: &[
+                                        wgpu::BindGroupEntry {
+                                            binding: 0,
+                                            resource: wgpu::BindingResource::TextureView(&view),
+                                        },
+                                        wgpu::BindGroupEntry {
+                                            binding: 1,
+                                            resource: wgpu::BindingResource::Sampler(&self.sampler),
+                                        },
+                                        wgpu::BindGroupEntry {
+                                            binding: 2,
+                                            resource: existing.uniform_buf.as_entire_binding(),
+                                        },
+                                    ],
+                                });
+                                if existing.tex_size != (w, h) {
+                                    existing.dmabuf_ring.clear();
+                                } else if existing.dmabuf_ring.len() >= 6 {
+                                    existing.dmabuf_ring.remove(0);
+                                }
+                                existing.dmabuf_ring.push((key, tex, bg));
+                                existing.active_dmabuf = Some(existing.dmabuf_ring.len() - 1);
+                                existing.last_gen = gen;
+                                existing.last_used = self.use_counter;
+                                let dirty = existing.tex_size != (w, h)
+                                    || existing.last_vp_size != vp_size
+                                    || existing.last_edge_rgb != edge_rgb;
+                                if dirty {
+                                    let edge = encode_edge_rgb(edge_rgb, desired_format.is_srgb());
+                                    let u = UniformBytes {
+                                        vp_size: [vp_size.0.max(1.0), vp_size.1.max(1.0)],
+                                        tex_size: [w as f32, h as f32],
+                                        edge_rgb: edge,
+                                    };
+                                    queue.write_buffer(&existing.uniform_buf, 0, u.as_bytes());
+                                    existing.tex_size = (w, h);
+                                    existing.last_vp_size = vp_size;
+                                    existing.last_edge_rgb = edge_rgb;
+                                    existing.edge_rgb = edge_rgb;
+                                }
+                            } else {
+                                let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                                    label: Some("ixo_cef_uniform"),
+                                    size: std::mem::size_of::<UniformBytes>() as u64,
+                                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                                    mapped_at_creation: false,
+                                });
+                                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                                    label: Some("ixo_cef_bg"),
+                                    layout: &self.bind_group_layout,
+                                    entries: &[
+                                        wgpu::BindGroupEntry {
+                                            binding: 0,
+                                            resource: wgpu::BindingResource::TextureView(&view),
+                                        },
+                                        wgpu::BindGroupEntry {
+                                            binding: 1,
+                                            resource: wgpu::BindingResource::Sampler(&self.sampler),
+                                        },
+                                        wgpu::BindGroupEntry {
+                                            binding: 2,
+                                            resource: uniform_buf.as_entire_binding(),
+                                        },
+                                    ],
+                                });
+                                let edge = encode_edge_rgb(edge_rgb, desired_format.is_srgb());
+                                let u = UniformBytes {
+                                    vp_size: [vp_size.0.max(1.0), vp_size.1.max(1.0)],
+                                    tex_size: [w as f32, h as f32],
+                                    edge_rgb: edge,
+                                };
+                                queue.write_buffer(&uniform_buf, 0, u.as_bytes());
+                                let dummy_tex = device.create_texture(&wgpu::TextureDescriptor {
+                                    label: Some("ixo_cef_dummy"),
+                                    size: wgpu::Extent3d {
+                                        width: 1,
+                                        height: 1,
+                                        depth_or_array_layers: 1,
+                                    },
+                                    mip_level_count: 1,
+                                    sample_count: 1,
+                                    dimension: wgpu::TextureDimension::D2,
+                                    format: desired_format,
+                                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                                    view_formats: &[],
+                                });
+                                let dummy_view =
+                                    dummy_tex.create_view(&wgpu::TextureViewDescriptor::default());
+                                let dummy_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                                    label: Some("ixo_cef_dummy_bg"),
+                                    layout: &self.bind_group_layout,
+                                    entries: &[
+                                        wgpu::BindGroupEntry {
+                                            binding: 0,
+                                            resource: wgpu::BindingResource::TextureView(&dummy_view),
+                                        },
+                                        wgpu::BindGroupEntry {
+                                            binding: 1,
+                                            resource: wgpu::BindingResource::Sampler(&self.sampler),
+                                        },
+                                        wgpu::BindGroupEntry {
+                                            binding: 2,
+                                            resource: uniform_buf.as_entire_binding(),
+                                        },
+                                    ],
+                                });
+                                self.tabs.insert(
+                                    tab_id,
+                                    TabGpuEntry {
+                                        texture: dummy_tex,
+                                        uniform_buf,
+                                        bind_group: dummy_bg,
+                                        dmabuf_ring: vec![(key, tex, bg)],
+                                        active_dmabuf: Some(0),
+                                        tex_size: (w, h),
+                                        tex_format: desired_format,
+                                        last_gen: gen,
+                                        edge_rgb,
+                                        last_vp_size: vp_size,
+                                        last_edge_rgb: edge_rgb,
+                                        last_used: self.use_counter,
+                                    },
+                                );
+                            }
+                            if let Some(start) = t0 {
+                                record_perf_sample(false, start.elapsed().as_micros() as u64);
+                            }
+                        }
+                        Err(err) => {
+                            static LOGGED_ERR: std::sync::atomic::AtomicBool =
+                                std::sync::atomic::AtomicBool::new(false);
+                            if !LOGGED_ERR.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                                eprintln!("[ixo][gpu] Zero-Copy GPU import error: {err}");
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
             match import_zero_copy_texture(device, accel, desired_format) {
                 Ok(tex) => {
                     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
@@ -305,23 +593,7 @@ impl CefGpuPipeline {
                         ],
                     });
                     if uniform_dirty {
-                        let edge = if desired_format.is_srgb() {
-                            fn srgb_to_linear(c: f32) -> f32 {
-                                if c <= 0.04045 {
-                                    c / 12.92
-                                } else {
-                                    ((c + 0.055) / 1.055).powf(2.4)
-                                }
-                            }
-                            [
-                                srgb_to_linear(edge_rgb[0]),
-                                srgb_to_linear(edge_rgb[1]),
-                                srgb_to_linear(edge_rgb[2]),
-                                1.0,
-                            ]
-                        } else {
-                            [edge_rgb[0], edge_rgb[1], edge_rgb[2], 1.0]
-                        };
+                        let edge = encode_edge_rgb(edge_rgb, desired_format.is_srgb());
                         let u = UniformBytes {
                             vp_size: [vp_size.0.max(1.0), vp_size.1.max(1.0)],
                             tex_size: [w as f32, h as f32],
@@ -335,6 +607,10 @@ impl CefGpuPipeline {
                             texture: tex,
                             uniform_buf,
                             bind_group: bg,
+                            #[cfg(target_os = "linux")]
+                            dmabuf_ring: Vec::new(),
+                            #[cfg(target_os = "linux")]
+                            active_dmabuf: None,
                             tex_size: (w, h),
                             tex_format: desired_format,
                             last_gen: gen,
@@ -344,6 +620,9 @@ impl CefGpuPipeline {
                             last_used: self.use_counter,
                         },
                     );
+                    if let Some(start) = t0 {
+                        record_perf_sample(false, start.elapsed().as_micros() as u64);
+                    }
                 }
                 Err(err) => {
                     static LOGGED_ERR: std::sync::atomic::AtomicBool =
@@ -423,6 +702,10 @@ impl CefGpuPipeline {
                     texture: tex,
                     uniform_buf,
                     bind_group: bg,
+                    #[cfg(target_os = "linux")]
+                    dmabuf_ring: Vec::new(),
+                    #[cfg(target_os = "linux")]
+                    active_dmabuf: None,
                     tex_size: (fb.width, fb.height),
                     tex_format: self.tex_format,
                     last_gen: 0,
@@ -593,7 +876,7 @@ impl Primitive for CefPrimitive {
             1.0,
         );
         pass.set_pipeline(&pipeline.pipeline);
-        pass.set_bind_group(0, &entry.bind_group, &[]);
+        pass.set_bind_group(0, entry.active_bind_group(), &[]);
         pass.draw(0..6, 0..1);
     }
 }
@@ -1251,10 +1534,6 @@ fn import_zero_copy_texture(
         let raw_device = hal_device.raw_device().clone();
         let raw_instance = hal_device.shared_instance().raw_instance();
         let phys_device = hal_device.raw_physical_device();
-        let gpu_props = raw_instance.get_physical_device_properties(phys_device);
-        let gpu_name = std::ffi::CStr::from_ptr(gpu_props.device_name.as_ptr())
-            .to_string_lossy()
-            .into_owned();
 
         const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
         let use_explicit_mod = has_drm_mod && accel.modifier != DRM_FORMAT_MOD_INVALID;
@@ -1294,7 +1573,7 @@ fn import_zero_copy_texture(
                 .push_next(&mut external_memory);
             raw_device
                 .create_image(&image_info, None)
-                .map_err(|e| format!("vkCreateImage (DRM modifier 0x{:x} on {gpu_name}) failed: {e:?}", accel.modifier))?
+                .map_err(|e| format!("vkCreateImage (DRM modifier 0x{:x}) failed: {e:?}", accel.modifier))?
         } else {
             let tiling = if accel.modifier == 0 {
                 vk::ImageTiling::LINEAR
@@ -1318,12 +1597,16 @@ fn import_zero_copy_texture(
                 .push_next(&mut external_memory);
             raw_device
                 .create_image(&image_info, None)
-                .map_err(|e| format!("vkCreateImage ({tiling:?} on {gpu_name}) failed: {e:?}"))?
+                .map_err(|e| format!("vkCreateImage ({tiling:?}) failed: {e:?}"))?
         };
 
         static LOGGED_IMPORT_INFO: std::sync::atomic::AtomicBool =
             std::sync::atomic::AtomicBool::new(false);
         if !LOGGED_IMPORT_INFO.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            let gpu_props = raw_instance.get_physical_device_properties(phys_device);
+            let gpu_name = std::ffi::CStr::from_ptr(gpu_props.device_name.as_ptr())
+                .to_string_lossy()
+                .into_owned();
             eprintln!(
                 "[ixo][gpu] True Zero-Copy DMA-BUF direct bind: GPU='{gpu_name}', drm_mod_ext={has_drm_mod}, modifier=0x{:x}, planes={}, stride={}, {}x{}, format={:?}",
                 accel.modifier,
