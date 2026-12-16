@@ -281,11 +281,11 @@
 ### Phase 20: Ixo Userscripts & Micro-Extensions (`ixo://extensions`)
 > **Goal:** Ultra-lightweight (< 1 MB overhead, zero background processes) extensibility supporting `.user.js` userscripts and unpacked Manifest V3 content-script extensions across Linux, Windows, and macOS.
 
-- [ ] **20.1 — Userscript & Unpacked MV3 Content-Script Loader**
-  - [ ] Parse `==UserScript==` metadata (`@name`, `@match`, `@include`, `@exclude`, `@run-at`) and unpacked `manifest.json` (`content_scripts` JS/CSS + URL match patterns)
-  - [ ] Inject matching scripts/styles at document-start via CDP `Page.addScriptToEvaluateOnNewDocument` with per-extension enable/disable toggle
-- [ ] **20.2 — `ixo://extensions` Manager UI**
-  - [ ] Build clean Extensions manager page to install `.user.js` or load unpacked folder, toggle on/off, inspect matched domains, and remove
+- [x] **20.1 — Userscript & Unpacked MV3 Content-Script Loader**
+  - [x] Parse `==UserScript==` metadata (`@name`, `@match`, `@include`, `@exclude`, `@run-at`) and unpacked `manifest.json` (`content_scripts` JS/CSS + URL match patterns)
+  - [x] Inject matching scripts/styles at document-start via CDP `Page.addScriptToEvaluateOnNewDocument` with per-extension enable/disable toggle
+- [x] **20.2 — `ixo://extensions` Manager UI**
+  - [x] Build clean Extensions manager page to install `.user.js` or load unpacked folder, toggle on/off, inspect matched domains, and remove
 
 ---
 

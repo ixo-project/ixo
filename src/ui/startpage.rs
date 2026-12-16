@@ -495,6 +495,8 @@ impl IxoApp {
 
         let pane: Element<'_, Message> = if active_url == "ixo://downloads" {
             self.view_downloads_page()
+        } else if active_url == "ixo://extensions" {
+            self.view_extensions_page()
         } else if active_url == "ixo://history" {
             self.view_history_page()
         } else if active_url == "ixo://settings" {

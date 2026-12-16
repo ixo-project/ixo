@@ -781,6 +781,65 @@ impl IxoApp {
                 self.drawer_anim = None;
                 Task::none()
             }
+            Message::InstallUserscriptFile => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Install Userscript (.user.js)")
+                    .add_filter("Userscript", &["js"])
+                    .pick_file()
+                {
+                    match crate::browser::extensions::ExtensionStore::install_userscript(&path) {
+                        Ok(rec) => {
+                            self.extensions_list =
+                                crate::browser::extensions::ExtensionStore::snapshot();
+                            self.extensions_status_msg = Some(format!(
+                                "Installed '{}' — reload matching tabs to apply.",
+                                rec.name
+                            ));
+                        }
+                        Err(e) => {
+                            self.extensions_status_msg = Some(e);
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::InstallUnpackedExtension => {
+                if let Some(dir) = rfd::FileDialog::new()
+                    .set_title("Load Unpacked Extension (folder with manifest.json)")
+                    .pick_folder()
+                {
+                    match crate::browser::extensions::ExtensionStore::install_unpacked_mv3(&dir) {
+                        Ok(rec) => {
+                            self.extensions_list =
+                                crate::browser::extensions::ExtensionStore::snapshot();
+                            self.extensions_status_msg = Some(format!(
+                                "Loaded '{}' (MV3) — reload matching tabs to apply.",
+                                rec.name
+                            ));
+                        }
+                        Err(e) => {
+                            self.extensions_status_msg = Some(e);
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::ToggleExtension(id, enabled) => {
+                crate::browser::extensions::ExtensionStore::toggle(&id, enabled);
+                self.extensions_list = crate::browser::extensions::ExtensionStore::snapshot();
+                self.extensions_status_msg = Some(if enabled {
+                    "Extension enabled — reload matching tabs to apply.".to_string()
+                } else {
+                    "Extension disabled — reload matching tabs to apply.".to_string()
+                });
+                Task::none()
+            }
+            Message::RemoveExtension(id) => {
+                crate::browser::extensions::ExtensionStore::remove(&id);
+                self.extensions_list = crate::browser::extensions::ExtensionStore::snapshot();
+                self.extensions_status_msg = Some("Extension removed.".to_string());
+                Task::none()
+            }
             Message::WebPanelViewport(inp) => {
                 self.last_activity_at = Instant::now();
                 let mods = self.cef_modifiers();
@@ -908,6 +967,8 @@ impl IxoApp {
                 self.download_menu_id = None;
                 if url == "ixo://settings" {
                     self.settings_is_default_browser = super::app::check_is_default_browser();
+                } else if url == "ixo://extensions" {
+                    self.extensions_list = crate::browser::extensions::ExtensionStore::snapshot();
                 }
                 self.open_tab_with_url(&url);
                 Task::none()

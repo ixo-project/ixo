@@ -2099,6 +2099,7 @@ impl IxoApp {
             row_btn("History", "Ctrl+H", Message::ToggleHistoryDrawer),
             row_btn("Bookmarks", "Ctrl+Shift+O", Message::ToggleBookmarksDrawer),
             row_btn("Downloads", "Ctrl+J", Message::OpenInternalPage("ixo://downloads".to_string())),
+            row_btn("Extensions", "", Message::OpenInternalPage("ixo://extensions".to_string())),
             row_btn("Passwords", "", Message::TogglePasswordsDrawer),
             divider(),
             row_btn("Find in Page...", "Ctrl+F", Message::OpenFindBar),
@@ -3060,5 +3061,224 @@ impl IxoApp {
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
+    }
+
+    /// Full-page internal Extensions & Userscripts Manager (`ixo://extensions`).
+    pub(super) fn view_extensions_page(&self) -> Element<'_, Message> {
+        let p = self.palette();
+        let accent = self.ui_accent();
+
+        let install_js_btn = button(text("Install .user.js").size(12.5).color(Color::WHITE))
+            .on_press(Message::InstallUserscriptFile)
+            .padding([8, 14])
+            .style(move |_, status| button::Style {
+                background: Some(Background::Color(if matches!(
+                    status,
+                    button::Status::Hovered | button::Status::Pressed
+                ) {
+                    Color::from_rgba(accent.r, accent.g, accent.b, 0.88)
+                } else {
+                    accent
+                })),
+                border: Border {
+                    radius: 8.0.into(),
+                    ..Border::default()
+                },
+                ..button::Style::default()
+            });
+
+        let load_unpacked_btn = button(text("Load Unpacked (MV3)").size(12.5).color(p.text))
+            .on_press(Message::InstallUnpackedExtension)
+            .padding([8, 14])
+            .style(move |_, status| {
+                let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: Some(Background::Color(if hov {
+                        p.surface_hover
+                    } else {
+                        p.pill_bg
+                    })),
+                    border: Border {
+                        color: if hov { accent } else { p.border },
+                        width: 1.0,
+                        radius: 8.0.into(),
+                    },
+                    ..button::Style::default()
+                }
+            });
+
+        let header: Element<'_, Message> = if self.window_width < 760.0 {
+            column![
+                text("Extensions").size(24).color(p.text),
+                row![install_js_btn, load_unpacked_btn].spacing(8),
+            ]
+            .spacing(10)
+            .into()
+        } else {
+            row![
+                text("Extensions").size(24).color(p.text),
+                Space::new().width(Length::Fill),
+                install_js_btn,
+                load_unpacked_btn,
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into()
+        };
+
+        let mut list = column![].spacing(10);
+        if self.extensions_list.is_empty() {
+            list = list.push(
+                container(
+                    column![
+                        text("No extensions or userscripts installed yet.")
+                            .size(14.5)
+                            .color(p.text),
+                        text("Install any .user.js userscript or load an unpacked Manifest V3 folder (content_scripts). Runs with zero background processes and < 1 MB RAM overhead.")
+                            .size(12.5)
+                            .color(p.text_muted),
+                    ]
+                    .spacing(6),
+                )
+                .padding(24)
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(p.card)),
+                    border: Border {
+                        color: p.border,
+                        width: 1.0,
+                        radius: 12.0.into(),
+                    },
+                    ..container::Style::default()
+                }),
+            );
+        } else {
+            for ext in &self.extensions_list {
+                let id_toggle = ext.id.clone();
+                let id_remove = ext.id.clone();
+                let kind_label = match ext.kind {
+                    crate::browser::extensions::ExtensionKind::Userscript => "Userscript",
+                    crate::browser::extensions::ExtensionKind::UnpackedMv3 => "MV3",
+                };
+                let matches_txt = ext.matched_summary();
+                let desc = if ext.description.trim().is_empty() {
+                    format!("Matches: {matches_txt}")
+                } else {
+                    format!("{} · Matches: {}", ext.description.trim(), matches_txt)
+                };
+                let enabled = ext.enabled;
+
+                let card = container(
+                    row![
+                        column![
+                            row![
+                                text(ext.name.clone()).size(14).color(p.text),
+                                text(format!("v{}", ext.version)).size(11.5).color(p.text_muted),
+                                container(text(kind_label).size(10.0).color(accent))
+                                    .padding([2, 6])
+                                    .style(move |_| container::Style {
+                                        background: Some(Background::Color(Color::from_rgba(
+                                            accent.r, accent.g, accent.b, 0.14,
+                                        ))),
+                                        border: Border {
+                                            radius: 5.0.into(),
+                                            ..Border::default()
+                                        },
+                                        ..container::Style::default()
+                                    }),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                            text(desc).size(12).color(p.text_muted),
+                        ]
+                        .spacing(4)
+                        .width(Length::Fill),
+                        iced::widget::toggler(enabled)
+                            .on_toggle(move |v| Message::ToggleExtension(id_toggle.clone(), v))
+                            .size(18.0),
+                        button(text("Remove").size(12).color(Color::from_rgb(0.95, 0.42, 0.42)))
+                            .on_press(Message::RemoveExtension(id_remove))
+                            .padding([6, 10])
+                            .style(move |_, status| button::Style {
+                                background: Some(Background::Color(if matches!(
+                                    status,
+                                    button::Status::Hovered
+                                ) {
+                                    Color::from_rgba(0.92, 0.28, 0.28, 0.16)
+                                } else {
+                                    Color::TRANSPARENT
+                                })),
+                                border: Border {
+                                    color: p.border,
+                                    width: 1.0,
+                                    radius: 7.0.into(),
+                                },
+                                ..button::Style::default()
+                            }),
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                )
+                .padding([14, 16])
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(p.card)),
+                    border: Border {
+                        color: p.border,
+                        width: 1.0,
+                        radius: 12.0.into(),
+                    },
+                    ..container::Style::default()
+                });
+                list = list.push(card);
+            }
+        }
+
+        let mut body = column![
+            header,
+            text("Lightweight userscripts (.user.js) & unpacked Manifest V3 content scripts — zero background processes.")
+                .size(12.5)
+                .color(p.text_muted),
+        ]
+        .spacing(12)
+        .padding(if self.window_width < 760.0 { 16 } else { 32 })
+        .width(Length::Fill)
+        .max_width(860);
+
+        if let Some(ref msg) = self.extensions_status_msg {
+            body = body.push(
+                container(text(msg.clone()).size(12).color(accent))
+                    .padding([8, 12])
+                    .width(Length::Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba(
+                            accent.r, accent.g, accent.b, 0.10,
+                        ))),
+                        border: Border {
+                            color: Color::from_rgba(accent.r, accent.g, accent.b, 0.30),
+                            width: 1.0,
+                            radius: 8.0.into(),
+                        },
+                        ..container::Style::default()
+                    }),
+            );
+        }
+
+        body = body.push(
+            scrollable(list)
+                .direction(Self::slim_scrollbar_dir())
+                .style(Self::slim_scrollbar_style(p.is_light))
+                .height(Length::Fill),
+        );
+
+        container(body)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.page_bg)),
+                ..container::Style::default()
+            })
+            .into()
     }
 }
