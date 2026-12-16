@@ -1,7 +1,7 @@
 mod cdp_mem;
 mod efficiency;
 mod page_icon;
-pub use efficiency::set_efficiency_mode;
+pub use efficiency::{process_tree_memory_bytes, set_efficiency_mode};
 #[cfg(windows)]
 mod win_toast;
 
