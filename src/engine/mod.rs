@@ -1727,42 +1727,6 @@ static DEVTOOLS_REGS: OnceLock<Mutex<std::collections::HashMap<u64, SendRegistra
 
 static DEVTOOLS_MSG_ID: AtomicU64 = AtomicU64::new(1000);
 
-const WORKER_NOTIF_BRIDGE_JS: &str = r#"(function(){
-    if (self.__ixoWorkerNotifHooked) return;
-    self.__ixoWorkerNotifHooked = true;
-    const nativeLog = (typeof console !== 'undefined' && typeof console.log === 'function')
-        ? console.log.bind(console)
-        : function() {};
-    function emit(title, options) {
-        const t = String(title || '');
-        const b = options && options.body ? String(options.body) : '';
-        if (!t) return;
-        try {
-            nativeLog('__IXO_NOTIF_SHOW__:' + JSON.stringify({
-                host: (self.location && self.location.hostname) ? self.location.hostname : '',
-                title: t,
-                body: b
-            }));
-        } catch (_) {}
-    }
-    if (typeof ServiceWorkerRegistration !== 'undefined' && ServiceWorkerRegistration.prototype) {
-        try {
-            ServiceWorkerRegistration.prototype.showNotification = function(title, options) {
-                emit(title, options);
-                return Promise.resolve();
-            };
-        } catch (_) {}
-    }
-    if (self.registration) {
-        try {
-            self.registration.showNotification = function(title, options) {
-                emit(title, options);
-                return Promise.resolve();
-            };
-        } catch (_) {}
-    }
-})();"#;
-
 fn dispatch_web_notification_payload(payload: &str) {
     #[derive(serde::Deserialize)]
     struct WebNotif {
@@ -1776,13 +1740,6 @@ fn dispatch_web_notification_payload(payload: &str) {
         let perm = prefs.permission(&n.host, SitePermissionKind::Notifications);
         if !n.title.is_empty() && perm == PermissionState::Allow {
             show_desktop_notification(&n.title, &n.body, &n.host);
-        } else {
-            eprintln!(
-                "[ixo][notify] suppressed for host='{}' perm={:?} title_empty={}",
-                n.host,
-                perm,
-                n.title.is_empty()
-            );
         }
     }
 }
@@ -1790,72 +1747,7 @@ fn dispatch_web_notification_payload(payload: &str) {
 wrap_dev_tools_message_observer! {
     struct IxoDevToolsObserver;
 
-    impl DevToolsMessageObserver {
-        fn on_dev_tools_message(
-            &self,
-            browser: Option<&mut Browser>,
-            message: Option<&[u8]>,
-        ) -> c_int {
-            let Some(bytes) = message else { return 0; };
-            let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes) else {
-                return 0;
-            };
-            let Some(method) = v.get("method").and_then(|m| m.as_str()) else {
-                return 0;
-            };
-            match method {
-                "Target.attachedToTarget" => {
-                    let ttype = v
-                        .pointer("/params/targetInfo/type")
-                        .and_then(|t| t.as_str())
-                        .unwrap_or("");
-                    if matches!(ttype, "service_worker" | "worker" | "shared_worker") {
-                        if let (Some(sid), Some(host)) = (
-                            v.pointer("/params/sessionId").and_then(|s| s.as_str()),
-                            browser.and_then(|b| b.host()),
-                        ) {
-                            let id1 = DEVTOOLS_MSG_ID.fetch_add(1, Ordering::Relaxed);
-                            let id2 = DEVTOOLS_MSG_ID.fetch_add(1, Ordering::Relaxed);
-                            let enable_msg = serde_json::json!({
-                                "id": id1,
-                                "sessionId": sid,
-                                "method": "Runtime.enable"
-                            })
-                            .to_string();
-                            let eval_msg = serde_json::json!({
-                                "id": id2,
-                                "sessionId": sid,
-                                "method": "Runtime.evaluate",
-                                "params": {
-                                    "expression": WORKER_NOTIF_BRIDGE_JS
-                                }
-                            })
-                            .to_string();
-                            host.send_dev_tools_message(Some(enable_msg.as_bytes()));
-                            host.send_dev_tools_message(Some(eval_msg.as_bytes()));
-                        }
-                    }
-                }
-                "Runtime.consoleAPICalled" => {
-                    // Only handle flattened worker-session console logs here; frame console logs
-                    // are already handled by DisplayHandler::on_console_message.
-                    if v.get("sessionId").is_some() {
-                        if let Some(args) = v.pointer("/params/args").and_then(|a| a.as_array()) {
-                            for arg in args {
-                                if let Some(s) = arg.get("value").and_then(|val| val.as_str()) {
-                                    if let Some(payload) = s.strip_prefix("__IXO_NOTIF_SHOW__:") {
-                                        dispatch_web_notification_payload(payload);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-            0
-        }
-    }
+    impl DevToolsMessageObserver {}
 }
 
 fn install_early_document_scripts(tab_id: u64, host: &BrowserHost) {
@@ -1877,19 +1769,7 @@ fn install_early_document_scripts(tab_id: u64, host: &BrowserHost) {
     })
     .to_string();
     host.send_dev_tools_message(Some(notif_msg.as_bytes()));
-    let attach_msg = serde_json::json!({
-        "id": 2,
-        "method": "Target.setAutoAttach",
-        "params": {
-            "autoAttach": true,
-            "waitForDebuggerOnStart": false,
-            "flatten": true
-        }
-    })
-    .to_string();
-    host.send_dev_tools_message(Some(attach_msg.as_bytes()));
-    // Grant Chromium-level notification permission for sites already allowed in SitePrefsStore
-    // so Service Workers and native APIs also observe 'granted'.
+    // Grant Chromium-level notification permission for sites already allowed in SitePrefsStore.
     let store = SitePrefsStore::load();
     for (site_host, pref) in &store.sites {
         if pref.permissions.get(&SitePermissionKind::Notifications)
