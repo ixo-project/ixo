@@ -3035,6 +3035,19 @@ impl IxoApp {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        struct ViewTimer(Option<Instant>);
+        impl Drop for ViewTimer {
+            fn drop(&mut self) {
+                if let Some(t0) = self.0 {
+                    crate::ui::viewport::record_view_sample(t0.elapsed().as_micros() as u64);
+                }
+            }
+        }
+        let _view_timer = ViewTimer(if crate::ui::viewport::perf_log_enabled() {
+            Some(Instant::now())
+        } else {
+            None
+        });
         if !self.config.general.onboarding_completed {
             return self.view_onboarding();
         }

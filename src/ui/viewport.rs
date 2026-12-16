@@ -5,7 +5,7 @@ use iced::keyboard;
 use iced::mouse;
 use iced::wgpu;
 use iced::widget::shader::{self, Action, Pipeline, Primitive, Program};
-use iced::{Element, Event, Length, Rectangle};
+use iced::{window, Element, Event, Length, Rectangle};
 
 use crate::engine::{AcceleratedFrame, DirectInputHandle, FrameBuffer};
 
@@ -171,41 +171,77 @@ impl TabGpuEntry {
     }
 }
 
-fn perf_log_enabled() -> bool {
+pub fn perf_log_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("IXO_PERF_LOG").is_some())
+}
+
+static PERF_ZC_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PERF_ZC_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PERF_ZC_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PERF_REDRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PERF_VIEWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PERF_VIEW_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn record_view_sample(elapsed_us: u64) {
+    if !perf_log_enabled() {
+        return;
+    }
+    use std::sync::atomic::Ordering;
+    PERF_VIEWS.fetch_add(1, Ordering::Relaxed);
+    PERF_VIEW_US.fetch_add(elapsed_us, Ordering::Relaxed);
+}
+
+fn maybe_flush_perf_log() {
+    use std::sync::atomic::Ordering;
+    static LAST_PRINT: std::sync::OnceLock<std::sync::Mutex<std::time::Instant>> =
+        std::sync::OnceLock::new();
+    let mu = LAST_PRINT.get_or_init(|| std::sync::Mutex::new(std::time::Instant::now()));
+    if let Ok(mut last) = mu.try_lock() {
+        let dt = last.elapsed().as_secs_f64();
+        if dt >= 1.0 {
+            let zc = PERF_ZC_FRAMES.swap(0, Ordering::Relaxed);
+            let hits = PERF_ZC_HITS.swap(0, Ordering::Relaxed);
+            let us = PERF_ZC_US.swap(0, Ordering::Relaxed);
+            let redraws = PERF_REDRAWS.swap(0, Ordering::Relaxed);
+            let views = PERF_VIEWS.swap(0, Ordering::Relaxed);
+            let view_us = PERF_VIEW_US.swap(0, Ordering::Relaxed);
+            let cef_paints = crate::engine::take_cef_paint_count();
+            *last = std::time::Instant::now();
+            if zc > 0 || cef_paints > 0 || redraws > 15 {
+                let cef_fps = cef_paints as f64 / dt;
+                let zc_fps = zc as f64 / dt;
+                let redraw_fps = redraws as f64 / dt;
+                let view_fps = views as f64 / dt;
+                let avg_prepare_us = us / zc.max(1);
+                let avg_view_us = view_us / views.max(1);
+                eprintln!(
+                    "[ixo][perf] cef_fps={cef_fps:.1} zc_fps={zc_fps:.1} redraw_fps={redraw_fps:.1} view_fps={view_fps:.1}({avg_view_us}us) dmabuf_hit={hits}/{zc} prepare_us={avg_prepare_us}"
+                );
+            }
+        }
+    }
+}
+
+fn record_redraw_sample() {
+    if !perf_log_enabled() {
+        return;
+    }
+    PERF_REDRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    maybe_flush_perf_log();
 }
 
 fn record_perf_sample(hit: bool, elapsed_us: u64) {
     if !perf_log_enabled() {
         return;
     }
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static FRAMES: AtomicU64 = AtomicU64::new(0);
-    static HITS: AtomicU64 = AtomicU64::new(0);
-    static TOTAL_US: AtomicU64 = AtomicU64::new(0);
-    static LAST_PRINT: std::sync::OnceLock<std::sync::Mutex<std::time::Instant>> =
-        std::sync::OnceLock::new();
-    let f = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    use std::sync::atomic::Ordering;
+    PERF_ZC_FRAMES.fetch_add(1, Ordering::Relaxed);
     if hit {
-        HITS.fetch_add(1, Ordering::Relaxed);
+        PERF_ZC_HITS.fetch_add(1, Ordering::Relaxed);
     }
-    TOTAL_US.fetch_add(elapsed_us, Ordering::Relaxed);
-    let mu = LAST_PRINT.get_or_init(|| std::sync::Mutex::new(std::time::Instant::now()));
-    if let Ok(mut last) = mu.try_lock() {
-        let dt = last.elapsed().as_secs_f64();
-        if dt >= 1.0 {
-            let frames = FRAMES.swap(0, Ordering::Relaxed).max(f);
-            let hits = HITS.swap(0, Ordering::Relaxed);
-            let us = TOTAL_US.swap(0, Ordering::Relaxed);
-            *last = std::time::Instant::now();
-            let fps = frames as f64 / dt;
-            let avg_us = us / frames.max(1);
-            eprintln!(
-                "[ixo][perf] zero_copy_fps={fps:.1} dmabuf_cache_hit={hits}/{frames} avg_prepare_us={avg_us}"
-            );
-        }
-    }
+    PERF_ZC_US.fetch_add(elapsed_us, Ordering::Relaxed);
+    maybe_flush_perf_log();
 }
 
 pub struct CefGpuPipeline {
@@ -433,7 +469,7 @@ impl CefGpuPipeline {
                                 });
                                 if existing.tex_size != (w, h) {
                                     existing.dmabuf_ring.clear();
-                                } else if existing.dmabuf_ring.len() >= 6 {
+                                } else if existing.dmabuf_ring.len() >= 12 {
                                     existing.dmabuf_ring.remove(0);
                                 }
                                 existing.dmabuf_ring.push((key, tex, bg));
@@ -822,6 +858,7 @@ impl Primitive for CefPrimitive {
         bounds: &Rectangle,
         _viewport: &shader::Viewport,
     ) {
+        record_redraw_sample();
         if let Some(ref fb) = self.frame {
             pipeline.upload_if_needed(
                 device,
@@ -925,6 +962,8 @@ pub struct ViewportState {
     scroll_rem_x: f32,
     scroll_rem_y: f32,
     last_wheel_sent: Option<std::time::Instant>,
+    last_drawn_gen: u64,
+    active_until: Option<std::time::Instant>,
 }
 
 impl Default for ViewportState {
@@ -938,6 +977,8 @@ impl Default for ViewportState {
             scroll_rem_x: 0.0,
             scroll_rem_y: 0.0,
             last_wheel_sent: None,
+            last_drawn_gen: 0,
+            active_until: None,
         }
     }
 }
@@ -1129,8 +1170,24 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
         }
 
         let mut captured = false;
+        let mut request_redraw = false;
 
         match event {
+            Event::Window(window::Event::RedrawRequested(_)) => {
+                crate::engine::pump_cef_burst();
+                let now = std::time::Instant::now();
+                let cur_gen = crate::engine::cef_frame_generation();
+                if cur_gen != state.last_drawn_gen {
+                    state.last_drawn_gen = cur_gen;
+                    state.active_until = Some(now + std::time::Duration::from_millis(280));
+                    crate::engine::extend_fast_draw_until(220);
+                }
+                if state.active_until.is_some_and(|until| now < until) {
+                    request_redraw = true;
+                } else {
+                    state.active_until = None;
+                }
+            }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 if let Some(pos) = cursor.position_in(bounds) {
                     let x = pos.x.round() as i32;
@@ -1271,6 +1328,10 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                             if !self.ctrl_held {
                                 if let Some(ref di) = self.direct_input {
                                     di.send_mouse_wheel(x, y, dx, dy, self.cef_modifiers);
+                                    state.active_until =
+                                        Some(now + std::time::Duration::from_millis(450));
+                                    crate::engine::extend_fast_draw_until(360);
+                                    request_redraw = true;
                                 } else {
                                     pending.push(ViewportInput::MouseWheel { x, y, dx, dy });
                                 }
@@ -1393,7 +1454,10 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
         }
 
         if pending.is_empty() {
-            if captured {
+            if request_redraw {
+                let act = Action::request_redraw();
+                Some(if captured { act.and_capture() } else { act })
+            } else if captured {
                 Some(Action::capture())
             } else {
                 None
