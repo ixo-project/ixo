@@ -110,6 +110,10 @@ pub struct SidebarConfig {
     pub show_passwords: bool,
     #[serde(default = "default_true")]
     pub show_downloads: bool,
+    #[serde(default = "default_true")]
+    pub show_web_panels: bool,
+    #[serde(default = "default_true")]
+    pub show_scratchpad: bool,
 }
 
 impl Default for SidebarConfig {
@@ -123,6 +127,8 @@ impl Default for SidebarConfig {
             show_history: true,
             show_passwords: true,
             show_downloads: true,
+            show_web_panels: true,
+            show_scratchpad: true,
         }
     }
 }

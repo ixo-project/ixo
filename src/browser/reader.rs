@@ -32,6 +32,123 @@ pub fn format_page_clip(title: &str, url: &str) -> String {
     }
 }
 
+pub fn format_selection_clip(selection: &str, title: &str, url: &str) -> String {
+    let clean_sel = selection.trim();
+    if clean_sel.is_empty() {
+        return format_page_clip(title, url);
+    }
+    let quoted = clean_sel
+        .lines()
+        .map(|l| format!("> {}", l.trim()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let clean_url = url.trim();
+    let clean_title = title.trim();
+    if clean_url.is_empty() {
+        format!("{quoted}\n\n")
+    } else if clean_title.is_empty() {
+        format!("{quoted}\n— {clean_url}\n\n")
+    } else {
+        format!("{quoted}\n— [{clean_title}]({clean_url})\n\n")
+    }
+}
+
+/// Returns `true` only for HTTP(S) pages that look like readable articles or documentation,
+/// excluding internal pages, search results, root web-app homepages, chat/messaging apps,
+/// video/streaming apps, social feeds, email, maps, and interactive web tools.
+pub fn is_reader_eligible_url(url: &str) -> bool {
+    let u = url.trim();
+    let rest = if let Some(r) = u.strip_prefix("https://") {
+        r
+    } else if let Some(r) = u.strip_prefix("http://") {
+        r
+    } else {
+        return false;
+    };
+    let (host_port, path_and_query) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    let host = host_port
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if host.is_empty() || host == "localhost" || host == "127.0.0.1" {
+        return false;
+    }
+
+    let (path, query) = match path_and_query.find('?') {
+        Some(idx) => (&path_and_query[..idx], &path_and_query[idx + 1..]),
+        None => (path_and_query, ""),
+    };
+    let path_lower = path.to_ascii_lowercase();
+    let query_lower = query.to_ascii_lowercase();
+
+    // Reject search result pages across all engines
+    if path_lower == "/search"
+        || path_lower.starts_with("/search/")
+        || path_lower == "/results"
+        || query_lower.starts_with("q=")
+        || query_lower.contains("&q=")
+        || query_lower.starts_with("search_query=")
+        || query_lower.contains("&search_query=")
+    {
+        return false;
+    }
+
+    // Reject root homepages with no article/doc path (e.g. https://site.com/)
+    let trimmed_path = path_lower.trim_matches('/');
+    if trimmed_path.is_empty() {
+        return false;
+    }
+
+    // Reject interactive web-app hosts (messaging, video, social, mail, design, maps, meetings)
+    const NON_ARTICLE_DOMAINS: &[&str] = &[
+        "whatsapp.com",
+        "telegram.org",
+        "discord.com",
+        "slack.com",
+        "youtube.com",
+        "youtu.be",
+        "twitch.tv",
+        "netflix.com",
+        "spotify.com",
+        "music.youtube.com",
+        "instagram.com",
+        "tiktok.com",
+        "facebook.com",
+        "messenger.com",
+        "x.com",
+        "twitter.com",
+        "mail.google.com",
+        "outlook.live.com",
+        "outlook.office.com",
+        "maps.google.com",
+        "drive.google.com",
+        "docs.google.com",
+        "sheets.google.com",
+        "meet.google.com",
+        "figma.com",
+        "canva.com",
+        "notion.so",
+        "linear.app",
+        "trello.com",
+        "miro.com",
+        "excalidraw.com",
+        "chatgpt.com",
+        "claude.ai",
+        "gemini.google.com",
+        "perplexity.ai",
+    ];
+    for blocked in NON_ARTICLE_DOMAINS {
+        if host == *blocked || host.ends_with(&format!(".{blocked}")) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Returns a self-contained JavaScript snippet that toggles Ixo's built-in
 /// distraction-free Reader Mode overlay on the active document (0 MB extra process RAM).
 pub fn build_reader_toggle_js(default_dark: bool) -> String {
@@ -74,6 +191,14 @@ pub fn build_reader_toggle_js(default_dark: bool) -> String {
 
   var title = (document.querySelector('h1') && document.querySelector('h1').innerText.trim()) || document.title || location.hostname;
   var textLen = (clone.innerText || '').trim().split(/\s+/).filter(Boolean).length;
+  if (textLen < 80) {{
+    var toast = document.createElement('div');
+    toast.textContent = 'Reader Mode works best on article pages';
+    toast.style.cssText = 'position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#181b22;color:#e5e7eb;border:1px solid #3f3f46;border-radius:10px;padding:8px 16px;font:13px Inter,system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,0.4);';
+    document.documentElement.appendChild(toast);
+    setTimeout(function() {{ toast.remove(); }}, 2200);
+    return;
+  }}
   var mins = Math.max(1, Math.round(textLen / 220));
   var domain = location.hostname.replace(/^www\./, '');
 
@@ -220,5 +345,24 @@ mod tests {
         assert!(js_dark.contains("sepia"));
         let js_light = build_reader_toggle_js(false);
         assert!(js_light.contains("theme: 'light'"));
+    }
+
+    #[test]
+    fn test_reader_mode_url_boundaries() {
+        assert!(is_reader_eligible_url("https://doc.rust-lang.org/book/ch01-01-installation.html"));
+        assert!(is_reader_eligible_url("https://en.wikipedia.org/wiki/Rust_(programming_language)"));
+        assert!(!is_reader_eligible_url("ixo://start"));
+        assert!(!is_reader_eligible_url("https://example.com/"));
+        assert!(!is_reader_eligible_url("https://duckduckgo.com/?q=rust"));
+        assert!(!is_reader_eligible_url("https://www.google.com/search?q=ixo"));
+        assert!(!is_reader_eligible_url("https://web.whatsapp.com/"));
+        assert!(!is_reader_eligible_url("https://www.youtube.com/watch?v=123"));
+    }
+
+    #[test]
+    fn test_format_selection_clip() {
+        let out = format_selection_clip("Hello world", "Docs", "https://example.com/docs");
+        assert!(out.starts_with("> Hello world\n"));
+        assert!(out.contains("[Docs](https://example.com/docs)"));
     }
 }

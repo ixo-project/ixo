@@ -534,6 +534,16 @@ impl IxoApp {
                 let _ = self.config.save();
                 Task::none()
             }
+            Message::SettingSidebarToolWebPanels(v) => {
+                self.config.sidebar.show_web_panels = v;
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::SettingSidebarToolScratchpad(v) => {
+                self.config.sidebar.show_scratchpad = v;
+                let _ = self.config.save();
+                Task::none()
+            }
             Message::SettingMinFontSize(sz) => {
                 let clamped = sz.clamp(8, 28);
                 self.config.appearance.min_font_size = clamped;
