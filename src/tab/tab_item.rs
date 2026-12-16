@@ -19,6 +19,10 @@ pub struct Workspace {
     pub color_hex: String,
     #[serde(default = "default_workspace_icon")]
     pub icon: String,
+    #[serde(default)]
+    pub theme_override: Option<String>,
+    #[serde(default)]
+    pub wallpaper_override: Option<String>,
 }
 
 fn default_workspace_color() -> String {
@@ -26,24 +30,32 @@ fn default_workspace_color() -> String {
 }
 
 fn default_workspace_icon() -> String {
-    "home".to_string()
+    "compass".to_string()
 }
 
 pub fn default_workspaces() -> Vec<Workspace> {
-    vec![
-        Workspace {
-            id: DEFAULT_WORKSPACE_ID.to_string(),
-            name: "Personal".to_string(),
-            color_hex: "#f97316".to_string(),
-            icon: "home".to_string(),
-        },
-        Workspace {
-            id: "work".to_string(),
-            name: "Work".to_string(),
-            color_hex: "#3b82f6".to_string(),
-            icon: "briefcase".to_string(),
-        },
-    ]
+    let presets = [
+        (DEFAULT_WORKSPACE_ID, "Personal", "#f97316", "compass"),
+        ("work", "Work", "#3b82f6", "terminal"),
+        ("ws-3", "Study", "#10b981", "book"),
+        ("ws-4", "Gaming", "#a855f7", "gamepad"),
+        ("ws-5", "Media", "#ec4899", "play"),
+        ("ws-6", "Dev", "#06b6d4", "code"),
+        ("ws-7", "Research", "#eab308", "flask"),
+        ("ws-8", "Social", "#f43f5e", "chat"),
+        ("ws-9", "Lab", "#84cc16", "rocket"),
+    ];
+    presets
+        .into_iter()
+        .map(|(id, name, color, icon)| Workspace {
+            id: id.to_string(),
+            name: name.to_string(),
+            color_hex: color.to_string(),
+            icon: icon.to_string(),
+            theme_override: None,
+            wallpaper_override: None,
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

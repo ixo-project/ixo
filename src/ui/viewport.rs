@@ -63,12 +63,15 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VsOut {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let pixel_uv = (in.uv * u.vp_size) / max(u.tex_size, vec2<f32>(1.0, 1.0));
-    if (pixel_uv.x > 1.0 || pixel_uv.y > 1.0) {
+    let slide_x = u.edge_rgb.w;
+    let p = vec2<f32>(in.uv.x * u.vp_size.x - slide_x, in.uv.y * u.vp_size.y);
+    let pixel_uv = p / max(u.tex_size, vec2<f32>(1.0, 1.0));
+    if (pixel_uv.x < 0.0 || pixel_uv.x > 1.0 || pixel_uv.y < 0.0 || pixel_uv.y > 1.0) {
         return vec4<f32>(u.edge_rgb.rgb, 1.0);
     }
     let c = textureSample(cef_tex, cef_sampler, pixel_uv);
-    return vec4<f32>(c.rgb, 1.0);
+    let fade = 1.0 - clamp(abs(slide_x) / 260.0, 0.0, 0.28);
+    return vec4<f32>(c.rgb * fade, 1.0);
 }
 "#;
 
@@ -91,7 +94,19 @@ impl UniformBytes {
     }
 }
 
-fn encode_edge_rgb(edge_rgb: [f32; 3], is_srgb: bool) -> [f32; 4] {
+static WORKSPACE_SLIDE_PX: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+#[inline]
+pub fn set_workspace_slide_offset_px(px: f32) {
+    WORKSPACE_SLIDE_PX.store(px.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+#[inline]
+fn workspace_slide_offset_px() -> f32 {
+    f32::from_bits(WORKSPACE_SLIDE_PX.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+fn encode_edge_rgb(edge_rgb: [f32; 3], is_srgb: bool, slide_px: f32) -> [f32; 4] {
     if is_srgb {
         fn srgb_to_linear(c: f32) -> f32 {
             if c <= 0.04045 {
@@ -104,10 +119,10 @@ fn encode_edge_rgb(edge_rgb: [f32; 3], is_srgb: bool) -> [f32; 4] {
             srgb_to_linear(edge_rgb[0]),
             srgb_to_linear(edge_rgb[1]),
             srgb_to_linear(edge_rgb[2]),
-            1.0,
+            slide_px,
         ]
     } else {
-        [edge_rgb[0], edge_rgb[1], edge_rgb[2], 1.0]
+        [edge_rgb[0], edge_rgb[1], edge_rgb[2], slide_px]
     }
 }
 
@@ -156,6 +171,7 @@ struct TabGpuEntry {
     edge_rgb: [f32; 3],
     last_vp_size: (f32, f32),
     last_edge_rgb: [f32; 3],
+    last_slide_px: f32,
     last_used: u64,
 }
 
@@ -366,22 +382,24 @@ impl CefGpuPipeline {
         fb_arc: &Arc<Mutex<FrameBuffer>>,
     ) {
         let zero_copy = crate::engine::is_zero_copy_gpu_enabled();
+        let slide_px = workspace_slide_offset_px();
         let Ok(mut fb) = fb_arc.lock() else {
             return;
         };
         if zero_copy {
             let Some(accel) = fb.accelerated.take() else {
-                // Still update viewport uniform if we already have an imported texture for this tab
+                // Still update viewport uniform if size or workspace slide offset changed
                 if let Some(entry) = self.tabs.get_mut(&tab_id) {
                     entry.last_used = self.use_counter;
-                    if entry.last_vp_size != vp_size {
+                    if entry.last_vp_size != vp_size || (entry.last_slide_px - slide_px).abs() > 0.01 {
                         let u = UniformBytes {
                             vp_size: [vp_size.0.max(1.0), vp_size.1.max(1.0)],
                             tex_size: [entry.tex_size.0 as f32, entry.tex_size.1 as f32],
-                            edge_rgb: [entry.edge_rgb[0], entry.edge_rgb[1], entry.edge_rgb[2], 1.0],
+                            edge_rgb: encode_edge_rgb(entry.edge_rgb, entry.tex_format.is_srgb(), slide_px),
                         };
                         queue.write_buffer(&entry.uniform_buf, 0, u.as_bytes());
                         entry.last_vp_size = vp_size;
+                        entry.last_slide_px = slide_px;
                     }
                 }
                 return;
@@ -424,9 +442,10 @@ impl CefGpuPipeline {
                             existing.last_used = self.use_counter;
                             let dirty = existing.tex_size != (w, h)
                                 || existing.last_vp_size != vp_size
-                                || existing.last_edge_rgb != edge_rgb;
+                                || existing.last_edge_rgb != edge_rgb
+                                || (existing.last_slide_px - slide_px).abs() > 0.01;
                             if dirty {
-                                let edge = encode_edge_rgb(edge_rgb, desired_format.is_srgb());
+                                let edge = encode_edge_rgb(edge_rgb, desired_format.is_srgb(), slide_px);
                                 let u = UniformBytes {
                                     vp_size: [vp_size.0.max(1.0), vp_size.1.max(1.0)],
                                     tex_size: [w as f32, h as f32],
@@ -437,6 +456,7 @@ impl CefGpuPipeline {
                                 existing.last_vp_size = vp_size;
                                 existing.last_edge_rgb = edge_rgb;
                                 existing.edge_rgb = edge_rgb;
+                                existing.last_slide_px = slide_px;
                             }
                             if let Some(start) = t0 {
                                 record_perf_sample(true, start.elapsed().as_micros() as u64);
@@ -478,9 +498,10 @@ impl CefGpuPipeline {
                                 existing.last_used = self.use_counter;
                                 let dirty = existing.tex_size != (w, h)
                                     || existing.last_vp_size != vp_size
-                                    || existing.last_edge_rgb != edge_rgb;
+                                    || existing.last_edge_rgb != edge_rgb
+                                    || (existing.last_slide_px - slide_px).abs() > 0.01;
                                 if dirty {
-                                    let edge = encode_edge_rgb(edge_rgb, desired_format.is_srgb());
+                                    let edge = encode_edge_rgb(edge_rgb, desired_format.is_srgb(), slide_px);
                                     let u = UniformBytes {
                                         vp_size: [vp_size.0.max(1.0), vp_size.1.max(1.0)],
                                         tex_size: [w as f32, h as f32],
@@ -491,6 +512,7 @@ impl CefGpuPipeline {
                                     existing.last_vp_size = vp_size;
                                     existing.last_edge_rgb = edge_rgb;
                                     existing.edge_rgb = edge_rgb;
+                                    existing.last_slide_px = slide_px;
                                 }
                             } else {
                                 let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -517,7 +539,7 @@ impl CefGpuPipeline {
                                         },
                                     ],
                                 });
-                                let edge = encode_edge_rgb(edge_rgb, desired_format.is_srgb());
+                                let edge = encode_edge_rgb(edge_rgb, desired_format.is_srgb(), slide_px);
                                 let u = UniformBytes {
                                     vp_size: [vp_size.0.max(1.0), vp_size.1.max(1.0)],
                                     tex_size: [w as f32, h as f32],
@@ -572,6 +594,7 @@ impl CefGpuPipeline {
                                         edge_rgb,
                                         last_vp_size: vp_size,
                                         last_edge_rgb: edge_rgb,
+                                        last_slide_px: slide_px,
                                         last_used: self.use_counter,
                                     },
                                 );
@@ -597,7 +620,8 @@ impl CefGpuPipeline {
                     let (uniform_buf, uniform_dirty) = if let Some(existing) = self.tabs.remove(&tab_id) {
                         let dirty = existing.tex_size != (w, h)
                             || existing.last_vp_size != vp_size
-                            || existing.last_edge_rgb != edge_rgb;
+                            || existing.last_edge_rgb != edge_rgb
+                            || (existing.last_slide_px - slide_px).abs() > 0.01;
                         (existing.uniform_buf, dirty)
                     } else {
                         (
@@ -629,7 +653,7 @@ impl CefGpuPipeline {
                         ],
                     });
                     if uniform_dirty {
-                        let edge = encode_edge_rgb(edge_rgb, desired_format.is_srgb());
+                        let edge = encode_edge_rgb(edge_rgb, desired_format.is_srgb(), slide_px);
                         let u = UniformBytes {
                             vp_size: [vp_size.0.max(1.0), vp_size.1.max(1.0)],
                             tex_size: [w as f32, h as f32],
@@ -653,6 +677,7 @@ impl CefGpuPipeline {
                             edge_rgb,
                             last_vp_size: vp_size,
                             last_edge_rgb: edge_rgb,
+                            last_slide_px: slide_px,
                             last_used: self.use_counter,
                         },
                     );
@@ -748,6 +773,7 @@ impl CefGpuPipeline {
                     edge_rgb: fb.edge_rgb,
                     last_vp_size: (0.0, 0.0),
                     last_edge_rgb: [-1.0, -1.0, -1.0],
+                    last_slide_px: 0.0,
                     last_used: self.use_counter,
                 },
             );
@@ -803,24 +829,9 @@ impl CefGpuPipeline {
             if needs_create
                 || entry.last_vp_size != vp_size
                 || entry.last_edge_rgb != entry.edge_rgb
+                || (entry.last_slide_px - slide_px).abs() > 0.01
             {
-                let edge = if self.tex_format.is_srgb() {
-                    fn srgb_to_linear(c: f32) -> f32 {
-                        if c <= 0.04045 {
-                            c / 12.92
-                        } else {
-                            ((c + 0.055) / 1.055).powf(2.4)
-                        }
-                    }
-                    [
-                        srgb_to_linear(entry.edge_rgb[0]),
-                        srgb_to_linear(entry.edge_rgb[1]),
-                        srgb_to_linear(entry.edge_rgb[2]),
-                        1.0,
-                    ]
-                } else {
-                    [entry.edge_rgb[0], entry.edge_rgb[1], entry.edge_rgb[2], 1.0]
-                };
+                let edge = encode_edge_rgb(entry.edge_rgb, self.tex_format.is_srgb(), slide_px);
                 let u = UniformBytes {
                     vp_size: [vp_size.0.max(1.0), vp_size.1.max(1.0)],
                     tex_size: [entry.tex_size.0 as f32, entry.tex_size.1 as f32],
@@ -829,6 +840,7 @@ impl CefGpuPipeline {
                 queue.write_buffer(&entry.uniform_buf, 0, u.as_bytes());
                 entry.last_vp_size = vp_size;
                 entry.last_edge_rgb = entry.edge_rgb;
+                entry.last_slide_px = slide_px;
             }
         }
     }

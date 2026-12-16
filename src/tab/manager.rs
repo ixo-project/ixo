@@ -47,10 +47,31 @@ impl TabManager {
             .collect()
     }
 
-    pub fn set_workspaces(&mut self, workspaces: Vec<Workspace>, active_id: String) {
-        if !workspaces.is_empty() {
-            self.workspaces = workspaces;
+    pub fn set_workspaces(&mut self, mut workspaces: Vec<Workspace>, active_id: String) {
+        if workspaces.is_empty() {
+            workspaces = default_workspaces();
+        } else {
+            // Migrate legacy icon names & pad to 9 lazy Ctrl+1..9 workspaces
+            for (i, ws) in workspaces.iter_mut().enumerate() {
+                if ws.icon == "home" || ws.icon == "briefcase" || ws.icon == "globe" {
+                    let defaults = default_workspaces();
+                    if let Some(d) = defaults.get(i) {
+                        ws.icon = d.icon.clone();
+                    }
+                }
+            }
+            let defaults = default_workspaces();
+            for def in defaults {
+                if workspaces.len() >= 9 {
+                    break;
+                }
+                if !workspaces.iter().any(|w| w.id == def.id) {
+                    workspaces.push(def);
+                }
+            }
+            workspaces.truncate(9);
         }
+        self.workspaces = workspaces;
         if self.workspaces.iter().any(|w| w.id == active_id) {
             self.active_workspace_id = active_id;
         } else if let Some(first) = self.workspaces.first() {
@@ -166,12 +187,39 @@ impl TabManager {
                 color_hex
             },
             icon: if icon.trim().is_empty() {
-                "globe".to_string()
+                "compass".to_string()
             } else {
                 icon
             },
+            theme_override: None,
+            wallpaper_override: None,
         });
         Some(id)
+    }
+
+    pub fn update_workspace_full(
+        &mut self,
+        ws_id: &str,
+        name: String,
+        color_hex: String,
+        icon: String,
+        theme_override: Option<String>,
+        wallpaper_override: Option<String>,
+    ) {
+        if let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == ws_id) {
+            let clean = name.trim();
+            if !clean.is_empty() {
+                ws.name = clean.to_string();
+            }
+            if !color_hex.trim().is_empty() {
+                ws.color_hex = color_hex;
+            }
+            if !icon.trim().is_empty() {
+                ws.icon = icon;
+            }
+            ws.theme_override = theme_override;
+            ws.wallpaper_override = wallpaper_override;
+        }
     }
 
     pub fn update_workspace(&mut self, ws_id: &str, name: String, color_hex: String, icon: String) {
@@ -940,17 +988,27 @@ mod tests {
     #[test]
     fn test_workspace_create_move_and_delete() {
         let mut manager = TabManager::new(5);
+        assert_eq!(manager.workspaces.len(), 9);
         let (t1, _) = manager.create_tab("https://a.example/");
-        let ws_id = manager
-            .create_workspace("Study".into(), "#10b981".into(), "book".into())
-            .expect("should create workspace");
+        let ws3_id = manager.workspaces[2].id.clone();
 
-        manager.move_tab_to_workspace(t1, &ws_id);
-        assert_eq!(manager.get_tab(t1).unwrap().workspace_id, ws_id);
+        manager.update_workspace_full(
+            &ws3_id,
+            "Custom Study".into(),
+            "#10b981".into(),
+            "book".into(),
+            Some("light".into()),
+            Some("bg2".into()),
+        );
+        assert_eq!(manager.workspaces[2].name, "Custom Study");
+        assert_eq!(manager.workspaces[2].theme_override.as_deref(), Some("light"));
 
-        // Deleting Study moves its tabs to the fallback workspace
-        let fallback = manager.delete_workspace(&ws_id).expect("should delete");
+        manager.move_tab_to_workspace(t1, &ws3_id);
+        assert_eq!(manager.get_tab(t1).unwrap().workspace_id, ws3_id);
+
+        // Deleting a workspace moves its tabs to the fallback workspace
+        let fallback = manager.delete_workspace(&ws3_id).expect("should delete");
         assert_eq!(manager.get_tab(t1).unwrap().workspace_id, fallback);
-        assert!(!manager.workspaces.iter().any(|w| w.id == ws_id));
+        assert!(!manager.workspaces.iter().any(|w| w.id == ws3_id));
     }
 }
