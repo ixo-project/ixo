@@ -1,3 +1,4 @@
+pub mod extensions;
 pub mod navigation;
 pub mod turbo_download;
 
