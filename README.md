@@ -16,28 +16,60 @@
 
 ## Highlights
 
-- **Pure-Rust GPU UI (`iced 0.14` + `wgpu 27`):** Every piece of browser chrome (tabs, vertical/horizontal/compact/zen sidebar, URL bar, startpage, popovers, settings, onboarding, and Glance) is rendered natively in Rust.
+- **Pure-Rust GPU UI (`iced 0.14` + `wgpu 27`):** Every piece of browser chrome (tabs, vertical/horizontal/compact/zen sidebar, URL bar, startpage, popovers, settings, onboarding, Command Palette, and Glance) is rendered natively in Rust.
 - **Cross-Platform True Zero-Copy GPU Rendering (`on_accelerated_paint`):**
-  - **Linux:** Direct Vulkan DMA-BUF import (`ash` + `wgpu-hal` with DRM format modifiers).
+  - **Linux:** Direct Vulkan DMA-BUF import (`ash` + `wgpu-hal` with DRM format modifiers + 12-slot per-tab kernel inode ring cache at ~5–6 µs/frame) and zero-`view()` 144Hz frame pacing.
   - **Windows:** Direct DX12 / DXGI shared texture import (`ID3D12Device::OpenSharedHandle`).
   - **macOS:** Direct Metal `IOSurface` texture import.
   - **Built-in Compatibility Kill-Switch:** Experiencing black screens or driver glitches? Toggle **Switch to Compatibility Mode** in `ixo://settings` → *Memory & Performance* (or set `IXO_ZERO_COPY=0`) to switch back to standard CPU-to-GPU `on_paint` (and OpenGL on Windows to save ~60 MB RAM).
+- **Workspaces / Spaces (`Ctrl+1..9`):**
+  - 9 lazy Spaces ready out of the box (0 MB RAM until opened) with **Hyprland-style GPU slide transitions**, automatic hibernation of inactive Space tabs, 9 unique Space icons, per-Space accent color / theme / Startpage wallpaper overrides, exact last-Space session restore, a left-click Space info & quick-jump popover, and a right-click **View All Workspaces** manager.
+- **Supercharged Command Palette (`Ctrl+K`):**
+  - Instant keyboard-first fuzzy search across built-in browser actions, all 9 Spaces, open tabs across Spaces, Web Panels, bookmarks, and history with `↑`/`↓`/`Enter`/`Esc` navigation.
+- **Live Memory & Eco Dashboard ("Free RAM Now"):**
+  - Click the topbar Eco bolt icon for real-time process-tree RAM telemetry (Linux PSS / Windows Working Set), awake vs. sleeping tab counts, Eco Mode toggle, and a 1-click **"Free RAM Now"** button that hibernates idle tabs & inactive Web Panels, trims allocator heap, and reports reclaimed RAM.
+- **Multi-Segment Parallel Downloader:**
+  - Pure-Rust IDM-style multi-connection downloader (`up to 8× streams`) with pause/resume, live speed/ETA, per-segment progress bars, and automatic single-stream fallback.
+- **Web Panels (Slide-Over Side Apps):**
+  - Pin companion web apps to the sidebar with lazy loading, drag-to-resize (up to 75% window width), right-click context menu, and 0 MB sleep.
+- **Built-in Reader Mode & Quick Scratchpad:**
+  - One-click distraction-free **Reader Mode** in the address bar on article/documentation pages (Dark/Sepia/Light themes, `A-`/`A+` font sizing, Serif/Sans toggle, `Esc` exit).
+  - Auto-saved local **Scratchpad** drawer (`scratchpad.md`) with **`+ Clip Page`** and right-click **"Save Selection to Scratchpad"** quote clipping — toggleable from *Customize Sidebar*.
+- **Userscripts & Micro-Extensions (`ixo://extensions`):**
+  - Pure-Rust `.user.js` & unpacked Manifest V3 content-script engine with 1-click `.user.js` web auto-install and a curated 0-MB Discover gallery.
 - **Glance Mode (`Shift + Click`):**
-  - `Shift + Left-Click` any link (or right-click → **Open Link in Glance**) to peek at pages in a frameless, animated floating preview card without cluttering your tab bar.
-  - Floating side action buttons to **Expand to Tab** (promotes the live webview directly into the tab bar with **zero reload**), **Reload**, or **Close** (`Esc` or click outside — immediately frees 100% of preview RAM).
+  - `Shift + Left-Click` any link (or right-click → **Open Link in Glance**) to peek at pages in a frameless, animated floating preview card without cluttering your tab bar, with 1-click **Expand to Tab** (zero reload) or `Esc` to dismiss and free 100% of preview RAM.
 - **Aggressive Tab Hibernation & Power Efficiency:**
   - Automatically unloads inactive tabs above the active-tab limit or after an idle timeout, keeping tabs in the strip at **0 MB** until clicked.
   - **Audio Guard** protects tabs actively playing audio; **Never Hibernate Sites** whitelist protects chosen domains.
-  - **Unfocused Window Auto-Throttle:** Drops background silent tabs to `20 FPS` when unfocused (e.g. inactive workspace) and restores full display refresh rate (`60–144 Hz`) immediately on focus.
+  - **Unfocused Window Auto-Throttle:** Drops background silent tabs to `20 FPS` when unfocused and restores full display refresh rate (`60–144 Hz`) immediately on focus.
   - **Normal / Eco / Auto-Eco on Battery** modes + automatic Windows EcoQoS efficiency mode.
 - **Built-in Content Shield (`adblock-rust`):**
   - Network-layer ad & tracker blocking with per-site toggles and automatic background caching of EasyList & EasyPrivacy filter lists.
 - **Encrypted Local Password Vault & Crash-Safe Storage:**
   - Passwords encrypted with **AES-256-GCM** using a master key stored in the native OS Keyring (Linux Secret Service/KWallet, Windows Credential Manager, macOS Keychain) + **Argon2id** Primary Password hashing and CSV import/export.
-  - History and bookmarks stored in local **SQLite (WAL mode)** (`ixo.db`); session restore persists open tabs, recently closed tabs (`Ctrl+Shift+T`), and window size/maximized state.
-- **Flexible Workspace & Dark Mode:**
-  - **Layouts:** Vertical sidebar, Horizontal top tabs, Compact icon rail, or Hidden (Zen) mode, plus Split View and docked resizable DevTools (`F12`).
+  - History and bookmarks stored in local **SQLite (WAL mode)** (`ixo.db`); session restore persists Spaces, open tabs, recently closed tabs (`Ctrl+Shift+T`), and window size/maximized state.
+- **Flexible Layouts & Native Dark Mode:**
+  - **Layouts:** Vertical sidebar, Horizontal top tabs, Compact icon rail, or Hidden (Zen) mode, plus Split View (`Ctrl+Shift+S`), native HTML5 video fullscreen, native overlay scrollbars, and docked resizable DevTools (`F12`).
   - **Native Dark Scheme:** Automatically advertises `prefers-color-scheme: dark` to websites when Ixo is in dark mode.
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl + K` | Open Command Palette (fuzzy search tabs, Spaces, bookmarks, history & actions) |
+| `Ctrl + 1..9` | Switch Workspace / Space (1–9) with auto-hibernate & slide animation |
+| `Alt + 1..9` | Switch Tab (1–9) within the active Space |
+| `Ctrl + T` / `Ctrl + W` | New Tab / Close Active Tab |
+| `Ctrl + Shift + T` | Reopen Last Closed Tab |
+| `Shift + Click` | Open link in Glance Mode preview |
+| `Ctrl + Shift + S` | Toggle Split View |
+| `Ctrl + B` / `Ctrl + Shift + B` | Toggle Sidebar / Toggle Vertical vs. Horizontal Tabs |
+| `Ctrl + L` / `Ctrl + F` | Focus Address Bar / Find in Page |
+| `Ctrl + J` / `Ctrl + H` / `Ctrl + ,` | Downloads / History / Settings |
+| `F12` | Toggle Developer Tools |
 
 ---
 
@@ -67,7 +99,7 @@ Measured on Windows 11 (RTX 3050 Laptop GPU, 1920×1080 @ 144 Hz, CPU seconds pe
 
 - **Chromium Engine Baseline:** Because Ixo renders webpages with CEF (Chromium 158), a single heavy web app still uses standard Chromium renderer memory. Ixo's RAM advantage comes from its pure-Rust UI, strict renderer caps, `was_hidden` background pausing, and automatic 0 MB tab hibernation across many open tabs.
 - **Zero-Copy Driver Sensitivity:** True zero-copy GPU texture sharing depends on OS/GPU drivers (Vulkan DMA-BUF on Linux, DX12 on Windows, Metal on macOS). If a specific GPU driver exhibits flicker or a blank viewport, switch to **Compatibility Mode** in `ixo://settings` (or launch with `IXO_ZERO_COPY=0`).
-- **Unsigned Beta Binaries:** Pre-release builds are not yet signed with paid Windows EV/OV or Apple Developer ID certificates, so Windows SmartScreen or macOS Gatekeeper may show a first-run warning. Every release includes a `SHA256SUMS.txt` checksum file.
+- **Unsigned Community Binaries:** Release binaries are not yet signed with paid Windows EV/OV or Apple Developer ID certificates, so Windows SmartScreen or macOS Gatekeeper may show a first-run warning. Every release includes a `SHA256SUMS.txt` checksum file.
 
 ---
 
@@ -98,14 +130,14 @@ Download the latest release for your OS from [GitHub Releases](https://github.co
 ### Windows (64-bit)
 
 - **Setup Wizard (recommended):** Download and run `Ixo-Setup-*-x64.exe`. Displays the MIT License agreement, supports per-user or system-wide install, Start Menu shortcuts, Windows Default Apps (`http`/`https`) registration, and a clean uninstaller.
-  - *SmartScreen note:* On unsigned beta builds, click **More info → Run anyway**.
+  - *SmartScreen note:* On unsigned builds, click **More info → Run anyway**.
 - **Portable Archive:** Extract `ixo-*-windows-x86_64-portable.zip` and run `ixo.exe` directly.
 
 ### macOS
 
 1. Download `Ixo-*-macos-*.dmg`.
 2. Open the `.dmg` and drag **Ixo.app** into **Applications**.
-3. If Gatekeeper blocks an unsigned beta build on first launch, right-click **Ixo.app → Open** (or run `xattr -cr /Applications/Ixo.app`).
+3. If Gatekeeper blocks an unsigned build on first launch, right-click **Ixo.app → Open** (or run `xattr -cr /Applications/Ixo.app`).
 
 ---
 
@@ -134,12 +166,13 @@ To build clean-room platform installers locally, see [packaging/README.md](packa
 
 ```text
 src/
+├── browser/           # Navigation, Turbo multi-segment downloader, Reader Mode, Scratchpad, Userscripts/MV3
 ├── config.rs          # TOML configuration & OS-native config paths
-├── engine/            # CEF lifecycle, 3-OS zero-copy OSR, direct input & sandbox
+├── engine/            # CEF lifecycle, 3-OS zero-copy OSR, process-tree RAM telemetry, direct input & sandbox
 ├── filter/            # Native adblock-rust Content Shield & EasyList/EasyPrivacy sync
-├── storage/           # SQLite (history, bookmarks), AES-256-GCM vault, downloads, session
-├── tab/               # Tab manager, groups, LRU hibernation, audio guard & Glance promotion
-└── ui/                # Iced 0.14 UI modules (chrome, startpage, overlays, Glance, settings, viewport)
+├── storage/           # SQLite (history, bookmarks), AES-256-GCM vault, downloads, session & Spaces
+├── tab/               # Tab manager, 9 lazy Spaces, auto-hibernate, audio guard & Glance promotion
+└── ui/                # Iced 0.14 UI modules (chrome, startpage, overlays, Command Palette, Eco Dashboard, viewport)
 vendor/wgpu-hal/       # Minimal wgpu-hal 27 patch enabling Vulkan DMA-BUF DRM modifiers
 packaging/             # Clean-room Linux (.rpm/.deb/.tar.gz/.AppImage), Windows (Inno Setup), macOS (.dmg)
 ```
