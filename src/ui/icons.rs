@@ -69,6 +69,10 @@ pub const ICON_FOLDER_PLUS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" w
 
 pub const ICON_CHECK: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#a1a1aa" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>"##;
 
+pub const ICON_READER: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#a1a1aa" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/><path d="M8 7h8"/><path d="M8 11h6"/></svg>"##;
+
+pub const ICON_SCRATCHPAD: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#a1a1aa" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>"##;
+
 pub const ICON_FILE_IMAGE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="3" fill="#22c55e"/><circle cx="8.5" cy="9" r="2" fill="#ffffff"/><path fill="#ffffff" d="M4.5 18l4.5-5.5 3.2 3.8 2.8-3.3 4.5 5H4.5z"/></svg>"##;
 pub const ICON_FILE_VIDEO: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="3" fill="#ef4444"/><polygon points="10 8 16.5 12 10 16" fill="#ffffff"/></svg>"##;
 pub const ICON_FILE_AUDIO: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="3" fill="#a855f7"/><path fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M10 16V8l6-1.5V14"/><circle cx="8.5" cy="16" r="1.8" fill="#ffffff"/><circle cx="14.5" cy="14.5" r="1.8" fill="#ffffff"/></svg>"##;
