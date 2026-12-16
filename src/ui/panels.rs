@@ -3236,9 +3236,53 @@ impl IxoApp {
 
         let mut body = column![
             header,
-            text("Lightweight userscripts (.user.js) & unpacked Manifest V3 content scripts — zero background processes.")
+            text("Lightweight userscripts (.user.js) & unpacked Manifest V3 content scripts — zero background processes. Clicking any .user.js link on the web auto-installs here.")
                 .size(12.5)
                 .color(p.text_muted),
+            row![
+                text_input("Paste a .user.js URL to install directly…", &self.extensions_url_input)
+                    .on_input(Message::ExtensionUrlInputChanged)
+                    .on_submit(Message::InstallExtensionFromUrl)
+                    .padding([8, 12])
+                    .size(12.5)
+                    .width(Length::Fill)
+                    .style(move |_, status| {
+                        let focused = matches!(status, text_input::Status::Focused { .. });
+                        text_input::Style {
+                            background: Background::Color(p.pill_bg),
+                            border: Border {
+                                color: if focused { accent } else { p.border },
+                                width: 1.0,
+                                radius: 8.0.into(),
+                            },
+                            icon: p.text_muted,
+                            placeholder: p.text_muted,
+                            value: p.text,
+                            selection: Color::from_rgba(accent.r, accent.g, accent.b, 0.35),
+                        }
+                    }),
+                button(text("Install URL").size(12.5).color(p.text))
+                    .on_press(Message::InstallExtensionFromUrl)
+                    .padding([8, 14])
+                    .style(move |_, status| {
+                        let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                        button::Style {
+                            background: Some(Background::Color(if hov {
+                                p.surface_hover
+                            } else {
+                                p.pill_bg
+                            })),
+                            border: Border {
+                                color: if hov { accent } else { p.border },
+                                width: 1.0,
+                                radius: 8.0.into(),
+                            },
+                            ..button::Style::default()
+                        }
+                    }),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
         ]
         .spacing(12)
         .padding(if self.window_width < 760.0 { 16 } else { 32 })
@@ -3264,8 +3308,99 @@ impl IxoApp {
             );
         }
 
+        // Built-in Curated Gallery (1-Click Install, 0 MB idle)
+        let mut gallery = column![
+            Space::new().height(6),
+            text("Discover — 1-Click Built-in Extensions (0 MB idle)")
+                .size(15)
+                .color(p.text),
+        ]
+        .spacing(8);
+
+        for item in crate::browser::extensions::CURATED_EXTENSIONS {
+            let already = self.extensions_list.iter().any(|e| e.id == item.id);
+            let cid = item.id.to_string();
+            let action: Element<'_, Message> = if already {
+                container(text("Installed").size(11.5).color(p.text_muted))
+                    .padding([6, 12])
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(p.pill_bg)),
+                        border: Border {
+                            color: p.border,
+                            width: 1.0,
+                            radius: 7.0.into(),
+                        },
+                        ..container::Style::default()
+                    })
+                    .into()
+            } else {
+                button(text("Install").size(12).color(Color::WHITE))
+                    .on_press(Message::InstallCuratedExtension(cid))
+                    .padding([6, 14])
+                    .style(move |_, status| button::Style {
+                        background: Some(Background::Color(if matches!(
+                            status,
+                            button::Status::Hovered | button::Status::Pressed
+                        ) {
+                            Color::from_rgba(accent.r, accent.g, accent.b, 0.88)
+                        } else {
+                            accent
+                        })),
+                        border: Border {
+                            radius: 7.0.into(),
+                            ..Border::default()
+                        },
+                        ..button::Style::default()
+                    })
+                    .into()
+            };
+
+            gallery = gallery.push(
+                container(
+                    row![
+                        column![
+                            row![
+                                text(item.name).size(13.5).color(p.text),
+                                container(text(item.category).size(10.0).color(p.text_muted))
+                                    .padding([2, 6])
+                                    .style(move |_| container::Style {
+                                        background: Some(Background::Color(p.pill_bg)),
+                                        border: Border {
+                                            radius: 5.0.into(),
+                                            ..Border::default()
+                                        },
+                                        ..container::Style::default()
+                                    }),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                            text(item.description).size(12).color(p.text_muted),
+                        ]
+                        .spacing(4)
+                        .width(Length::Fill),
+                        action,
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                )
+                .padding([12, 16])
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(p.card)),
+                    border: Border {
+                        color: p.border,
+                        width: 1.0,
+                        radius: 12.0.into(),
+                    },
+                    ..container::Style::default()
+                }),
+            );
+        }
+
+        let scroll_content = column![list, gallery].spacing(14).width(Length::Fill);
+
         body = body.push(
-            scrollable(list)
+            scrollable(scroll_content)
                 .direction(Self::slim_scrollbar_dir())
                 .style(Self::slim_scrollbar_style(p.is_light))
                 .height(Length::Fill),

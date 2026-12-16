@@ -840,6 +840,45 @@ impl IxoApp {
                 self.extensions_status_msg = Some("Extension removed.".to_string());
                 Task::none()
             }
+            Message::ExtensionUrlInputChanged(v) => {
+                self.extensions_url_input = v;
+                Task::none()
+            }
+            Message::InstallExtensionFromUrl => {
+                let url = self.extensions_url_input.trim().to_string();
+                if !url.is_empty() {
+                    self.extensions_url_input.clear();
+                    self.extensions_status_msg = Some("Downloading & installing userscript…".to_string());
+                    let tx_c = self.engine_tx.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("ixo-ext-url-install".to_string())
+                        .spawn(move || {
+                            let res =
+                                crate::browser::extensions::ExtensionStore::install_userscript_url(
+                                    &url,
+                                )
+                                .map(|r| r.name);
+                            let _ = tx_c.send(crate::engine::EngineEvent::UserscriptInstalled(res));
+                        });
+                }
+                Task::none()
+            }
+            Message::InstallCuratedExtension(cid) => {
+                match crate::browser::extensions::ExtensionStore::install_curated(&cid) {
+                    Ok(rec) => {
+                        self.extensions_list =
+                            crate::browser::extensions::ExtensionStore::snapshot();
+                        self.extensions_status_msg = Some(format!(
+                            "Installed '{}' — reload open tabs to apply.",
+                            rec.name
+                        ));
+                    }
+                    Err(e) => {
+                        self.extensions_status_msg = Some(e);
+                    }
+                }
+                Task::none()
+            }
             Message::WebPanelViewport(inp) => {
                 self.last_activity_at = Instant::now();
                 let mods = self.cef_modifiers();

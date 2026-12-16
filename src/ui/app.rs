@@ -202,6 +202,9 @@ pub enum Message {
     WebPanelViewport(ViewportInput),
     InstallUserscriptFile,
     InstallUnpackedExtension,
+    ExtensionUrlInputChanged(String),
+    InstallExtensionFromUrl,
+    InstallCuratedExtension(String),
     ToggleExtension(String, bool),
     RemoveExtension(String),
     ToggleBookmarkTreeFolder(String),
@@ -618,6 +621,7 @@ pub struct IxoApp {
     pub(super) resizing_web_panel: bool,
     pub(super) extensions_list: Vec<crate::browser::extensions::ExtensionRecord>,
     pub(super) extensions_status_msg: Option<String>,
+    pub(super) extensions_url_input: String,
     pub(super) bookmarks_search: String,
     pub(super) expanded_bm_folders: HashSet<String>,
     pub(super) history_search: String,
@@ -1415,6 +1419,7 @@ impl IxoApp {
             resizing_web_panel: false,
             extensions_list: crate::browser::extensions::ExtensionStore::snapshot(),
             extensions_status_msg: None,
+            extensions_url_input: String::new(),
             bookmarks_search: String::new(),
             expanded_bm_folders,
             history_search: String::new(),
@@ -2850,6 +2855,14 @@ impl IxoApp {
                 }
                 EngineEvent::OpenInGlance(url) => {
                     self.open_glance(&url);
+                }
+                EngineEvent::UserscriptInstalled(res) => {
+                    self.extensions_list = crate::browser::extensions::ExtensionStore::snapshot();
+                    self.extensions_status_msg = Some(match res {
+                        Ok(name) => format!("Auto-installed '{name}' — reload matching tabs to apply."),
+                        Err(e) => format!("Userscript install failed: {e}"),
+                    });
+                    self.open_tab_with_url("ixo://extensions");
                 }
                 EngineEvent::OpenUrlInNewTab(url) => {
                     if self.config.tabs.switch_to_new_tab {
