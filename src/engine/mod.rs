@@ -550,6 +550,11 @@ pub fn init_platform_env() {
         if std::env::var_os("__NV_DISABLE_EXPLICIT_SYNC").is_none() {
             std::env::set_var("__NV_DISABLE_EXPLICIT_SYNC", "1");
         }
+        // Ensure GTK's OsSettingsProviderGtk::PrefersOverlayScrollbars() returns true
+        // even on KDE Plasma where gtk-overlay-scrolling defaults to 0.
+        if std::env::var_os("GTK_OVERLAY_SCROLLING").is_none() {
+            std::env::set_var("GTK_OVERLAY_SCROLLING", "1");
+        }
         if zero_copy {
             if std::env::var_os("WGPU_BACKEND").is_none() {
                 std::env::set_var("WGPU_BACKEND", "vulkan");
@@ -746,13 +751,11 @@ wrap_app! {
                     Some(&CefString::from("blink-settings")),
                     Some(&CefString::from("overlayScrollbarsEnabled=true")),
                 );
-                #[cfg(target_os = "windows")]
-                let features = "AsyncDns,DnsOverHttps,FluentOverlayScrollbar,OverlayScrollbar,OverlayScrollbarFlashAfterAnyScrollUpdate,OverlayScrollbarFlashWhenMouseEnter,IntensiveWakeUpThrottling";
-                #[cfg(not(target_os = "windows"))]
-                let features = "AsyncDns,DnsOverHttps,OverlayScrollbar,OverlayScrollbarFlashAfterAnyScrollUpdate,OverlayScrollbarFlashWhenMouseEnter,IntensiveWakeUpThrottling";
                 cmd.append_switch_with_value(
                     Some(&CefString::from("enable-features")),
-                    Some(&CefString::from(features)),
+                    Some(&CefString::from(
+                        "AsyncDns,DnsOverHttps,OverlayScrollbar:mode/overlay,OverlayScrollbarFlashWhenMouseEnter,IntensiveWakeUpThrottling",
+                    )),
                 );
                 let doh_template = match cfg.privacy.doh_mode.as_str() {
                     "cloudflare" => Some("https://chrome.cloudflare-dns.com/dns-query"),
@@ -2444,26 +2447,8 @@ wrap_load_handler! {
             );
             let empty = CefString::from("");
             f.execute_java_script(Some(&observer_js), Some(&empty), 0);
-            // Style Chromium Aura scrollbars cleanly (removes classic up/down arrow buttons and
-            // opaque track on Linux/Windows OSR, giving a slim floating pill thumb on transparent track).
-            let scrollbar_js = CefString::from(
-                r#"(function(){
-                    if (!document.getElementById('__ixo_scrollbar')) {
-                        var st = document.createElement('style');
-                        st.id = '__ixo_scrollbar';
-                        st.textContent =
-                            '::-webkit-scrollbar{width:8px;height:8px;background:transparent;}' +
-                            '::-webkit-scrollbar-button{display:none!important;width:0;height:0;}' +
-                            '::-webkit-scrollbar-track{background:transparent;}' +
-                            '::-webkit-scrollbar-track:hover{background:rgba(128,128,128,0.12);}' +
-                            '::-webkit-scrollbar-thumb{background:rgba(155,165,180,0.36);border-radius:999px;border:2px solid transparent;background-clip:content-box;}' +
-                            '::-webkit-scrollbar-thumb:hover{background:rgba(175,185,200,0.68);border:1px solid transparent;background-clip:content-box;}' +
-                            '::-webkit-scrollbar-corner{background:transparent;}';
-                        (document.head || document.documentElement).appendChild(st);
-                    }
-                })();"#,
-            );
-            f.execute_java_script(Some(&scrollbar_js), Some(&empty), 0);
+            // Do NOT inject ::-webkit-scrollbar CSS: Blink's CustomScrollbar::IsOverlayScrollbar()
+            // always returns false, which disables true floating overlay scrollbars.
             for ext_js in crate::browser::extensions::build_injection_scripts_for_url(
                 &url,
                 "document_end",
