@@ -1,3 +1,4 @@
 pub mod navigation;
+pub mod turbo_download;
 
 pub use navigation::{execute_navigation, normalize_url, NavigationAction};

@@ -24,6 +24,7 @@ base64 = "0.22"
 zeroize = "1"
 adblock = { version = "0.13", default-features = false, features = ["embedded-domain-resolver"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
+ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [profile.dev]
 opt-level = 1
