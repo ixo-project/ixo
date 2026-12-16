@@ -891,14 +891,17 @@ impl IxoApp {
                     .favicons
                     .get_cached_handle(&wp.url)
                     .unwrap_or_else(|| self.icons.globe.clone());
-                top_tools = top_tools.push(tool_btn(
-                    icon_h,
-                    self.active_drawer == ActiveDrawer::WebPanel(idx),
-                    Message::ToggleWebPanel(idx),
-                ));
+                top_tools = top_tools.push(
+                    mouse_area(tool_btn(
+                        icon_h,
+                        self.active_drawer == ActiveDrawer::WebPanel(idx),
+                        Message::ToggleWebPanel(idx),
+                    ))
+                    .on_right_press(Message::OpenWebPanelMenu(idx)),
+                );
             }
             top_tools = top_tools.push(tool_btn(
-                self.icons.plus.clone(),
+                self.icons.web_panels.clone(),
                 self.active_drawer == ActiveDrawer::AddWebPanel,
                 Message::ToggleAddWebPanel,
             ));
@@ -1569,14 +1572,18 @@ impl IxoApp {
                 .favicons
                 .get_cached_handle(&wp.url)
                 .unwrap_or_else(|| self.icons.globe.clone());
-            panel_btns.push(footer_btn(
-                icon_h,
-                self.active_drawer == ActiveDrawer::WebPanel(idx),
-                Message::ToggleWebPanel(idx),
-            ));
+            panel_btns.push(
+                mouse_area(footer_btn(
+                    icon_h,
+                    self.active_drawer == ActiveDrawer::WebPanel(idx),
+                    Message::ToggleWebPanel(idx),
+                ))
+                .on_right_press(Message::OpenWebPanelMenu(idx))
+                .into(),
+            );
         }
         panel_btns.push(footer_btn(
-            self.icons.plus.clone(),
+            self.icons.web_panels.clone(),
             self.active_drawer == ActiveDrawer::AddWebPanel,
             Message::ToggleAddWebPanel,
         ));

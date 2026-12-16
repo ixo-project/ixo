@@ -1807,4 +1807,120 @@ impl IxoApp {
                 .into(),
         )
     }
+
+    pub(super) fn view_web_panel_menu(&self, idx: usize) -> Option<Element<'_, Message>> {
+        let wp = self.config.web_panels.get(idx)?;
+        let p = self.palette();
+        let is_open = self.active_drawer == crate::ui::app::ActiveDrawer::WebPanel(idx);
+        let is_live = self.web_panel_views.contains_key(&idx);
+
+        let menu_item = |label: &'static str, msg: Message, danger: bool| {
+            button(
+                text(label)
+                    .size(12.5)
+                    .color(if danger {
+                        Color::from_rgb(0.95, 0.42, 0.42)
+                    } else {
+                        p.text
+                    }),
+            )
+            .on_press(msg)
+            .width(Length::Fill)
+            .padding([7, 12])
+            .style(move |_, status| button::Style {
+                background: if matches!(status, button::Status::Hovered) {
+                    Some(Background::Color(if danger {
+                        Color::from_rgba(0.92, 0.28, 0.28, 0.16)
+                    } else {
+                        p.surface_hover
+                    }))
+                } else {
+                    None
+                },
+                border: Border {
+                    radius: 6.0.into(),
+                    ..Border::default()
+                },
+                ..button::Style::default()
+            })
+        };
+
+        let title = if wp.title.chars().count() > 22 {
+            format!("{}…", wp.title.chars().take(21).collect::<String>())
+        } else {
+            wp.title.clone()
+        };
+
+        let mut col = column![
+            container(text(title).size(11.5).color(p.text_muted)).padding([4, 12]),
+            menu_item(
+                if is_open { "Hide Panel" } else { "Open Panel" },
+                Message::ToggleWebPanel(idx),
+                false,
+            ),
+            menu_item("Reload", Message::ReloadWebPanel(idx), false),
+            menu_item("Open in Full Tab", Message::OpenWebPanelInTab(idx), false),
+        ]
+        .spacing(2);
+
+        if is_live {
+            col = col.push(menu_item(
+                "Sleep Panel (0 MB)",
+                Message::SleepWebPanel(idx),
+                false,
+            ));
+        }
+
+        col = col
+            .push(
+                container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(
+                    move |_| container::Style {
+                        background: Some(Background::Color(p.divider)),
+                        ..container::Style::default()
+                    },
+                ),
+            )
+            .push(menu_item(
+                "Remove Panel",
+                Message::RemoveWebPanel(idx),
+                true,
+            ));
+
+        let card = container(col.padding(6))
+            .width(Length::Fixed(188.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.menu)),
+                border: Border {
+                    color: p.border,
+                    width: 1.0,
+                    radius: 10.0.into(),
+                },
+                shadow: iced::Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
+                    offset: iced::Vector::new(0.0, 8.0),
+                    blur_radius: 24.0,
+                },
+                ..container::Style::default()
+            });
+
+        let (cx, cy) = self.cursor_pos;
+        let left = (cx + 8.0).clamp(8.0, (self.window_width - 196.0).max(8.0));
+        let top = (cy - 120.0).clamp(44.0, (self.window_height - 220.0).max(44.0));
+
+        Some(
+            mouse_area(
+                container(card)
+                    .padding(iced::Padding {
+                        top,
+                        left,
+                        right: 0.0,
+                        bottom: 0.0,
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            )
+            .on_press(Message::CloseOverlays)
+            .into(),
+        )
+    }
 }
