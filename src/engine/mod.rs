@@ -73,6 +73,7 @@ pub enum EngineEvent {
     },
     OpenUrlInNewTab(String),
     OpenInGlance(String),
+    UserscriptInstalled(Result<String, String>),
     DownloadUpdated(DownloadEntry),
     OfferSavePassword {
         origin: String,
@@ -1483,6 +1484,26 @@ wrap_download_handler! {
                 .as_ref()
                 .map(|d| CefString::from(&d.url()).to_string())
                 .unwrap_or_default();
+
+            // 1-Click Auto-Install for `.user.js` userscripts clicked on any webpage.
+            let url_no_query = url.split('?').next().unwrap_or(&url);
+            if (url.starts_with("http://") || url.starts_with("https://"))
+                && (raw_name.ends_with(".user.js") || url_no_query.ends_with(".user.js"))
+            {
+                mark_turbo_handoff(dl_id);
+                let tx_c = self.tx.clone();
+                let url_c = url.clone();
+                let _ = std::thread::Builder::new()
+                    .name(format!("ixo-ext-install-{dl_id}"))
+                    .spawn(move || {
+                        let res = crate::browser::extensions::ExtensionStore::install_userscript_url(
+                            &url_c,
+                        )
+                        .map(|r| r.name);
+                        let _ = tx_c.send(EngineEvent::UserscriptInstalled(res));
+                    });
+                return 1;
+            }
             let referer = browser
                 .and_then(|b| b.main_frame())
                 .map(|f| CefString::from(&f.url()).to_string())

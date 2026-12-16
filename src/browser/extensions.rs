@@ -208,7 +208,230 @@ impl ExtensionStore {
         }
         Ok(record)
     }
+
+    pub fn install_userscript_source(
+        fallback_name: &str,
+        content: &str,
+    ) -> Result<ExtensionRecord, String> {
+        let meta = parse_userscript_meta(content, fallback_name);
+        let id = make_extension_id(&meta.name);
+        let dest_dir = extensions_root().join(&id);
+        fs::create_dir_all(&dest_dir).map_err(|e| format!("Failed to create folder: {e}"))?;
+        let script_file = dest_dir.join("script.user.js");
+        fs::write(&script_file, content).map_err(|e| format!("Failed to write script: {e}"))?;
+
+        let record = ExtensionRecord {
+            id: id.clone(),
+            name: meta.name,
+            version: meta.version,
+            description: meta.description,
+            kind: ExtensionKind::Userscript,
+            enabled: true,
+            dir_path: dest_dir.to_string_lossy().to_string(),
+            rules: vec![ContentRule {
+                matches: if meta.matches.is_empty() {
+                    vec!["*://*/*".to_string()]
+                } else {
+                    meta.matches
+                },
+                excludes: meta.excludes,
+                js_files: vec!["script.user.js".to_string()],
+                css_files: Vec::new(),
+                run_at: meta.run_at,
+            }],
+        };
+
+        if let Ok(mut s) = cached_store().lock() {
+            s.items.retain(|e| e.id != id);
+            s.items.insert(0, record.clone());
+            s.save_to_disk();
+        }
+        Ok(record)
+    }
+
+    pub fn install_userscript_url(url: &str) -> Result<ExtensionRecord, String> {
+        let trimmed = url.trim();
+        if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+            return Err("Enter a valid http:// or https:// .user.js URL".to_string());
+        }
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(5))
+            .timeout_read(std::time::Duration::from_secs(12))
+            .redirects(8)
+            .build();
+        let resp = agent
+            .get(trimmed)
+            .call()
+            .map_err(|e| format!("Download failed: {e}"))?;
+        let body = resp
+            .into_string()
+            .map_err(|e| format!("Failed to read script body: {e}"))?;
+        if body.trim().is_empty() {
+            return Err("Downloaded script is empty".to_string());
+        }
+        let fallback = trimmed
+            .split('?')
+            .next()
+            .unwrap_or(trimmed)
+            .rsplit('/')
+            .next()
+            .unwrap_or("Userscript")
+            .trim_end_matches(".user.js")
+            .trim_end_matches(".js");
+        Self::install_userscript_source(fallback, &body)
+    }
+
+    pub fn install_curated(curated_id: &str) -> Result<ExtensionRecord, String> {
+        let item = CURATED_EXTENSIONS
+            .iter()
+            .find(|c| c.id == curated_id)
+            .ok_or_else(|| "Unknown gallery extension".to_string())?;
+        Self::install_userscript_source(item.name, item.source)
+    }
+
+    pub fn is_installed(id: &str) -> bool {
+        cached_store()
+            .lock()
+            .map(|s| s.items.iter().any(|e| e.id == id))
+            .unwrap_or(false)
+    }
 }
+
+pub struct CuratedExtension {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub category: &'static str,
+    pub description: &'static str,
+    pub source: &'static str,
+}
+
+pub const CURATED_EXTENSIONS: &[CuratedExtension] = &[
+    CuratedExtension {
+        id: "video-speed-controller",
+        name: "Video Speed Controller",
+        category: "Media",
+        description: "Control HTML5 video speed (0.25x–4.0x) on any site using S (slower), D (faster), and R (reset).",
+        source: r#"// ==UserScript==
+// @name        Video Speed Controller
+// @version     1.0.0
+// @description Control HTML5 video speed with S / D / R keys on any website.
+// @match       *://*/*
+// @run-at      document-end
+// ==/UserScript==
+(function(){
+  if (window.__ixoVsc) return;
+  window.__ixoVsc = true;
+  let toast = null, timer = null;
+  function showRate(r) {
+    if (!toast) {
+      toast = document.createElement('div');
+      toast.style.cssText = 'position:fixed;top:18px;right:18px;z-index:2147483647;background:rgba(14,17,23,0.88);color:#fff;font:600 13px/1 system-ui,sans-serif;padding:7px 11px;border-radius:8px;border:1px solid rgba(255,255,255,0.16);pointer-events:none;transition:opacity .15s;';
+      document.documentElement.appendChild(toast);
+    }
+    toast.textContent = r.toFixed(2) + 'x';
+    toast.style.opacity = '1';
+    clearTimeout(timer);
+    timer = setTimeout(function(){ if (toast) toast.style.opacity = '0'; }, 900);
+  }
+  document.addEventListener('keydown', function(e) {
+    const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+    if (tag === 'input' || tag === 'textarea' || (e.target && e.target.isContentEditable)) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const vids = document.querySelectorAll('video');
+    if (!vids.length) return;
+    const k = e.key.toLowerCase();
+    if (k !== 's' && k !== 'd' && k !== 'r') return;
+    let next = 1.0;
+    vids.forEach(function(v) {
+      if (k === 's') next = Math.max(0.25, +(v.playbackRate - 0.25).toFixed(2));
+      else if (k === 'd') next = Math.min(4.0, +(v.playbackRate + 0.25).toFixed(2));
+      else next = 1.0;
+      v.playbackRate = next;
+    });
+    showRate(next);
+  }, true);
+})();"#,
+    },
+    CuratedExtension {
+        id: "smart-dark-mode",
+        name: "Smart Dark Mode",
+        category: "Appearance",
+        description: "Applies a gentle invert-and-hue-rotate dark filter on bright light-only websites while preserving photos and videos.",
+        source: r#"// ==UserScript==
+// @name        Smart Dark Mode
+// @version     1.0.0
+// @description Smart dark filter for light-only pages while keeping images and videos natural.
+// @match       *://*/*
+// @run-at      document-end
+// ==/UserScript==
+(function(){
+  const bg = getComputedStyle(document.body || document.documentElement).backgroundColor;
+  const m = bg && bg.match(/\d+/g);
+  if (m && m.length >= 3) {
+    const lum = (0.299 * +m[0] + 0.587 * +m[1] + 0.114 * +m[2]);
+    if (lum < 130) return;
+  }
+  GM_addStyle('html{filter:invert(0.92) hue-rotate(180deg)!important;background:#111!important;}img,video,picture,canvas,iframe,svg{filter:invert(1) hue-rotate(180deg)!important;}');
+})();"#,
+    },
+    CuratedExtension {
+        id: "tracking-link-cleaner",
+        name: "Tracking Link Cleaner",
+        category: "Privacy",
+        description: "Automatically strips tracking parameters (utm_*, fbclid, gclid, si, ref_src) from page URLs and clicked links.",
+        source: r#"// ==UserScript==
+// @name        Tracking Link Cleaner
+// @version     1.0.0
+// @description Strips tracking query parameters from URLs automatically.
+// @match       *://*/*
+// @run-at      document-start
+// ==/UserScript==
+(function(){
+  const DROP = ['fbclid','gclid','dclid','msclkid','mc_cid','mc_eid','si','igshid','ref_src','ref_url'];
+  function cleanUrl(raw) {
+    try {
+      const u = new URL(raw, location.href);
+      let changed = false;
+      for (const k of Array.from(u.searchParams.keys())) {
+        if (k.startsWith('utm_') || DROP.includes(k)) { u.searchParams.delete(k); changed = true; }
+      }
+      return changed ? u.toString() : null;
+    } catch (_) { return null; }
+  }
+  const cleaned = cleanUrl(location.href);
+  if (cleaned) { try { history.replaceState(null, '', cleaned); } catch (_) {} }
+})();"#,
+    },
+    CuratedExtension {
+        id: "quick-scroll-top",
+        name: "Quick Scroll-to-Top",
+        category: "Navigation",
+        description: "Shows a minimal floating Back-to-Top button on long pages after scrolling down.",
+        source: r#"// ==UserScript==
+// @name        Quick Scroll-to-Top
+// @version     1.0.0
+// @description Minimal floating back-to-top button on long pages.
+// @match       *://*/*
+// @run-at      document-end
+// ==/UserScript==
+(function(){
+  if (window.__ixoScrollTop) return;
+  window.__ixoScrollTop = true;
+  const btn = document.createElement('button');
+  btn.textContent = '↑';
+  btn.title = 'Back to top';
+  btn.style.cssText = 'position:fixed;right:20px;bottom:22px;z-index:2147483646;width:36px;height:36px;border-radius:999px;border:1px solid rgba(255,255,255,0.18);background:rgba(18,22,30,0.86);color:#fff;font:600 15px/1 system-ui,sans-serif;cursor:pointer;opacity:0;pointer-events:none;transition:opacity .18s,transform .18s;transform:translateY(8px);';
+  btn.onclick = function(){ window.scrollTo({ top: 0, behavior: 'smooth' }); };
+  document.documentElement.appendChild(btn);
+  window.addEventListener('scroll', function(){
+    const show = window.scrollY > 520;
+    btn.style.opacity = show ? '1' : '0';
+    btn.style.pointerEvents = show ? 'auto' : 'none';
+    btn.style.transform = show ? 'translateY(0)' : 'translateY(8px)';
+  }, { passive: true });
+})();"#,
+    },
+];
 
 #[derive(Debug, Clone)]
 pub struct ParsedUserscriptMeta {
