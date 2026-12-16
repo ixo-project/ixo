@@ -247,3 +247,53 @@
 - [x] **17.3 — Keyboard, Dismiss & Zero-Overhead Cleanup**
   - [x] Close Glance cleanly via `Esc`, clicking the dimmed backdrop outside the modal, or Close button — immediately destroying the temporary `CefTabHandle` so 0 MB remains in RAM
   - [x] Add unit tests for Glance state transitions (open, expand-to-tab promotion, close cleanup) and verify with `cargo check` & `cargo test`
+
+---
+
+### Phase 18: Ixo Turbo Downloader (IDM-Style Multi-Segment Parallel Engine)
+> **Goal:** Built-in pure-Rust multi-connection HTTP Range downloader (8–16 parallel segments) with real Pause/Resume, zero-copy offset writes, automatic CEF cookie/header handoff, and seamless fallback to CEF for non-range or small files.
+
+- [x] **18.1 — Pure-Rust Segmented Download Engine (`src/browser/turbo_download.rs`)**
+  - [x] Probe target URL (`HEAD` / `Range: bytes=0-0`) for `Content-Length` and `Accept-Ranges: bytes` (forwarding CEF session cookies, User-Agent, and Referer)
+  - [x] Split eligible downloads (≥ 2 MB) into configurable 8–16 parallel HTTP Range segments writing directly to file offsets via `pwrite` / `seek_write` (minimal RAM, no post-merge duplication)
+  - [x] Support true Pause, Resume, and Cancel with atomic byte counters, per-segment progress tracking, and real-time speed calculation
+- [x] **18.2 — CEF Download Handoff & Seamless Fallback**
+  - [x] Intercept eligible HTTP/HTTPS downloads in `IxoDownloadHandler::on_before_download`, extract CEF cookies for the URL, and hand off to `TurboDownloadManager` (or fall back seamlessly to CEF if Range is unsupported)
+  - [x] Persist `Paused` state & turbo metadata (`segments`, `is_turbo`) in `DownloadEntry` (`src/storage/downloads.rs`)
+- [x] **18.3 — Turbo Download UI, Controls & Verification**
+  - [x] Add Pause/Resume/Cancel buttons, "TURBO 8x" badge, and visual multi-segment progress bar in `ixo://downloads` and the Downloads popover
+  - [x] Add `turbo_download_enabled` & `turbo_segments` (4 / 8 / 16) setting in `ixo://settings` → Downloads
+  - [x] Add unit tests for segment range partitioning, pause/resume state, and fallback logic; verify with `cargo check` & `cargo test`
+
+---
+
+### Phase 19: Web Panels (Multitasking Floating Side Apps)
+> **Goal:** Pin 1–3 favorite web apps to the sidebar as toggleable slide-over Web Panels with lazy initialization and zero idle RAM overhead when closed.
+
+- [ ] **19.1 — Web Panel State & Lazy `CefTabHandle` Lifecycle**
+  - [ ] Add configurable `web_panels` entries in `Config` (`src/config.rs`) with add/remove/reorder controls
+  - [ ] Lazily instantiate panel `CefTabHandle` on first open and support instant hibernate/sleep when closed
+- [ ] **19.2 — Slide-Over Panel UI & Controls**
+  - [ ] Render pinned panel icons in the sidebar and a resizable slide-over drawer hosting the live panel viewport with Reload, Open in Tab, Sleep, and Close actions
+
+---
+
+### Phase 20: Ixo Userscripts & Micro-Extensions (`ixo://extensions`)
+> **Goal:** Ultra-lightweight (< 1 MB overhead, zero background processes) extensibility supporting `.user.js` userscripts and unpacked Manifest V3 content-script extensions across Linux, Windows, and macOS.
+
+- [ ] **20.1 — Userscript & Unpacked MV3 Content-Script Loader**
+  - [ ] Parse `==UserScript==` metadata (`@name`, `@match`, `@include`, `@exclude`, `@run-at`) and unpacked `manifest.json` (`content_scripts` JS/CSS + URL match patterns)
+  - [ ] Inject matching scripts/styles at document-start via CDP `Page.addScriptToEvaluateOnNewDocument` with per-extension enable/disable toggle
+- [ ] **20.2 — `ixo://extensions` Manager UI**
+  - [ ] Build clean Extensions manager page to install `.user.js` or load unpacked folder, toggle on/off, inspect matched domains, and remove
+
+---
+
+### Phase 21: Workspaces / Spaces (Auto-Hibernate Tab Groups)
+> **Goal:** Organize tabs into switchable Workspaces (Personal, Work, Dev, etc.) that automatically hibernate tabs from inactive workspaces to keep RAM ultra-low.
+
+- [ ] **21.1 — Workspace Model & Session Persistence**
+  - [ ] Add `Workspace` list and `workspace_id` per tab in `TabManager` & `SessionState` with create/rename/delete/icon support
+  - [ ] Auto-hibernate non-audio, non-whitelisted tabs in inactive workspaces upon switching
+- [ ] **21.2 — Sidebar Workspace Switcher & Command Palette Integration**
+  - [ ] Add compact Workspace switcher pills in the sidebar + keyboard shortcuts (`Ctrl+Alt+1..9`) and `Ctrl+K` Command Palette actions

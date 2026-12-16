@@ -1855,6 +1855,35 @@ impl IxoApp {
                         self.config.downloads.open_pdf_internally,
                         Message::SettingOpenPdfInternally,
                     ),
+                    self.toggle_row(
+                        "Ixo Turbo Downloader (Multi-Segment Parallel Acceleration)",
+                        "Splits large downloads (>= 2 MB) into parallel HTTP Range connections with real Pause/Resume.",
+                        self.config.downloads.turbo_download,
+                        Message::SettingTurboDownload,
+                    ),
+                    row![
+                        text("Parallel connections per file")
+                            .size(13)
+                            .color(p.text_muted)
+                            .width(Length::Fill),
+                        self.pill_btn(
+                            "4x",
+                            self.config.downloads.turbo_segments == 4,
+                            Message::SettingTurboSegments(4),
+                        ),
+                        self.pill_btn(
+                            "8x",
+                            self.config.downloads.turbo_segments == 8,
+                            Message::SettingTurboSegments(8),
+                        ),
+                        self.pill_btn(
+                            "16x",
+                            self.config.downloads.turbo_segments == 16,
+                            Message::SettingTurboSegments(16),
+                        ),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
                     row![self.primary_btn(
                         "View Downloads History (Ctrl+J)",
                         Message::OpenInternalPage("ixo://downloads".to_string()),

@@ -48,6 +48,19 @@ fn dl_status_line(dl: &DownloadEntry) -> String {
                 )
             }
         }
+        DownloadStatus::Paused => {
+            if dl.total_bytes > 0 {
+                let pct = ((dl.received_bytes as f64 / dl.total_bytes as f64) * 100.0).min(100.0);
+                format!(
+                    "Paused · {} / {} ({:.0}%)",
+                    format_bytes(dl.received_bytes),
+                    format_bytes(dl.total_bytes),
+                    pct
+                )
+            } else {
+                "Paused".to_string()
+            }
+        }
         DownloadStatus::Completed => {
             let missing = !dl.destination.is_empty() && !Path::new(&dl.destination).exists();
             if missing {
@@ -769,46 +782,119 @@ impl IxoApp {
             .width(Length::Fixed(24.0))
             .height(Length::Fixed(24.0));
 
-        let fname = if dl.filename.chars().count() > 28 {
-            format!("{}…", dl.filename.chars().take(27).collect::<String>())
+        let fname = if dl.filename.chars().count() > 22 {
+            format!("{}…", dl.filename.chars().take(21).collect::<String>())
         } else {
             dl.filename.clone()
         };
         let status_txt = dl_status_line(dl);
-        let mut info_col = column![text(fname).size(13).color(p.text)]
+        let mut title_row = row![text(fname).size(13).color(p.text)]
+            .spacing(6)
+            .align_y(Alignment::Center);
+        if dl.is_turbo && dl.turbo_segments > 0 {
+            let badge_txt = format!("TURBO {}x", dl.turbo_segments);
+            title_row = title_row.push(
+                container(
+                    text(badge_txt)
+                        .size(9.5)
+                        .color(accent)
+                        .wrapping(iced::widget::text::Wrapping::None),
+                )
+                .padding([1, 5])
+                .style(move |_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba(
+                            accent.r, accent.g, accent.b, 0.14,
+                        ))),
+                        border: Border {
+                            color: Color::from_rgba(accent.r, accent.g, accent.b, 0.35),
+                            width: 1.0,
+                            radius: 4.0.into(),
+                        },
+                        ..container::Style::default()
+                    }),
+            );
+        }
+        let mut info_col = column![title_row]
             .spacing(4)
             .width(Length::Fill);
 
-        if dl.status == DownloadStatus::InProgress && dl.total_bytes > 0 {
-            let pct = ((dl.received_bytes as f64 / dl.total_bytes as f64) * 100.0)
-                .clamp(1.0, 100.0)
-                .round() as u16;
-            let rem = 100u16.saturating_sub(pct);
-            let mut track_row = row![container(Space::new().width(Length::Fill).height(Length::Fixed(4.0)))
-                .width(Length::FillPortion(pct))
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(accent)),
-                    border: Border {
-                        radius: 2.0.into(),
-                        ..Border::default()
-                    },
-                    ..container::Style::default()
-                })];
-            if rem > 0 {
-                track_row = track_row.push(Space::new().width(Length::FillPortion(rem)));
+        if matches!(dl.status, DownloadStatus::InProgress | DownloadStatus::Paused)
+            && dl.total_bytes > 0
+        {
+            let fill_color = if dl.status == DownloadStatus::Paused {
+                p.text_muted
+            } else {
+                accent
+            };
+            if dl.is_turbo && !dl.segment_progress.is_empty() {
+                let mut seg_row = row![].spacing(2).width(Length::Fill);
+                for &frac in &dl.segment_progress {
+                    let pct = (frac * 100.0).clamp(0.0, 100.0).round() as u16;
+                    let rem = 100u16.saturating_sub(pct);
+                    let mut mini = row![].width(Length::Fill);
+                    if pct > 0 {
+                        mini = mini.push(
+                            container(Space::new().width(Length::Fill).height(Length::Fixed(4.0)))
+                                .width(Length::FillPortion(pct))
+                                .style(move |_| container::Style {
+                                    background: Some(Background::Color(fill_color)),
+                                    border: Border {
+                                        radius: 2.0.into(),
+                                        ..Border::default()
+                                    },
+                                    ..container::Style::default()
+                                }),
+                        );
+                    }
+                    if rem > 0 {
+                        mini = mini.push(Space::new().width(Length::FillPortion(rem)));
+                    }
+                    let seg_bar = container(mini)
+                        .width(Length::Fill)
+                        .height(Length::Fixed(4.0))
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(p.border)),
+                            border: Border {
+                                radius: 2.0.into(),
+                                ..Border::default()
+                            },
+                            ..container::Style::default()
+                        });
+                    seg_row = seg_row.push(seg_bar);
+                }
+                info_col = info_col.push(seg_row);
+            } else {
+                let pct = ((dl.received_bytes as f64 / dl.total_bytes as f64) * 100.0)
+                    .clamp(1.0, 100.0)
+                    .round() as u16;
+                let rem = 100u16.saturating_sub(pct);
+                let mut track_row =
+                    row![container(Space::new().width(Length::Fill).height(Length::Fixed(4.0)))
+                        .width(Length::FillPortion(pct))
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(fill_color)),
+                            border: Border {
+                                radius: 2.0.into(),
+                                ..Border::default()
+                            },
+                            ..container::Style::default()
+                        })];
+                if rem > 0 {
+                    track_row = track_row.push(Space::new().width(Length::FillPortion(rem)));
+                }
+                let bar = container(track_row)
+                    .width(Length::Fill)
+                    .height(Length::Fixed(4.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(p.border)),
+                        border: Border {
+                            radius: 2.0.into(),
+                            ..Border::default()
+                        },
+                        ..container::Style::default()
+                    });
+                info_col = info_col.push(bar);
             }
-            let bar = container(track_row)
-                .width(Length::Fill)
-                .height(Length::Fixed(4.0))
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(p.border)),
-                    border: Border {
-                        radius: 2.0.into(),
-                        ..Border::default()
-                    },
-                    ..container::Style::default()
-                });
-            info_col = info_col.push(bar);
         }
 
         info_col = info_col.push(
@@ -822,12 +908,77 @@ impl IxoApp {
         let dl_url = dl.url.clone();
 
         let action_btn: Element<'_, Message> = match dl.status {
-            DownloadStatus::InProgress => Self::svg_btn(
-                self.icons.close.clone(),
-                12.0,
-                Message::CancelDownload(dl_id),
-                true,
-            ),
+            DownloadStatus::InProgress => {
+                let mut btns = row![].spacing(4).align_y(Alignment::Center);
+                if dl.is_turbo {
+                    btns = btns.push(
+                        button(
+                            container(text("||").size(10.5).color(p.text))
+                                .width(Length::Fill)
+                                .height(Length::Fill)
+                                .center_x(Length::Fill)
+                                .center_y(Length::Fill),
+                        )
+                        .on_press(Message::PauseDownload(dl_id))
+                        .padding(0)
+                        .width(Length::Fixed(28.0))
+                        .height(Length::Fixed(28.0))
+                        .style(move |_, status| button::Style {
+                            background: if matches!(status, button::Status::Hovered) {
+                                Some(Background::Color(p.card_hover))
+                            } else {
+                                None
+                            },
+                            border: Border {
+                                radius: 7.0.into(),
+                                ..Border::default()
+                            },
+                            ..button::Style::default()
+                        }),
+                    );
+                }
+                btns = btns.push(Self::svg_btn(
+                    self.icons.close.clone(),
+                    12.0,
+                    Message::CancelDownload(dl_id),
+                    true,
+                ));
+                btns.into()
+            }
+            DownloadStatus::Paused => row![
+                button(
+                    container(text("▶").size(11.0).color(accent))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .center_x(Length::Fill)
+                        .center_y(Length::Fill),
+                )
+                .on_press(Message::ResumeDownload(dl_id))
+                .padding(0)
+                .width(Length::Fixed(28.0))
+                .height(Length::Fixed(28.0))
+                .style(move |_, status| button::Style {
+                    background: if matches!(status, button::Status::Hovered) {
+                        Some(Background::Color(p.card_hover))
+                    } else {
+                        None
+                    },
+                    border: Border {
+                        radius: 7.0.into(),
+                        ..Border::default()
+                    },
+                    ..button::Style::default()
+                }),
+                Self::svg_btn(
+                    self.icons.close.clone(),
+                    12.0,
+                    Message::CancelDownload(dl_id),
+                    true,
+                ),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into(),
             DownloadStatus::Canceled | DownloadStatus::Failed => Self::svg_btn(
                 self.icons.reload.clone(),
                 13.0,

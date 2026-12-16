@@ -190,6 +190,8 @@ pub enum Message {
     OpenDownloadsFolder,
     ClearCompletedDownloads,
     CancelDownload(u64),
+    PauseDownload(u64),
+    ResumeDownload(u64),
     RetryDownload(String),
     OpenDownloadFile(String),
     RevealDownload(String),
@@ -318,6 +320,8 @@ pub enum Message {
     SettingAskWhereToSave(bool),
     SettingClearDownloadsOnExit(bool),
     SettingOpenPdfInternally(bool),
+    SettingTurboDownload(bool),
+    SettingTurboSegments(u8),
     SettingMaxActiveTabs(usize),
     SettingHibernateAfterMinutes(u64),
     SettingKeepAudioAwake(bool),
@@ -1188,6 +1192,10 @@ impl IxoApp {
         crate::filter::set_send_dnt_gpc(config.privacy.send_dnt_gpc);
         crate::storage::set_custom_downloads_dir(&config.downloads.directory);
         crate::storage::set_ask_where_to_save(config.downloads.ask_where_to_save);
+        crate::browser::turbo_download::set_turbo_config(
+            config.downloads.turbo_download,
+            config.downloads.turbo_segments,
+        );
         crate::engine::set_min_font_size(config.appearance.min_font_size);
         crate::engine::set_website_color_scheme(&config.appearance.website_color_scheme);
 

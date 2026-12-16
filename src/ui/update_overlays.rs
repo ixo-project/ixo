@@ -724,6 +724,14 @@ impl IxoApp {
                 self.downloads.mark_canceled(id);
                 Task::none()
             }
+            Message::PauseDownload(id) => {
+                crate::browser::turbo_download::pause_turbo_download(id);
+                Task::none()
+            }
+            Message::ResumeDownload(id) => {
+                crate::browser::turbo_download::resume_turbo_download(id, self.engine_tx.clone());
+                Task::none()
+            }
             Message::RetryDownload(url) => {
                 self.downloads_popover_open = false;
                 if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {

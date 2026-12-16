@@ -566,6 +566,24 @@ impl IxoApp {
                 let _ = self.config.save();
                 Task::none()
             }
+            Message::SettingTurboDownload(v) => {
+                self.config.downloads.turbo_download = v;
+                crate::browser::turbo_download::set_turbo_config(
+                    v,
+                    self.config.downloads.turbo_segments,
+                );
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::SettingTurboSegments(n) => {
+                self.config.downloads.turbo_segments = n;
+                crate::browser::turbo_download::set_turbo_config(
+                    self.config.downloads.turbo_download,
+                    n,
+                );
+                let _ = self.config.save();
+                Task::none()
+            }
             Message::SettingMaxActiveTabs(n) => {
                 let clamped = n.clamp(1, 32);
                 self.config.performance.max_active_tabs = clamped;
