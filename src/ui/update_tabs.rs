@@ -721,6 +721,8 @@ impl IxoApp {
                 self.workspace_modal_open = false;
                 self.workspace_popover_open = false;
                 self.workspace_menu_open = false;
+                self.eco_popover_open = false;
+                self.cmd_palette_open = false;
                 self.workspace_all_modal_open = false;
                 if let Some(sid) = self.split_tab_id {
                     if self
@@ -794,6 +796,8 @@ impl IxoApp {
                 self.app_menu_open = false;
                 self.workspace_popover_open = false;
                 self.workspace_menu_open = false;
+                self.eco_popover_open = false;
+                self.cmd_palette_open = false;
                 let target_id = edit_id.unwrap_or_else(|| self.tabs.active_workspace_id.clone());
                 if let Some(ws) = self.tabs.workspaces.iter().find(|w| w.id == target_id) {
                     self.workspace_modal_name = ws.name.clone();
@@ -827,6 +831,8 @@ impl IxoApp {
             Message::OpenAllWorkspacesModal => {
                 self.workspace_popover_open = false;
                 self.workspace_menu_open = false;
+                self.eco_popover_open = false;
+                self.cmd_palette_open = false;
                 self.workspace_modal_open = false;
                 self.workspace_all_modal_open = true;
                 Task::none()
@@ -838,6 +844,8 @@ impl IxoApp {
             Message::SleepInactiveWorkspaces => {
                 self.workspace_popover_open = false;
                 self.workspace_menu_open = false;
+                self.eco_popover_open = false;
+                self.cmd_palette_open = false;
                 let active_ws = self.tabs.active_workspace_id.clone();
                 let keep_audio = self.config.performance.keep_audio_awake;
                 let keep_pinned = self.config.performance.keep_pinned_awake;
@@ -964,6 +972,8 @@ impl IxoApp {
                 self.web_panel_menu = None;
                 self.workspace_popover_open = false;
                 self.workspace_menu_open = false;
+                self.eco_popover_open = false;
+                self.cmd_palette_open = false;
                 self.engine_picker_open = false;
                 self.site_shield_open = false;
                 self.site_perms_open = false;

@@ -1423,7 +1423,7 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                                 keyboard::Key::Character(
                                     "t" | "T" | "w" | "W" | "l" | "L" | "b" | "B" | "h" | "H"
                                         | "j" | "J" | "d" | "D" | "r" | "R" | "f" | "F" | "q"
-                                        | "Q" | "=" | "+" | "-" | "_" | "0" | ","
+                                        | "Q" | "k" | "K" | "=" | "+" | "-" | "_" | "0" | ","
                                 )
                             )));
                 if !is_browser_shortcut {

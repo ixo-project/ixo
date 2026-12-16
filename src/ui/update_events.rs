@@ -36,6 +36,7 @@ impl IxoApp {
                     && self.last_activity_at.elapsed().as_millis() >= 600
                 {
                     self.last_favicon_poll = Instant::now();
+                    self.cached_process_ram_bytes = crate::engine::process_tree_memory_bytes();
                     for tab in self.tabs.tabs.iter_mut() {
                         tab.mem_bytes = crate::engine::tab_js_heap(&tab.url);
                     }
@@ -587,7 +588,21 @@ impl IxoApp {
                         self.workspace_popover_open = false;
                         self.workspace_menu_open = false;
                         self.workspace_all_modal_open = false;
+                        self.eco_popover_open = false;
+                        self.cmd_palette_open = false;
                         return Task::none();
+                    }
+
+                    if self.cmd_palette_open {
+                        match key {
+                            iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowUp) => {
+                                return self.update(Message::CommandPaletteMove(-1));
+                            }
+                            iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown) => {
+                                return self.update(Message::CommandPaletteMove(1));
+                            }
+                            _ => {}
+                        }
                     }
 
                     if modifiers.control()
@@ -693,6 +708,9 @@ impl IxoApp {
                                 }
                                 "f" | "F" => {
                                     return self.update(Message::OpenFindBar);
+                                }
+                                "k" | "K" => {
+                                    return self.update(Message::OpenCommandPalette);
                                 }
                                 "=" | "+" => {
                                     return self.update(Message::ZoomIn);

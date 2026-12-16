@@ -191,8 +191,17 @@ pub enum Message {
     TogglePasswordsDrawer,
     ToggleScratchpadDrawer,
     ToggleReaderMode,
+    ToggleEcoPopover,
+    FreeRamNow,
+    OpenCommandPalette,
+    CloseCommandPalette,
+    CommandPaletteQueryChanged(String),
+    CommandPaletteSubmit,
+    CommandPaletteExecute(usize),
+    CommandPaletteMove(i32),
     ScratchpadAction(iced::widget::text_editor::Action),
     ScratchpadClipCurrentPage,
+    ScratchpadClipSelection(String),
     ScratchpadCopyAll,
     ScratchpadClear,
     ToggleCustomizeDrawer,
@@ -350,6 +359,8 @@ pub enum Message {
     SettingSidebarToolHistory(bool),
     SettingSidebarToolPasswords(bool),
     SettingSidebarToolDownloads(bool),
+    SettingSidebarToolWebPanels(bool),
+    SettingSidebarToolScratchpad(bool),
     SettingMinFontSize(i32),
     SettingPickDownloadsDir,
     SettingAskWhereToSave(bool),
@@ -779,6 +790,13 @@ pub struct IxoApp {
     pub(super) workspace_slide_anim: Option<(Instant, i8)>,
     pub(super) scratchpad_content: iced::widget::text_editor::Content,
     pub(super) scratchpad_saved_at: Option<Instant>,
+    pub(super) eco_popover_open: bool,
+    pub(super) cached_process_ram_bytes: u64,
+    pub(super) free_ram_toast: Option<(Instant, String)>,
+    pub(super) cmd_palette_open: bool,
+    pub(super) cmd_palette_query: String,
+    pub(super) cmd_palette_selected: usize,
+    pub(super) cmd_palette_input_id: iced::widget::Id,
     pub(super) onboarding_step: u8,
     pub(super) onboarding_started_at: Instant,
     pub(super) onboarding_anim_at: Instant,
@@ -1630,6 +1648,13 @@ impl IxoApp {
                 &crate::browser::reader::load_scratchpad(),
             ),
             scratchpad_saved_at: None,
+            eco_popover_open: false,
+            cached_process_ram_bytes: crate::engine::process_tree_memory_bytes(),
+            free_ram_toast: None,
+            cmd_palette_open: false,
+            cmd_palette_query: String::new(),
+            cmd_palette_selected: 0,
+            cmd_palette_input_id: iced::widget::Id::new("ixo_cmd_palette_input"),
             onboarding_step: 0,
             onboarding_started_at: Instant::now(),
             onboarding_anim_at: Instant::now(),
@@ -1758,7 +1783,12 @@ impl IxoApp {
                 | Event::Window(window::Event::Focused)
                 | Event::Window(window::Event::Unfocused)
                 | Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                    key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                    key:
+                        iced::keyboard::Key::Named(
+                            iced::keyboard::key::Named::Escape
+                                | iced::keyboard::key::Named::ArrowUp
+                                | iced::keyboard::key::Named::ArrowDown,
+                        ),
                     ..
                 }) => Some(Message::GlobalEvent(ev)),
                 Event::Keyboard(iced::keyboard::Event::KeyPressed {
@@ -3485,6 +3515,12 @@ impl IxoApp {
         }
         if let Some(ws_modal) = self.view_workspace_modal_overlay() {
             layers = layers.push(ws_modal);
+        }
+        if let Some(eco_pop) = self.view_eco_dashboard_overlay() {
+            layers = layers.push(eco_pop);
+        }
+        if let Some(cmd_pal) = self.view_command_palette_overlay() {
+            layers = layers.push(cmd_pal);
         }
         if let Some(confirm_modal) = self.view_confirm_dialog_overlay() {
             layers = layers.push(confirm_modal);

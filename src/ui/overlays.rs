@@ -2762,4 +2762,625 @@ impl IxoApp {
             .into(),
         )
     }
+
+    pub(super) fn view_eco_dashboard_overlay(&self) -> Option<Element<'_, Message>> {
+        if !self.eco_popover_open {
+            return None;
+        }
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let eco_on = self.effective_eco_mode();
+        let total_tabs = self.tabs.tab_count();
+        let sleeping_tabs = self.tabs.sleeping_tab_count();
+        let awake_tabs = total_tabs.saturating_sub(sleeping_tabs);
+        let live_panels = self.web_panel_views.len();
+        let ram_str = if self.cached_process_ram_bytes > 0 {
+            crate::storage::format_bytes(self.cached_process_ram_bytes)
+        } else {
+            "Measuring…".to_string()
+        };
+
+        let stat_box = |label: &'static str, val: String, col: Color| -> Element<'_, Message> {
+            container(
+                column![
+                    text(val).size(15.0).color(col),
+                    text(label).size(10.5).color(p.text_muted),
+                ]
+                .spacing(2)
+                .align_x(Alignment::Center),
+            )
+            .padding([8, 6])
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.surface)),
+                border: Border {
+                    color: p.border,
+                    width: 1.0,
+                    radius: 9.0.into(),
+                },
+                ..container::Style::default()
+            })
+            .into()
+        };
+
+        let mut col = column![
+            row![
+                column![
+                    text("Memory & Eco").size(14.5).color(p.text),
+                    text(format!("Total Ixo RAM: {ram_str}"))
+                        .size(11.5)
+                        .color(accent),
+                ]
+                .spacing(2),
+                Space::new().width(Length::Fill),
+                button(
+                    text(if self.config.performance.eco_mode {
+                        "Eco: ON"
+                    } else if eco_on {
+                        "Eco: AUTO"
+                    } else {
+                        "Eco: OFF"
+                    })
+                    .size(11.0)
+                    .color(if eco_on { Color::WHITE } else { p.text_muted }),
+                )
+                .on_press(Message::SettingEcoMode(!self.config.performance.eco_mode))
+                .padding([5, 10])
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(if eco_on {
+                        Color::from_rgb8(0x16, 0xa3, 0x4a)
+                    } else if matches!(status, button::Status::Hovered) {
+                        p.surface_hover
+                    } else {
+                        p.surface
+                    })),
+                    border: Border {
+                        color: if eco_on {
+                            Color::from_rgb8(0x22, 0xc5, 0x5e)
+                        } else {
+                            p.border
+                        },
+                        width: 1.0,
+                        radius: 8.0.into(),
+                    },
+                    ..button::Style::default()
+                }),
+            ]
+            .align_y(Alignment::Center),
+            row![
+                stat_box("Awake Tabs", format!("{awake_tabs}"), p.text),
+                stat_box(
+                    "Sleeping (0 MB)",
+                    format!("{sleeping_tabs}"),
+                    Color::from_rgb8(0x22, 0xc5, 0x5e)
+                ),
+                stat_box("Side Panels", format!("{live_panels}"), p.text_muted),
+            ]
+            .spacing(6),
+            button(
+                container(
+                    text("Free RAM Now (Hibernate Idle Tabs)")
+                        .size(12.5)
+                        .color(Color::WHITE),
+                )
+                .width(Length::Fill)
+                .center_x(Length::Fill),
+            )
+            .on_press(Message::FreeRamNow)
+            .padding([9, 12])
+            .width(Length::Fill)
+            .style(move |_, status| button::Style {
+                background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                    Color::from_rgba(accent.r, accent.g, accent.b, 0.85)
+                } else {
+                    accent
+                })),
+                border: Border {
+                    radius: 9.0.into(),
+                    ..Border::default()
+                },
+                ..button::Style::default()
+            }),
+        ]
+        .spacing(10)
+        .padding(14);
+
+        if let Some((at, ref msg)) = self.free_ram_toast {
+            if at.elapsed().as_secs() < 6 {
+                col = col.push(
+                    container(
+                        text(msg.clone())
+                            .size(11.5)
+                            .color(Color::from_rgb8(0x4a, 0xde, 0x80)),
+                    )
+                    .padding([6, 10])
+                    .width(Length::Fill)
+                    .style(|_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba(
+                            0.13, 0.77, 0.37, 0.14,
+                        ))),
+                        border: Border {
+                            color: Color::from_rgba(0.13, 0.77, 0.37, 0.40),
+                            width: 1.0,
+                            radius: 8.0.into(),
+                        },
+                        ..container::Style::default()
+                    }),
+                );
+            }
+        }
+
+        let card = container(col)
+            .width(Length::Fixed(316.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.menu)),
+                border: Border {
+                    color: p.border,
+                    width: 1.0,
+                    radius: 13.0.into(),
+                },
+                shadow: iced::Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.50),
+                    offset: iced::Vector::new(0.0, 10.0),
+                    blur_radius: 28.0,
+                },
+                ..container::Style::default()
+            });
+
+        let left = (self.window_width - 316.0 - 110.0).max(8.0);
+        let top = self.popover_top_y() + 4.0;
+
+        Some(
+            mouse_area(
+                container(mouse_area(card).on_press(Message::GlanceNoop))
+                    .padding(iced::Padding {
+                        top,
+                        left,
+                        right: 0.0,
+                        bottom: 0.0,
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            )
+            .on_press(Message::CloseOverlays)
+            .into(),
+        )
+    }
+
+    pub(super) fn build_command_palette_items(&self) -> Vec<CommandPaletteItem> {
+        let q = self.cmd_palette_query.trim().to_ascii_lowercase();
+        let mut scored: Vec<(i32, CommandPaletteItem)> = Vec::new();
+        let mut push_item = |category: &'static str,
+                             title: String,
+                             subtitle: String,
+                             shortcut: String,
+                             action: Message,
+                             base_bonus: i32| {
+            let score = if q.is_empty() {
+                base_bonus
+            } else {
+                let s1 = fuzzy_match_score(&q, &title);
+                let s2 = fuzzy_match_score(&q, &subtitle).map(|v| v - 10);
+                let s3 = fuzzy_match_score(&q, category).map(|v| v - 18);
+                match [s1, s2, s3].into_iter().flatten().max() {
+                    Some(v) => v + base_bonus / 10,
+                    None => return,
+                }
+            };
+            scored.push((
+                score,
+                CommandPaletteItem {
+                    category,
+                    title,
+                    subtitle,
+                    shortcut,
+                    action,
+                },
+            ));
+        };
+
+        // 1. Built-in power actions
+        let actions: Vec<(&str, &str, &str, Message)> = vec![
+            (
+                "Free RAM Now",
+                "Hibernate idle tabs & trim memory",
+                "",
+                Message::FreeRamNow,
+            ),
+            (
+                "Toggle Eco Mode",
+                "Switch battery & memory saver mode",
+                "",
+                Message::SettingEcoMode(!self.config.performance.eco_mode),
+            ),
+            (
+                "Toggle Reader Mode",
+                "Distraction-free article reading",
+                "",
+                Message::ToggleReaderMode,
+            ),
+            (
+                "Quick Scratchpad",
+                "Open local scratchpad.md notes drawer",
+                "",
+                Message::ToggleScratchpadDrawer,
+            ),
+            (
+                "View All Workspaces",
+                "Inspect & customize all 9 Spaces",
+                "",
+                Message::OpenAllWorkspacesModal,
+            ),
+            ("New Tab", "Open a new tab in current Space", "Ctrl+T", Message::NewTab),
+            (
+                "Reopen Closed Tab",
+                "Restore last closed tab",
+                "Ctrl+Shift+T",
+                Message::ReopenClosedTab,
+            ),
+            (
+                "Toggle Split View",
+                "Side-by-side dual tab view",
+                "Ctrl+Shift+S",
+                Message::ToggleSplitView,
+            ),
+            (
+                "Toggle Sidebar",
+                "Expand or collapse sidebar",
+                "Ctrl+B",
+                Message::ToggleSidebar,
+            ),
+            (
+                "Open Extensions",
+                "Manage userscripts & micro-extensions",
+                "",
+                Message::OpenInternalPage("ixo://extensions".to_string()),
+            ),
+            (
+                "Open Downloads",
+                "View parallel Turbo downloads",
+                "Ctrl+J",
+                Message::OpenInternalPage("ixo://downloads".to_string()),
+            ),
+            (
+                "Open History",
+                "Browse visited pages",
+                "Ctrl+H",
+                Message::OpenInternalPage("ixo://history".to_string()),
+            ),
+            (
+                "Open Settings",
+                "Configure Ixo preferences",
+                "Ctrl+,",
+                Message::OpenInternalPage("ixo://settings".to_string()),
+            ),
+            (
+                "Developer Tools",
+                "Inspect active webpage",
+                "F12",
+                Message::ToggleDevTools,
+            ),
+        ];
+        for (title, sub, kb, msg) in actions {
+            push_item(
+                "Action",
+                title.to_string(),
+                sub.to_string(),
+                kb.to_string(),
+                msg,
+                100,
+            );
+        }
+
+        // 2. Workspaces (Spaces 1..9)
+        for (idx, ws) in self.tabs.workspaces.iter().enumerate() {
+            let cnt = self.tabs.workspace_tab_count(&ws.id);
+            push_item(
+                "Space",
+                format!("Switch to {}", ws.name),
+                format!("{cnt} tab(s)"),
+                format!("Ctrl+{}", idx + 1),
+                Message::SwitchWorkspace(ws.id.clone()),
+                90,
+            );
+        }
+
+        // 3. Open Tabs across all Spaces
+        for tab in &self.tabs.tabs {
+            let ws_name = self
+                .tabs
+                .workspaces
+                .iter()
+                .find(|w| w.id == tab.workspace_id)
+                .map(|w| w.name.as_str())
+                .unwrap_or("Space");
+            push_item(
+                "Tab",
+                tab.title.clone(),
+                format!("{ws_name} · {}", tab.url),
+                if tab.is_sleeping() {
+                    "Sleeping".to_string()
+                } else {
+                    String::new()
+                },
+                Message::SwitchTab(tab.id),
+                95,
+            );
+        }
+
+        // 4. Web Panels
+        for (idx, wp) in self.config.web_panels.iter().enumerate() {
+            push_item(
+                "Panel",
+                wp.title.clone(),
+                wp.url.clone(),
+                String::new(),
+                Message::ToggleWebPanel(idx),
+                80,
+            );
+        }
+
+        // 5. Bookmarks & History (when typing a query)
+        if !q.is_empty() {
+            for bm in &self.bookmarks.entries {
+                if bm.is_separator() {
+                    continue;
+                }
+                push_item(
+                    "Bookmark",
+                    bm.title.clone(),
+                    bm.url.clone(),
+                    String::new(),
+                    Message::OpenShortcut(bm.url.clone()),
+                    70,
+                );
+            }
+            for h in self.history.entries.iter().take(80) {
+                push_item(
+                    "History",
+                    if h.title.is_empty() {
+                        h.url.clone()
+                    } else {
+                        h.title.clone()
+                    },
+                    h.url.clone(),
+                    String::new(),
+                    Message::OpenShortcut(h.url.clone()),
+                    60,
+                );
+            }
+        }
+
+        scored.sort_by(|a, b| b.0.cmp(&a.0));
+        scored.into_iter().take(10).map(|(_, it)| it).collect()
+    }
+
+    pub(super) fn view_command_palette_overlay(&self) -> Option<Element<'_, Message>> {
+        if !self.cmd_palette_open {
+            return None;
+        }
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let items = self.build_command_palette_items();
+        let selected_idx = self.cmd_palette_selected.min(items.len().saturating_sub(1));
+
+        let input = text_input(
+            "Jump to tab, Space, bookmark, history, or run action...",
+            &self.cmd_palette_query,
+        )
+        .id(self.cmd_palette_input_id.clone())
+        .on_input(Message::CommandPaletteQueryChanged)
+        .on_submit(Message::CommandPaletteSubmit)
+        .padding([11, 14])
+        .size(14.5);
+
+        let mut list = column![].spacing(3);
+        if items.is_empty() {
+            list = list.push(
+                container(text("No matching commands or pages").size(12.5).color(p.text_muted))
+                    .padding([16, 12])
+                    .center_x(Length::Fill),
+            );
+        } else {
+            for (i, item) in items.iter().enumerate() {
+                let is_sel = i == selected_idx;
+                let badge_col = match item.category {
+                    "Action" => accent,
+                    "Space" => Color::from_rgb8(0x3b, 0x82, 0xf6),
+                    "Tab" => Color::from_rgb8(0x10, 0xb9, 0x81),
+                    "Panel" => Color::from_rgb8(0xa8, 0x55, 0xf7),
+                    "Bookmark" => Color::from_rgb8(0xea, 0xb3, 0x08),
+                    _ => p.text_muted,
+                };
+                let short_title: String = if item.title.chars().count() > 44 {
+                    format!("{}…", item.title.chars().take(43).collect::<String>())
+                } else {
+                    item.title.clone()
+                };
+                let short_sub: String = if item.subtitle.chars().count() > 54 {
+                    format!("{}…", item.subtitle.chars().take(53).collect::<String>())
+                } else {
+                    item.subtitle.clone()
+                };
+                let row_el = button(
+                    row![
+                        container(text(item.category).size(10.0).color(badge_col))
+                            .padding([2, 7])
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(Color::from_rgba(
+                                    badge_col.r,
+                                    badge_col.g,
+                                    badge_col.b,
+                                    0.15,
+                                ))),
+                                border: Border {
+                                    color: Color::from_rgba(
+                                        badge_col.r,
+                                        badge_col.g,
+                                        badge_col.b,
+                                        0.40,
+                                    ),
+                                    width: 1.0,
+                                    radius: 6.0.into(),
+                                },
+                                ..container::Style::default()
+                            }),
+                        column![
+                            text(short_title)
+                                .size(13.0)
+                                .color(p.text)
+                                .wrapping(text::Wrapping::None),
+                            text(short_sub)
+                                .size(10.5)
+                                .color(p.text_muted)
+                                .wrapping(text::Wrapping::None),
+                        ]
+                        .spacing(1)
+                        .width(Length::Fill),
+                        if !item.shortcut.is_empty() {
+                            container(text(item.shortcut.clone()).size(10.5).color(p.text_muted))
+                                .padding([2, 7])
+                                .style(move |_| container::Style {
+                                    background: Some(Background::Color(p.surface)),
+                                    border: Border {
+                                        color: p.border,
+                                        width: 1.0,
+                                        radius: 5.0.into(),
+                                    },
+                                    ..container::Style::default()
+                                })
+                        } else {
+                            container(Space::new().width(Length::Fixed(0.0)))
+                        },
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::CommandPaletteExecute(i))
+                .padding([8, 10])
+                .width(Length::Fill)
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(if is_sel {
+                        Color::from_rgba(accent.r, accent.g, accent.b, 0.16)
+                    } else if matches!(status, button::Status::Hovered) {
+                        p.surface_hover
+                    } else {
+                        Color::TRANSPARENT
+                    })),
+                    border: Border {
+                        color: if is_sel { accent } else { Color::TRANSPARENT },
+                        width: if is_sel { 1.0 } else { 0.0 },
+                        radius: 9.0.into(),
+                    },
+                    ..button::Style::default()
+                });
+                list = list.push(row_el);
+            }
+        }
+
+        let card = container(
+            column![
+                input,
+                scrollable(list)
+                    .direction(Self::slim_scrollbar_dir())
+                    .style(Self::slim_scrollbar_style(self.is_light_theme()))
+                    .height(Length::Shrink),
+                row![
+                    text("↑↓ navigate · Enter run · Esc close")
+                        .size(10.5)
+                        .color(p.text_muted),
+                    Space::new().width(Length::Fill),
+                    text("Ixo Command Palette").size(10.5).color(accent),
+                ]
+                .padding([2, 6]),
+            ]
+            .spacing(8)
+            .padding(12),
+        )
+        .width(Length::Fixed(560.0))
+        .max_height(520.0)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.menu)),
+            border: Border {
+                color: p.border,
+                width: 1.0,
+                radius: 14.0.into(),
+            },
+            shadow: iced::Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.58),
+                offset: iced::Vector::new(0.0, 14.0),
+                blur_radius: 36.0,
+            },
+            ..container::Style::default()
+        });
+
+        Some(
+            mouse_area(
+                container(mouse_area(card).on_press(Message::GlanceNoop))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .padding(iced::Padding {
+                        top: 88.0,
+                        right: 16.0,
+                        bottom: 16.0,
+                        left: 16.0,
+                    })
+                    .style(|_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.42))),
+                        ..container::Style::default()
+                    }),
+            )
+            .on_press(Message::CloseCommandPalette)
+            .into(),
+        )
+    }
+}
+
+pub(super) struct CommandPaletteItem {
+    pub(super) category: &'static str,
+    pub(super) title: String,
+    pub(super) subtitle: String,
+    pub(super) shortcut: String,
+    pub(super) action: Message,
+}
+
+fn fuzzy_match_score(query: &str, haystack: &str) -> Option<i32> {
+    if query.is_empty() {
+        return Some(0);
+    }
+    let h = haystack.to_ascii_lowercase();
+    if h == query {
+        return Some(120);
+    }
+    if h.starts_with(query) {
+        return Some(100);
+    }
+    if h.contains(query) {
+        return Some(80);
+    }
+    // Subsequence fuzzy match (e.g. "fr" -> "Free RAM Now")
+    let mut score = 45i32;
+    let mut prev_pos: Option<usize> = None;
+    let mut search_from = 0usize;
+    for ch in query.chars() {
+        let rel = h[search_from..].find(ch)?;
+        let pos = search_from + rel;
+        if let Some(pp) = prev_pos {
+            if pos == pp + 1 {
+                score += 6;
+            }
+        }
+        if pos == 0
+            || h.as_bytes()
+                .get(pos.wrapping_sub(1))
+                .map(|b| !b.is_ascii_alphanumeric())
+                .unwrap_or(false)
+        {
+            score += 8;
+        }
+        prev_pos = Some(pos);
+        search_from = pos + ch.len_utf8();
+    }
+    Some(score)
 }

@@ -486,13 +486,15 @@ impl IxoApp {
                     });
                 url_pill_row = url_pill_row.push(zoom_capsule);
             }
-            url_pill_row = url_pill_row
-                .push(Self::svg_btn(
+            if crate::browser::reader::is_reader_eligible_url(&active_url) {
+                url_pill_row = url_pill_row.push(Self::svg_btn(
                     self.icons.reader.clone(),
                     16.0,
                     Message::ToggleReaderMode,
                     true,
-                ))
+                ));
+            }
+            url_pill_row = url_pill_row
                 .push(Self::svg_btn(
                     self.icons.translate.clone(),
                     16.0,
@@ -667,6 +669,62 @@ impl IxoApp {
             .on_right_press(Message::OpenChromeMenu(ChromeContextMenu::DownloadBtn))
             .into();
 
+        let eco_on = self.effective_eco_mode();
+        let ram_label = if self.cached_process_ram_bytes > 0 {
+            format_mem(self.cached_process_ram_bytes)
+        } else {
+            "Eco".to_string()
+        };
+        let eco_pill = button(
+            row![
+                container(Space::new().width(Length::Fixed(6.0)).height(Length::Fixed(6.0))).style(
+                    move |_| container::Style {
+                        background: Some(Background::Color(if eco_on {
+                            Color::from_rgb8(0x22, 0xc5, 0x5e)
+                        } else {
+                            accent
+                        })),
+                        border: Border {
+                            radius: 99.0.into(),
+                            ..Border::default()
+                        },
+                        ..container::Style::default()
+                    },
+                ),
+                text(ram_label)
+                    .size(11.0)
+                    .color(if self.eco_popover_open || eco_on {
+                        p.text
+                    } else {
+                        p.text_muted
+                    }),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::ToggleEcoPopover)
+        .padding([4, 8])
+        .height(Length::Fixed(26.0))
+        .style(move |_, status| button::Style {
+            background: Some(Background::Color(if self.eco_popover_open {
+                accent_soft
+            } else if matches!(status, button::Status::Hovered) {
+                p.surface_hover
+            } else {
+                p.surface
+            })),
+            border: Border {
+                color: if self.eco_popover_open {
+                    accent
+                } else {
+                    p.border
+                },
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            ..button::Style::default()
+        });
+
         let mut bar = row![
             Self::svg_btn(self.icons.sidebar.clone(), 16.0, Message::ToggleSidebar, true),
             Self::svg_btn(
@@ -702,6 +760,7 @@ impl IxoApp {
             drag_spacer_l,
             url_pill,
             drag_spacer_r,
+            eco_pill,
             dl_btn,
             Self::svg_btn(
                 self.icons.menu.clone(),
@@ -1627,11 +1686,13 @@ impl IxoApp {
                 Message::OpenInternalPage("ixo://downloads".to_string()),
             ));
         }
-        footer_btns.push(footer_btn(
-            self.icons.scratchpad.clone(),
-            self.active_drawer == ActiveDrawer::Scratchpad,
-            Message::ToggleScratchpadDrawer,
-        ));
+        if self.config.sidebar.show_scratchpad {
+            footer_btns.push(footer_btn(
+                self.icons.scratchpad.clone(),
+                self.active_drawer == ActiveDrawer::Scratchpad,
+                Message::ToggleScratchpadDrawer,
+            ));
+        }
         footer_btns.push(footer_btn(
             self.icons.settings.clone(),
             self.active_drawer == ActiveDrawer::Customize,
@@ -1807,11 +1868,13 @@ impl IxoApp {
                     ..container::Style::default()
                 }
             ),
-            container(panel_strip).center_x(Length::Fill),
-            container(footer_tools).center_x(Length::Fill),
         ]
         .spacing(8)
         .padding(8);
+        if self.config.sidebar.show_web_panels {
+            body = body.push(container(panel_strip).center_x(Length::Fill));
+        }
+        body = body.push(container(footer_tools).center_x(Length::Fill));
 
         if let Some(ws_btn) = active_ws_btn {
             body = body.push(container(ws_btn).center_x(Length::Fill));

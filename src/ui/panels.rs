@@ -206,6 +206,18 @@ impl IxoApp {
                 self.config.sidebar.show_downloads,
                 Message::SettingSidebarToolDownloads,
             ),
+            tool_row(
+                self.icons.web_panels.clone(),
+                "Web Panels",
+                self.config.sidebar.show_web_panels,
+                Message::SettingSidebarToolWebPanels,
+            ),
+            tool_row(
+                self.icons.scratchpad.clone(),
+                "Scratchpad",
+                self.config.sidebar.show_scratchpad,
+                Message::SettingSidebarToolScratchpad,
+            ),
             Space::new().height(Length::Fill),
             container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(move |_| container::Style {
                 background: Some(Background::Color(p.divider)),
@@ -1496,6 +1508,10 @@ impl IxoApp {
         if !ctx.selection.is_empty() {
             col = col
                 .push(item("Copy", Message::CopyText(ctx.selection.clone())))
+                .push(item(
+                    "Save Selection to Scratchpad",
+                    Message::ScratchpadClipSelection(ctx.selection.clone()),
+                ))
                 .push(divider());
         }
         if !ctx.page_url.is_empty() {
@@ -2094,6 +2110,7 @@ impl IxoApp {
         .align_y(Alignment::Center);
 
         let col = column![
+            row_btn("Command Palette", "Ctrl+K", Message::OpenCommandPalette),
             row_btn("New Tab", "Ctrl+T", Message::NewTab),
             row_btn("Split View", "Ctrl+Shift+S", Message::ToggleSplitView),
             divider(),

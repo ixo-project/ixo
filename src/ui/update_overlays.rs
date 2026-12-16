@@ -660,7 +660,7 @@ impl IxoApp {
                 self.chrome_ctx_menu = None;
                 let default_dark = !self.is_light_theme();
                 if let Some(tab) = self.tabs.active_tab() {
-                    if !is_internal_page(&tab.url) {
+                    if crate::browser::reader::is_reader_eligible_url(&tab.url) {
                         if let Some(ref wv) = tab.webview {
                             let js = crate::browser::reader::build_reader_toggle_js(default_dark);
                             wv.execute_js(&js);
@@ -696,6 +696,30 @@ impl IxoApp {
                 }
                 Task::none()
             }
+            Message::ScratchpadClipSelection(selected) => {
+                self.web_ctx_menu = None;
+                let (title, url) = self
+                    .tabs
+                    .active_tab()
+                    .map(|t| (t.title.clone(), t.url.clone()))
+                    .unwrap_or_default();
+                let snippet = crate::browser::reader::format_selection_clip(&selected, &title, &url);
+                if !snippet.is_empty() {
+                    let mut full = self.scratchpad_content.text();
+                    if !full.is_empty() && !full.ends_with('\n') {
+                        full.push('\n');
+                    }
+                    full.push_str(&snippet);
+                    self.scratchpad_content =
+                        iced::widget::text_editor::Content::with_text(&full);
+                    crate::browser::reader::save_scratchpad(&full);
+                    self.scratchpad_saved_at = Some(Instant::now());
+                }
+                if self.active_drawer != ActiveDrawer::Scratchpad {
+                    self.set_drawer(ActiveDrawer::Scratchpad);
+                }
+                Task::none()
+            }
             Message::ScratchpadCopyAll => {
                 let txt = self.scratchpad_content.text();
                 return Ok(iced::clipboard::write(txt));
@@ -704,6 +728,126 @@ impl IxoApp {
                 self.scratchpad_content = iced::widget::text_editor::Content::new();
                 crate::browser::reader::save_scratchpad("");
                 self.scratchpad_saved_at = Some(Instant::now());
+                Task::none()
+            }
+            Message::ToggleEcoPopover => {
+                let next = !self.eco_popover_open;
+                self.app_menu_open = false;
+                self.workspace_popover_open = false;
+                self.workspace_menu_open = false;
+                self.cmd_palette_open = false;
+                self.eco_popover_open = next;
+                if next {
+                    self.cached_process_ram_bytes = crate::engine::process_tree_memory_bytes();
+                }
+                Task::none()
+            }
+            Message::FreeRamNow => {
+                let before = crate::engine::process_tree_memory_bytes();
+                let active_id = self.tabs.active_tab_id;
+                let split_id = self.split_tab_id;
+                let keep_audio = self.config.performance.keep_audio_awake;
+                let keep_pinned = self.config.performance.keep_pinned_awake;
+                let protected: Vec<bool> = self
+                    .tabs
+                    .tabs
+                    .iter()
+                    .map(|t| self.tabs.is_url_protected_from_hibernation(&t.url))
+                    .collect();
+                let mut slept_tabs = 0usize;
+                for (tab, is_prot) in self.tabs.tabs.iter_mut().zip(protected) {
+                    if !tab.is_sleeping()
+                        && Some(tab.id) != active_id
+                        && Some(tab.id) != split_id
+                        && !(tab.is_audio_playing && keep_audio)
+                        && !(tab.is_pinned && keep_pinned)
+                        && !is_prot
+                    {
+                        tab.detach_webview();
+                        self.hover_thumbs.remove(&tab.id);
+                        slept_tabs += 1;
+                    }
+                }
+                // Also sleep inactive Web Panels to reclaim their renderer RAM
+                let active_wp = match self.active_drawer {
+                    ActiveDrawer::WebPanel(i) => Some(i),
+                    _ => None,
+                };
+                let stale_wps: Vec<usize> = self
+                    .web_panel_views
+                    .keys()
+                    .copied()
+                    .filter(|&i| Some(i) != active_wp)
+                    .collect();
+                for idx in stale_wps {
+                    if let Some(live) = self.web_panel_views.remove(&idx) {
+                        live.webview.close_now();
+                    }
+                }
+                crate::ui::app::trim_process_heap();
+                let after = crate::engine::process_tree_memory_bytes();
+                self.cached_process_ram_bytes = after;
+                let reclaimed_mb = before.saturating_sub(after) / (1024 * 1024);
+                let msg = if slept_tabs > 0 && reclaimed_mb > 0 {
+                    format!("Slept {slept_tabs} tab(s) · Reclaimed ~{reclaimed_mb} MB")
+                } else if slept_tabs > 0 {
+                    format!("Slept {slept_tabs} idle tab(s) · Heap trimmed")
+                } else if reclaimed_mb > 0 {
+                    format!("Heap trimmed · Reclaimed ~{reclaimed_mb} MB")
+                } else {
+                    "Already optimal · All idle tabs sleeping".to_string()
+                };
+                self.free_ram_toast = Some((Instant::now(), msg));
+                Task::none()
+            }
+            Message::OpenCommandPalette => {
+                self.app_menu_open = false;
+                self.eco_popover_open = false;
+                self.workspace_popover_open = false;
+                self.workspace_menu_open = false;
+                self.suggest_open = false;
+                self.viewport_focused = false;
+                self.split_focused = false;
+                self.url_focused = false;
+                self.cmd_palette_open = true;
+                self.cmd_palette_query.clear();
+                self.cmd_palette_selected = 0;
+                return Ok(iced::widget::operation::focus(
+                    self.cmd_palette_input_id.clone(),
+                ));
+            }
+            Message::CloseCommandPalette => {
+                self.cmd_palette_open = false;
+                self.cmd_palette_query.clear();
+                self.cmd_palette_selected = 0;
+                Task::none()
+            }
+            Message::CommandPaletteQueryChanged(q) => {
+                self.cmd_palette_query = q;
+                self.cmd_palette_selected = 0;
+                Task::none()
+            }
+            Message::CommandPaletteMove(delta) => {
+                let len = self.build_command_palette_items().len();
+                if len > 0 {
+                    let cur = self.cmd_palette_selected as i32;
+                    let next = (cur + delta).rem_euclid(len as i32) as usize;
+                    self.cmd_palette_selected = next;
+                }
+                Task::none()
+            }
+            Message::CommandPaletteSubmit => {
+                let idx = self.cmd_palette_selected;
+                return Ok(self.update(Message::CommandPaletteExecute(idx)));
+            }
+            Message::CommandPaletteExecute(idx) => {
+                let items = self.build_command_palette_items();
+                self.cmd_palette_open = false;
+                self.cmd_palette_query.clear();
+                self.cmd_palette_selected = 0;
+                if let Some(item) = items.into_iter().nth(idx) {
+                    return Ok(self.update(item.action));
+                }
                 Task::none()
             }
             Message::ToggleCustomizeDrawer => {
