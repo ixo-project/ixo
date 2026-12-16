@@ -742,10 +742,16 @@ wrap_app! {
                 }
                 cmd.append_switch(Some(&CefString::from("enable-overlay-scrollbar")));
                 cmd.append_switch_with_value(
+                    Some(&CefString::from("blink-settings")),
+                    Some(&CefString::from("overlayScrollbarsEnabled=true")),
+                );
+                #[cfg(target_os = "windows")]
+                let features = "AsyncDns,DnsOverHttps,FluentOverlayScrollbar,OverlayScrollbar,OverlayScrollbarFlashAfterAnyScrollUpdate,OverlayScrollbarFlashWhenMouseEnter,IntensiveWakeUpThrottling";
+                #[cfg(not(target_os = "windows"))]
+                let features = "AsyncDns,DnsOverHttps,OverlayScrollbar,OverlayScrollbarFlashAfterAnyScrollUpdate,OverlayScrollbarFlashWhenMouseEnter,IntensiveWakeUpThrottling";
+                cmd.append_switch_with_value(
                     Some(&CefString::from("enable-features")),
-                    Some(&CefString::from(
-                        "AsyncDns,DnsOverHttps,FluentOverlayScrollbar,OverlayScrollbar,OverlayScrollbarFlashAfterAnyScrollUpdate,OverlayScrollbarFlashWhenMouseEnter,IntensiveWakeUpThrottling",
-                    )),
+                    Some(&CefString::from(features)),
                 );
                 let doh_template = match cfg.privacy.doh_mode.as_str() {
                     "cloudflare" => Some("https://chrome.cloudflare-dns.com/dns-query"),
@@ -2316,6 +2322,13 @@ wrap_load_handler! {
                         let js = CefString::from(js_str.as_str());
                         f.execute_java_script(Some(&js), Some(&empty), 0);
                     }
+                    for ext_js in crate::browser::extensions::build_injection_scripts_for_url(
+                        &url,
+                        "document_start",
+                    ) {
+                        let js = CefString::from(ext_js.as_str());
+                        f.execute_java_script(Some(&js), Some(&empty), 0);
+                    }
                 }
             }
         }
@@ -2412,6 +2425,13 @@ wrap_load_handler! {
             f.execute_java_script(Some(&observer_js), Some(&empty), 0);
             // Leave Chromium's native OverlayScrollbar untouched (CSS `scrollbar-width: thin`
             // forces a classic opaque non-overlay track with arrows in Blink).
+            for ext_js in crate::browser::extensions::build_injection_scripts_for_url(
+                &url,
+                "document_end",
+            ) {
+                let js = CefString::from(ext_js.as_str());
+                f.execute_java_script(Some(&js), Some(&empty), 0);
+            }
             if let Some(host) = crate::filter::extract_host_lower(&url) {
                 let notif_js_str = build_notification_bridge_js(&host);
                 let notif_js = CefString::from(notif_js_str.as_str());
