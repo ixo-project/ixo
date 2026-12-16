@@ -303,10 +303,10 @@
 ### Phase 22: Built-in Reader Mode & Quick Scratchpad
 > **Goal:** Distraction-free reading for long articles and an instant local notes scratchpad right in the sidebar (~0 MB RAM overhead).
 
-- [ ] **22.1 — One-Click Reader Mode**
-  - [ ] Add Reader Mode toggle button in the address bar that extracts clean article typography/content (dark/sepia/light themes + font size controls) without ads or clutter
-- [ ] **22.2 — Quick Scratchpad Drawer**
-  - [ ] Add a lightweight local Scratchpad drawer (`scratchpad.md` auto-saved in profile dir) with 1-click **"Clip Current Page URL/Title"** for fast notes while browsing
+- [x] **22.1 — One-Click Reader Mode**
+  - [x] Add Reader Mode toggle button in the address bar that extracts clean article typography/content (dark/sepia/light themes + font size controls) without ads or clutter
+- [x] **22.2 — Quick Scratchpad Drawer**
+  - [x] Add a lightweight local Scratchpad drawer (`scratchpad.md` auto-saved in profile dir) with 1-click **"Clip Current Page URL/Title"** for fast notes while browsing
 
 ---
 

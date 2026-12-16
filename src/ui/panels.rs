@@ -2,7 +2,7 @@ use std::path::Path;
 
 use iced::widget::{
     button, checkbox, column, container, image, mouse_area, row, rule, scrollable, text,
-    text_input, Space,
+    text_editor, text_input, Space,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length};
 
@@ -87,6 +87,7 @@ impl IxoApp {
             ActiveDrawer::History => self.view_history_drawer_inner(),
             ActiveDrawer::Passwords => self.view_passwords_drawer_inner(),
             ActiveDrawer::Customize => self.view_customize_drawer_inner(),
+            ActiveDrawer::Scratchpad => self.view_scratchpad_drawer_inner(),
             ActiveDrawer::WebPanel(idx) => self.view_web_panel_drawer_inner(idx),
             ActiveDrawer::AddWebPanel => self.view_add_web_panel_drawer_inner(),
             ActiveDrawer::None => Space::new().width(Length::Fill).height(Length::Fill).into(),
@@ -2103,6 +2104,8 @@ impl IxoApp {
             row_btn("Passwords", "", Message::TogglePasswordsDrawer),
             divider(),
             row_btn("Find in Page...", "Ctrl+F", Message::OpenFindBar),
+            row_btn("Reader Mode", "", Message::ToggleReaderMode),
+            row_btn("Quick Scratchpad", "", Message::ToggleScratchpadDrawer),
             row_btn("Translate Page...", "", Message::ToggleTranslatePopover),
             zoom_row,
             row_btn(
@@ -2863,6 +2866,130 @@ impl IxoApp {
         };
 
         column![header, body]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    pub(super) fn view_scratchpad_drawer_inner(&self) -> Element<'_, Message> {
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let accent_soft = self.ui_accent_soft();
+        let txt = self.scratchpad_content.text();
+        let char_cnt = txt.chars().count();
+        let line_cnt = self.scratchpad_content.line_count();
+        let saved_str = if self
+            .scratchpad_saved_at
+            .map(|t| t.elapsed().as_secs() < 3)
+            .unwrap_or(false)
+        {
+            "Saved ✓"
+        } else {
+            "Auto-saved"
+        };
+
+        let header = container(
+            row![
+                image(self.icons.scratchpad.clone())
+                    .width(Length::Fixed(15.0))
+                    .height(Length::Fixed(15.0)),
+                text("Scratchpad").size(14.0).color(p.text),
+                Space::new().width(Length::Fill),
+                Self::svg_btn(
+                    self.icons.close_tab.clone(),
+                    13.0,
+                    Message::ToggleScratchpadDrawer,
+                    true,
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding([10, 12])
+        .width(Length::Fill);
+
+        let tool_btn = |label: &'static str, highlight: bool, msg: Message| -> Element<'_, Message> {
+            button(
+                text(label)
+                    .size(11.5)
+                    .color(if highlight { Color::WHITE } else { p.text }),
+            )
+            .on_press(msg)
+            .padding([5, 9])
+            .style(move |_, status| button::Style {
+                background: Some(Background::Color(if highlight {
+                    if matches!(status, button::Status::Hovered) {
+                        Color::from_rgba(accent.r, accent.g, accent.b, 0.85)
+                    } else {
+                        accent
+                    }
+                } else if matches!(status, button::Status::Hovered) {
+                    accent_soft
+                } else {
+                    p.surface
+                })),
+                border: Border {
+                    color: if highlight { accent } else { p.border },
+                    width: 1.0,
+                    radius: 7.0.into(),
+                },
+                ..button::Style::default()
+            })
+            .into()
+        };
+
+        let toolbar = container(
+            row![
+                tool_btn("+ Clip Page", true, Message::ScratchpadClipCurrentPage),
+                tool_btn("Copy", false, Message::ScratchpadCopyAll),
+                Space::new().width(Length::Fill),
+                tool_btn("Clear", false, Message::ScratchpadClear),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([0, 12]);
+
+        let editor = container(
+            text_editor(&self.scratchpad_content)
+                .placeholder("Jot down quick notes, links, or snippets...\nAuto-saved to scratchpad.md")
+                .on_action(Message::ScratchpadAction)
+                .height(Length::Fill)
+                .padding(10)
+                .style(move |_theme, status| text_editor::Style {
+                    background: Background::Color(p.surface),
+                    border: Border {
+                        color: if matches!(status, text_editor::Status::Focused { .. }) {
+                            accent
+                        } else {
+                            p.border
+                        },
+                        width: 1.0,
+                        radius: 10.0.into(),
+                    },
+                    placeholder: p.text_muted,
+                    value: p.text,
+                    selection: Color::from_rgba(accent.r, accent.g, accent.b, 0.30),
+                }),
+        )
+        .padding([8, 12])
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+        let footer = container(
+            row![
+                text(format!("{line_cnt} lines · {char_cnt} chars"))
+                    .size(11.0)
+                    .color(p.text_muted),
+                Space::new().width(Length::Fill),
+                text(saved_str).size(11.0).color(accent),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .padding([6, 14]);
+
+        column![header, toolbar, editor, footer]
+            .spacing(4)
             .width(Length::Fill)
             .height(Length::Fill)
             .into()

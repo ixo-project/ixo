@@ -649,6 +649,63 @@ impl IxoApp {
                 self.set_drawer(ActiveDrawer::Passwords);
                 Task::none()
             }
+            Message::ToggleScratchpadDrawer => {
+                self.chrome_ctx_menu = None;
+                self.app_menu_open = false;
+                self.set_drawer(ActiveDrawer::Scratchpad);
+                Task::none()
+            }
+            Message::ToggleReaderMode => {
+                self.app_menu_open = false;
+                self.chrome_ctx_menu = None;
+                let default_dark = !self.is_light_theme();
+                if let Some(tab) = self.tabs.active_tab() {
+                    if !is_internal_page(&tab.url) {
+                        if let Some(ref wv) = tab.webview {
+                            let js = crate::browser::reader::build_reader_toggle_js(default_dark);
+                            wv.execute_js(&js);
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::ScratchpadAction(action) => {
+                let is_edit = action.is_edit();
+                self.scratchpad_content.perform(action);
+                if is_edit {
+                    let txt = self.scratchpad_content.text();
+                    crate::browser::reader::save_scratchpad(&txt);
+                    self.scratchpad_saved_at = Some(Instant::now());
+                }
+                Task::none()
+            }
+            Message::ScratchpadClipCurrentPage => {
+                if let Some(tab) = self.tabs.active_tab() {
+                    let line = crate::browser::reader::format_page_clip(&tab.title, &tab.url);
+                    if !line.is_empty() {
+                        let mut full = self.scratchpad_content.text();
+                        if !full.is_empty() && !full.ends_with('\n') {
+                            full.push('\n');
+                        }
+                        full.push_str(&line);
+                        self.scratchpad_content =
+                            iced::widget::text_editor::Content::with_text(&full);
+                        crate::browser::reader::save_scratchpad(&full);
+                        self.scratchpad_saved_at = Some(Instant::now());
+                    }
+                }
+                Task::none()
+            }
+            Message::ScratchpadCopyAll => {
+                let txt = self.scratchpad_content.text();
+                return Ok(iced::clipboard::write(txt));
+            }
+            Message::ScratchpadClear => {
+                self.scratchpad_content = iced::widget::text_editor::Content::new();
+                crate::browser::reader::save_scratchpad("");
+                self.scratchpad_saved_at = Some(Instant::now());
+                Task::none()
+            }
             Message::ToggleCustomizeDrawer => {
                 self.chrome_ctx_menu = None;
                 self.set_drawer(ActiveDrawer::Customize);

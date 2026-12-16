@@ -488,6 +488,12 @@ impl IxoApp {
             }
             url_pill_row = url_pill_row
                 .push(Self::svg_btn(
+                    self.icons.reader.clone(),
+                    16.0,
+                    Message::ToggleReaderMode,
+                    true,
+                ))
+                .push(Self::svg_btn(
                     self.icons.translate.clone(),
                     16.0,
                     Message::ToggleTranslatePopover,
@@ -1621,6 +1627,11 @@ impl IxoApp {
                 Message::OpenInternalPage("ixo://downloads".to_string()),
             ));
         }
+        footer_btns.push(footer_btn(
+            self.icons.scratchpad.clone(),
+            self.active_drawer == ActiveDrawer::Scratchpad,
+            Message::ToggleScratchpadDrawer,
+        ));
         footer_btns.push(footer_btn(
             self.icons.settings.clone(),
             self.active_drawer == ActiveDrawer::Customize,
