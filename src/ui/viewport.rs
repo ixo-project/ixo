@@ -963,6 +963,7 @@ pub struct ViewportState {
     scroll_rem_y: f32,
     last_wheel_sent: Option<std::time::Instant>,
     last_drawn_gen: u64,
+    last_gen_at: Option<std::time::Instant>,
     active_until: Option<std::time::Instant>,
 }
 
@@ -978,6 +979,7 @@ impl Default for ViewportState {
             scroll_rem_y: 0.0,
             last_wheel_sent: None,
             last_drawn_gen: 0,
+            last_gen_at: None,
             active_until: None,
         }
     }
@@ -1178,9 +1180,16 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                 let now = std::time::Instant::now();
                 let cur_gen = crate::engine::cef_frame_generation();
                 if cur_gen != state.last_drawn_gen {
+                    let rapid = state
+                        .last_gen_at
+                        .map(|prev| now.duration_since(prev).as_millis() <= 24)
+                        .unwrap_or(false);
                     state.last_drawn_gen = cur_gen;
-                    state.active_until = Some(now + std::time::Duration::from_millis(280));
-                    crate::engine::extend_fast_draw_until(220);
+                    state.last_gen_at = Some(now);
+                    if rapid {
+                        state.active_until = Some(now + std::time::Duration::from_millis(220));
+                        crate::engine::extend_fast_draw_until(160);
+                    }
                 }
                 if state.active_until.is_some_and(|until| now < until) {
                     request_redraw = true;
