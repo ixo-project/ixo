@@ -903,6 +903,7 @@ pub struct IxoApp {
     pub(super) last_idle_hibernate_check: Instant,
     pub(super) last_favicon_poll: Instant,
     pub(super) last_minimized_poll: Instant,
+    pub(super) last_update_check: Instant,
     pub(super) on_battery: bool,
 }
 
@@ -1838,6 +1839,7 @@ impl IxoApp {
             last_idle_hibernate_check: Instant::now(),
             last_favicon_poll: Instant::now(),
             last_minimized_poll: Instant::now(),
+            last_update_check: Instant::now(),
             on_battery: crate::engine::is_on_battery_power(),
         };
 
@@ -3399,8 +3401,8 @@ impl IxoApp {
                     if was_manual_check {
                         self.settings_status_toast = Some(format!("Update error: {err}"));
                         self.update_status = UpdateStatus::Error(err);
-                    } else {
-                        // Silent background startup check failure stays unobtrusive.
+                    } else if !matches!(self.update_status, UpdateStatus::UpToDate { .. }) {
+                        // Silent background startup/periodic check failure stays unobtrusive.
                         self.update_status = UpdateStatus::Idle;
                     }
                 }

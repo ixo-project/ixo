@@ -69,6 +69,7 @@ impl IxoApp {
                     self.open_tab_with_url("ixo://settings");
                 }
                 if !self.update_status.is_busy() {
+                    self.last_update_check = std::time::Instant::now();
                     self.update_status = crate::browser::updater::UpdateStatus::Checking;
                     self.settings_status_toast = None;
                     crate::browser::updater::spawn_check_thread(

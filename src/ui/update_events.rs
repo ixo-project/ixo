@@ -99,6 +99,22 @@ impl IxoApp {
                         self.apply_performance_mode();
                     }
                 }
+                if self.config.general.auto_check_updates
+                    && self.last_update_check.elapsed().as_secs() >= 15 * 60
+                    && matches!(
+                        self.update_status,
+                        crate::browser::updater::UpdateStatus::Idle
+                            | crate::browser::updater::UpdateStatus::UpToDate { .. }
+                            | crate::browser::updater::UpdateStatus::Error(_)
+                    )
+                {
+                    self.last_update_check = Instant::now();
+                    crate::browser::updater::spawn_check_thread(
+                        self.config.general.auto_download_updates,
+                        std::time::Duration::ZERO,
+                        self.updater_tx.clone(),
+                    );
+                }
 
                 if let Some(fs) = self.pending_fullscreen_mode.take() {
                     if let Some(wid) = self.window_id {

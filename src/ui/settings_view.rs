@@ -1106,8 +1106,8 @@ impl IxoApp {
             column![
                 status_banner,
                 self.toggle_row(
-                    "Automatically check for updates on startup",
-                    "Runs a lightweight one-shot check in the background (0 MB idle RAM)",
+                    "Automatically check for updates",
+                    "Checks GitHub Releases at startup and silently every 15 minutes (0 MB idle RAM)",
                     self.config.general.auto_check_updates,
                     Message::SettingAutoCheckUpdates,
                 ),
