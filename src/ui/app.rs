@@ -1307,6 +1307,7 @@ impl IxoApp {
         );
         crate::engine::set_min_font_size(config.appearance.min_font_size);
         crate::engine::set_website_color_scheme(&config.appearance.website_color_scheme);
+        crate::ui::viewport::set_smooth_scroll_enabled(config.performance.smooth_scrolling);
 
         let wp_custom_previews = HashMap::new();
         let init_icons = CachedIcons::new(

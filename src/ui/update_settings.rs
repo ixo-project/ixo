@@ -753,6 +753,7 @@ impl IxoApp {
             }
             Message::SettingSmoothScrolling(v) => {
                 self.config.performance.smooth_scrolling = v;
+                crate::ui::viewport::set_smooth_scroll_enabled(v);
                 let _ = self.config.save();
                 Task::none()
             }
