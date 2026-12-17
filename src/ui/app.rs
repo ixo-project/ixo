@@ -807,6 +807,7 @@ pub struct IxoApp {
     pub(super) workspace_modal_theme: Option<String>,
     pub(super) workspace_modal_wallpaper: Option<String>,
     pub(super) workspace_slide_anim: Option<(Instant, i8)>,
+    pub(super) whats_new_anim: Option<Instant>,
     pub(super) scratchpad_content: iced::widget::text_editor::Content,
     pub(super) scratchpad_saved_at: Option<Instant>,
     pub(super) eco_popover_open: bool,
@@ -1719,6 +1720,11 @@ impl IxoApp {
             workspace_modal_theme: None,
             workspace_modal_wallpaper: None,
             workspace_slide_anim: None,
+            whats_new_anim: if start_url == "ixo://whats-new" {
+                Some(Instant::now())
+            } else {
+                None
+            },
             scratchpad_content: iced::widget::text_editor::Content::with_text(
                 &crate::browser::reader::load_scratchpad(),
             ),
@@ -2507,6 +2513,7 @@ impl IxoApp {
             || self.drawer_anim.is_some()
             || self.dl_pop_anim.is_some()
             || self.workspace_slide_anim.is_some()
+            || self.whats_new_anim.is_some()
             || self.dragging_tab.is_some()
             || self.resizing_sidebar
             || self.resizing_devtools
@@ -2747,6 +2754,9 @@ impl IxoApp {
         }
         self.url_input = format_display_url(&resolved);
         self.viewport_focused = !is_internal_page(&resolved);
+        if resolved == "ixo://whats-new" {
+            self.whats_new_anim = Some(Instant::now());
+        }
         self.split_focused = false;
         self.favicons.get_or_fetch(&resolved);
         self.ensure_active_webview();
@@ -2779,6 +2789,9 @@ impl IxoApp {
         self.url_input = format_display_url(url);
         self.suggest_open = false;
         self.viewport_focused = !is_internal_page(url);
+        if url == "ixo://whats-new" {
+            self.whats_new_anim = Some(Instant::now());
+        }
         self.split_focused = false;
         self.favicons.get_or_fetch(url);
         self.ensure_active_webview();

@@ -3680,14 +3680,34 @@ impl IxoApp {
 
     /// Post-update "What's New" editorial split page (`ixo://whats-new`, 0 MB CEF RAM).
     /// Left column showcases Ixo + full borderless Night Owl mascot; right column presents
-    /// clean typographic release notes with zero card/badge clutter.
+    /// centered typographic release notes loaded from `docs/WHATS_NEW.toml` with a subtle
+    /// 420ms exponential ease-out entrance animation (0% idle CPU once settled).
     pub(super) fn view_whats_new_page(&self) -> Element<'_, Message> {
-        use crate::browser::updater::{current_release_highlights, ReleaseHighlight, CURRENT_VERSION};
+        use crate::browser::updater::{current_release_notes, ReleaseHighlight, CURRENT_VERSION};
 
         let p = self.palette();
         let accent = self.ui_accent();
-        let (tagline, new_features, fixes_perf) = current_release_highlights();
+        let notes = current_release_notes();
         let is_narrow = self.window_width < 820.0;
+
+        // Subtle 420ms exponential ease-out entrance (0.0 -> 1.0), settles to 1.0 with 0% idle CPU.
+        let ease = match self.whats_new_anim {
+            Some(started) => {
+                let t = (started.elapsed().as_secs_f32() / 0.42).clamp(0.0, 1.0);
+                1.0 - (1.0 - t).powi(3)
+            }
+            None => 1.0,
+        };
+        let owl_shift = (1.0 - ease) * 14.0;
+        let prose_shift = (1.0 - ease) * 18.0;
+        let fade = |c: Color| Color {
+            a: c.a * (0.20 + 0.80 * ease),
+            ..c
+        };
+
+        let text_col = fade(p.text);
+        let muted_col = fade(p.text_muted);
+        let accent_col = fade(accent);
 
         let semibold = iced::Font {
             weight: iced::font::Weight::Semibold,
@@ -3703,7 +3723,7 @@ impl IxoApp {
                 .width(Length::Fixed(24.0))
                 .height(Length::Fixed(24.0))
                 .content_fit(iced::ContentFit::Contain),
-            text("Ixo").size(22).font(semibold).color(p.text),
+            text("Ixo").size(22).font(semibold).color(text_col),
         ]
         .spacing(10)
         .align_y(Alignment::Center);
@@ -3713,13 +3733,21 @@ impl IxoApp {
         } else {
             (self.window_width * 0.22).clamp(210.0, 310.0)
         };
-        let mascot = image(Self::mascot_owl_handle())
-            .width(Length::Fixed(mascot_size))
-            .height(Length::Fixed(mascot_size))
-            .content_fit(iced::ContentFit::Contain);
+        let mascot = container(
+            image(Self::mascot_owl_handle())
+                .width(Length::Fixed(mascot_size))
+                .height(Length::Fixed(mascot_size))
+                .content_fit(iced::ContentFit::Contain),
+        )
+        .padding(iced::Padding {
+            top: owl_shift,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        });
 
         let quiet_link = |label: &'static str, msg: Message| -> Element<'_, Message> {
-            button(text(label).size(12.5).color(p.text_muted))
+            button(text(label).size(12.5).color(muted_col))
                 .on_press(msg)
                 .padding([6, 10])
                 .style(move |_, status| button::Style {
@@ -3804,8 +3832,8 @@ impl IxoApp {
                 for item in items {
                     col = col.push(
                         column![
-                            text(item.title).size(15.5).font(medium).color(p.text),
-                            text(item.summary).size(13.5).color(p.text_muted),
+                            text(&item.title).size(15.5).font(medium).color(text_col),
+                            text(&item.summary).size(13.5).color(muted_col),
                         ]
                         .spacing(5)
                         .width(Length::Fill),
@@ -3825,34 +3853,40 @@ impl IxoApp {
 
         let right_prose = column![
             column![
-                text("What's New").size(30).font(semibold).color(p.text),
+                text("What's New").size(30).font(semibold).color(text_col),
                 text(format!("Version {CURRENT_VERSION}"))
                     .size(14.5)
                     .font(medium)
-                    .color(accent),
+                    .color(accent_col),
             ]
             .spacing(4),
-            text(tagline).size(14).color(p.text_muted),
+            text(&notes.tagline).size(14).color(muted_col),
             Space::new().height(4),
             hairline(),
             Space::new().height(4),
-            build_prose_section("New in this release", accent, new_features),
+            build_prose_section("New in this release", accent_col, &notes.new),
             Space::new().height(8),
             hairline(),
             Space::new().height(4),
-            build_prose_section("Fixes & Performance", p.text_muted, fixes_perf),
+            build_prose_section("Fixes & Performance", muted_col, &notes.fixes),
             Space::new().height(12),
             text("Ixo checks for updates quietly in the background and verifies every download with SHA-256.")
                 .size(12)
-                .color(p.text_muted),
+                .color(muted_col),
         ]
         .spacing(16)
-        .max_width(560)
+        .max_width(620)
         .width(Length::Fill);
 
         let right_body = container(right_prose)
-            .padding(if is_narrow { [28, 28] } else { [48, 56] })
-            .width(Length::Fill);
+            .padding(iced::Padding {
+                top: (if is_narrow { 28.0 } else { 52.0 }) + prose_shift,
+                right: if is_narrow { 28.0 } else { 48.0 },
+                bottom: if is_narrow { 32.0 } else { 48.0 },
+                left: if is_narrow { 28.0 } else { 48.0 },
+            })
+            .width(Length::Fill)
+            .center_x(Length::Fill);
 
         let page: Element<'_, Message> = if is_narrow {
             scrollable(column![left_panel, hairline(), right_body].width(Length::Fill))

@@ -20,10 +20,19 @@ use std::sync::mpsc;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct ReleaseHighlight {
-    pub title: &'static str,
-    pub summary: &'static str,
+    pub title: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ReleaseNotes {
+    pub tagline: String,
+    #[serde(default)]
+    pub new: Vec<ReleaseHighlight>,
+    #[serde(default)]
+    pub fixes: Vec<ReleaseHighlight>,
 }
 
 /// Determine whether the Firefox-style `ixo://whats-new` tab should automatically open on startup.
@@ -49,42 +58,17 @@ pub fn should_show_whats_new_on_startup(
     }
 }
 
-/// Curated highlights for the active release shown on `ixo://whats-new` (0 network, 0 MB CEF RAM).
-pub fn current_release_highlights() -> (&'static str, &'static [ReleaseHighlight], &'static [ReleaseHighlight]) {
-    const TAGLINE: &str =
-        "Automatic background updates, self-healing GPU rendering, and faster native browsing.";
-
-    const NEW_FEATURES: &[ReleaseHighlight] = &[
-        ReleaseHighlight {
-            title: "Built-in Chrome-Style Auto-Updater",
-            summary: "Checks official GitHub Releases on a lightweight 0-MB-idle background thread, streams updates with a 64 KB buffer and mandatory FIPS 180-4 SHA-256 verification, and restarts cleanly across Windows, Linux, and macOS.",
-        },
-        ReleaseHighlight {
-            title: "Full Proprietary Media Codecs & Linux Widevine DRM",
-            summary: "Ships H.264, AAC, HEVC, and HLS/MSE playback out of the box across all three platforms, plus 1-click SHA-256 verified Widevine CDM setup in Settings on Linux.",
-        },
-        ReleaseHighlight {
-            title: "Native Wayland Screen Share & Drag-and-Drop",
-            summary: "System monitor and window picker via xdg-desktop-portal with dynamic PipeWire streaming, alongside live drop-zone Wayland file drag-and-drop.",
-        },
-    ];
-
-    const FIXES_AND_PERF: &[ReleaseHighlight] = &[
-        ReleaseHighlight {
-            title: "Automatic Zero-Copy GPU Fallback",
-            summary: "Detects incompatible hybrid-GPU drivers or zero-frame stalls automatically and transitions seamlessly to Compatibility Render Mode, while keeping full 144Hz Zero-Copy on supported GPUs.",
-        },
-        ReleaseHighlight {
-            title: "144Hz Smooth Mouse Wheel & 1:1 Touchpad Scrolling",
-            summary: "Frame-rate-independent exponential wheel physics, 0ms 1:1 touchpad delta forwarding, GPU-composited nested scrollers, and a 24-slot LRU Linux DMA-BUF ring cache.",
-        },
-        ReleaseHighlight {
-            title: "Linux Mint / Ubuntu Compatibility & Windows Fullscreen Polish",
-            summary: "Built against GLIBC <= 2.35 with automatic AppArmor sandbox handling, clean borderless Windows maximized fullscreen without taskbar overlap, atomic session/download persistence, and responsive web cursors.",
-        },
-    ];
-
-    (TAGLINE, NEW_FEATURES, FIXES_AND_PERF)
+/// Release notes for the active version embedded from `docs/WHATS_NEW.toml` (0 network, 0 MB CEF RAM).
+pub fn current_release_notes() -> &'static ReleaseNotes {
+    static NOTES: std::sync::OnceLock<ReleaseNotes> = std::sync::OnceLock::new();
+    NOTES.get_or_init(|| {
+        const RAW: &str = include_str!("../../docs/WHATS_NEW.toml");
+        toml::from_str(RAW).unwrap_or_else(|_| ReleaseNotes {
+            tagline: format!("Welcome to Ixo Browser v{CURRENT_VERSION}."),
+            new: Vec::new(),
+            fixes: Vec::new(),
+        })
+    })
 }
 const DEFAULT_MANIFEST_URL: &str =
     "https://github.com/ryhndastra/ixo/releases/latest/download/latest.json";
@@ -1597,5 +1581,10 @@ mod tests {
         assert!(!should_show_whats_new_on_startup("1.3.0", "1.3.0", true));
         // Downgrade: do not show
         assert!(!should_show_whats_new_on_startup("1.4.0", "1.3.0", true));
+
+        let notes = current_release_notes();
+        assert!(!notes.tagline.is_empty());
+        assert!(!notes.new.is_empty());
+        assert!(!notes.fixes.is_empty());
     }
 }

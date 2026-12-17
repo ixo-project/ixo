@@ -86,6 +86,11 @@ impl IxoApp {
                         }
                     }
                 }
+                if let Some(started) = self.whats_new_anim {
+                    if started.elapsed().as_millis() >= 440 {
+                        self.whats_new_anim = None;
+                    }
+                }
                 if self.last_battery_check.elapsed().as_secs() >= 30 {
                     self.last_battery_check = Instant::now();
                     let batt = crate::engine::is_on_battery_power();
