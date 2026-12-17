@@ -45,6 +45,24 @@ fn load_window_icon() -> Option<window::Icon> {
     window::icon::from_rgba(resized.into_raw(), 128, 128).ok()
 }
 
+fn ensure_runtime_working_dir() {
+    if let Ok(exe) = std::env::current_exe() {
+        let resolved = exe.canonicalize().unwrap_or(exe);
+        if let Some(dir) = resolved.parent() {
+            if dir.join("icudtl.dat").exists() {
+                let _ = std::env::set_current_dir(dir);
+            }
+        }
+    }
+}
+
+fn log_startup_error(msg: &str) {
+    eprintln!("[ixo][fatal] {msg}");
+    let path = storage::data_dir().join("startup_error.log");
+    let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+    let _ = std::fs::write(&path, format!("[{ts}] {msg}\n"));
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     engine::init_platform_env();
 
@@ -53,18 +71,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let cli_url = extract_cli_url();
+    // Anchor working directory to the bundle directory after parsing any relative CLI paths,
+    // so shortcuts with empty/System32 WorkingDir (e.g. pinned taskbar icons) work reliably.
+    ensure_runtime_working_dir();
 
     if let Some(ref url) = cli_url {
         if ipc::try_forward_url_to_running_instance(url) {
             return Ok(());
         }
+    } else if ipc::try_focus_running_instance() {
+        return Ok(());
     }
 
     println!(
         "Ixo v{} Initializing Chromium (CEF) + GPU (iced/wgpu)...",
         env!("CARGO_PKG_VERSION")
     );
-    engine::initialize_cef()?;
+    if let Err(err) = engine::initialize_cef() {
+        log_startup_error(&format!("initialize_cef failed: {err}"));
+        return Err(err);
+    }
 
     let saved_session = storage::SessionState::load_raw();
     let init_w = saved_session
@@ -106,6 +132,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     engine::shutdown_cef();
 
     if let Err(e) = res {
+        log_startup_error(&format!("iced application error: {e}"));
         return Err(Box::new(e));
     }
     Ok(())

@@ -13,7 +13,8 @@ use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{
-    FOLDERID_Programs, IShellLinkW, SHGetKnownFolderPath, ShellLink, KF_FLAG_DEFAULT,
+    FOLDERID_Programs, IShellLinkW, SHGetKnownFolderPath,
+    SetCurrentProcessExplicitAppUserModelID, ShellLink, KF_FLAG_DEFAULT,
 };
 
 const APP_ID: &str = "Ixo";
@@ -103,6 +104,9 @@ fn write_start_menu_shortcut() -> Result<()> {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         link.SetPath(&HSTRING::from(exe.as_os_str()))?;
+        if let Some(parent) = exe.parent() {
+            let _ = link.SetWorkingDirectory(&HSTRING::from(parent.as_os_str()));
+        }
         if let Some(icon) = write_icon_file() {
             link.SetIconLocation(&HSTRING::from(icon.as_os_str()), 0)?;
         }
@@ -118,6 +122,12 @@ fn write_start_menu_shortcut() -> Result<()> {
         file.Save(&HSTRING::from(path.as_os_str()), true)?;
     }
     Ok(())
+}
+
+pub fn set_process_app_id() {
+    unsafe {
+        let _ = SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(APP_ID));
+    }
 }
 
 pub fn prepare() {

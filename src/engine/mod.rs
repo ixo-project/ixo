@@ -532,6 +532,41 @@ pub fn write_os_clipboard_text(text: &str) {
 
 static ZERO_COPY_GPU_ENABLED: OnceLock<bool> = OnceLock::new();
 
+#[cfg(target_os = "linux")]
+fn linux_has_hardware_vulkan_icd() -> bool {
+    let is_hw_icd = |name: &str| {
+        let lower = name.to_ascii_lowercase();
+        lower.ends_with(".json")
+            && !lower.contains("lvp_")
+            && !lower.contains("lavapipe")
+            && !lower.contains("swiftshader")
+    };
+    for var in ["VK_ICD_FILENAMES", "VK_DRIVER_FILES"] {
+        if let Ok(val) = std::env::var(var) {
+            for p in val.split(':') {
+                if !p.is_empty() && std::path::Path::new(p).is_file() && is_hw_icd(p) {
+                    return true;
+                }
+            }
+        }
+    }
+    for dir in [
+        "/usr/share/vulkan/icd.d",
+        "/etc/vulkan/icd.d",
+        "/usr/local/share/vulkan/icd.d",
+    ] {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if is_hw_icd(&name) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 pub fn is_zero_copy_gpu_enabled() -> bool {
     *ZERO_COPY_GPU_ENABLED.get_or_init(|| {
         if !cfg!(any(target_os = "linux", target_os = "windows", target_os = "macos")) {
@@ -542,6 +577,13 @@ pub fn is_zero_copy_gpu_enabled() -> bool {
             return !matches!(v.as_str(), "0" | "false" | "off" | "no");
         }
         if std::env::var_os("IXO_SOFTWARE_RENDER").is_some() {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        if !linux_has_hardware_vulkan_icd() {
+            eprintln!(
+                "[ixo][gpu] No hardware Vulkan ICD found; falling back to Compatibility mode"
+            );
             return false;
         }
         let cfg = crate::config::Config::load();
@@ -592,6 +634,7 @@ pub fn init_platform_env() {
     }
     #[cfg(target_os = "windows")]
     {
+        win_toast::set_process_app_id();
         if std::env::var_os("WGPU_BACKEND").is_none() {
             if zero_copy {
                 std::env::set_var("WGPU_BACKEND", "dx12");
@@ -1128,16 +1171,22 @@ fn cef_sandbox_enabled() -> bool {
                     .map(|s| s.trim() != "1")
                     .unwrap_or(true);
 
-            let setuid_ok = resolve_cef_runtime_dir()
-                .map(|dir| {
-                    use std::os::unix::fs::PermissionsExt;
-                    std::fs::metadata(dir.join("chrome-sandbox"))
-                        .map(|m| (m.permissions().mode() & 0o4000) != 0)
-                        .unwrap_or(false)
-                })
-                .unwrap_or(false);
+            let setuid_path = resolve_cef_runtime_dir().and_then(|dir| {
+                use std::os::unix::fs::MetadataExt;
+                let sb = dir.join("chrome-sandbox");
+                std::fs::metadata(&sb)
+                    .ok()
+                    .filter(|m| m.is_file() && m.uid() == 0 && (m.mode() & 0o4755) == 0o4755)
+                    .map(|_| sb)
+            });
 
-            if userns_ok || setuid_ok {
+            if userns_ok {
+                return true;
+            }
+            if let Some(sb_path) = setuid_path {
+                if std::env::var_os("CHROME_DEVEL_SANDBOX").is_none() {
+                    std::env::set_var("CHROME_DEVEL_SANDBOX", &sb_path);
+                }
                 return true;
             }
             eprintln!(
@@ -1207,6 +1256,13 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
     };
     settings.root_cache_path = CefString::from(profile_str.as_str());
     settings.cache_path = CefString::from(profile_str.as_str());
+
+    #[cfg(not(target_os = "macos"))]
+    if let Ok(exe) = std::env::current_exe() {
+        let exe_path = exe.canonicalize().unwrap_or(exe);
+        let exe_str = exe_path.to_string_lossy().to_string();
+        settings.browser_subprocess_path = CefString::from(exe_str.as_str());
+    }
 
     if let Some(runtime_dir) = resolve_cef_runtime_dir() {
         let res_str = runtime_dir.to_string_lossy().to_string();

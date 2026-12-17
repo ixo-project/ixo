@@ -22,6 +22,7 @@ impl NoConsole for std::process::Command {
 const MAX_IPC_LINE_BYTES: u64 = 4096;
 const IPC_READ_TIMEOUT: Duration = Duration::from_secs(2);
 const ACCEPTED_SCHEMES: [&str; 5] = ["http://", "https://", "file://", "ixo://", "view-source:"];
+pub const FOCUS_WINDOW_SIGNAL: &str = "ixo://__focus__";
 
 fn read_forwarded_target<R: Read>(source: R) -> Option<String> {
     let mut line = String::new();
@@ -68,6 +69,11 @@ pub fn try_forward_url_to_running_instance(url: &str) -> bool {
         return true;
     }
     false
+}
+
+/// Attempt to wake and focus an already-running Ixo instance when launched with no URL.
+pub fn try_focus_running_instance() -> bool {
+    try_forward_url_to_running_instance(FOCUS_WINDOW_SIGNAL)
 }
 
 /// Start the cross-platform single-instance IPC listener on a background thread.
@@ -158,6 +164,10 @@ mod tests {
         assert_eq!(
             read_forwarded_target(Cursor::new("https://example.com/a\n")).as_deref(),
             Some("https://example.com/a")
+        );
+        assert_eq!(
+            read_forwarded_target(Cursor::new(format!("{}\n", super::FOCUS_WINDOW_SIGNAL))).as_deref(),
+            Some(super::FOCUS_WINDOW_SIGNAL)
         );
     }
 

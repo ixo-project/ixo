@@ -3013,7 +3013,9 @@ impl IxoApp {
 
     pub(super) fn drain_engine_events(&mut self) {
         while let Ok(ext_url) = self.ipc_rx.try_recv() {
-            self.open_tab_with_url(&ext_url);
+            if ext_url != crate::ipc::FOCUS_WINDOW_SIGNAL {
+                self.open_tab_with_url(&ext_url);
+            }
             self.pending_focus_window = true;
         }
         while let Ok(maybe_dt) = self.devtools_rx.try_recv() {

@@ -111,7 +111,7 @@ impl IxoApp {
                 if self.pending_focus_window {
                     if let Some(wid) = self.window_id {
                         self.pending_focus_window = false;
-                        return window::gain_focus(wid);
+                        return Task::batch([window::minimize(wid, false), window::gain_focus(wid)]);
                     }
                 }
 
@@ -195,9 +195,6 @@ impl IxoApp {
                         self.downloads.save();
                     }
                     self.save_session();
-                    if let Some(wid) = self.window_id {
-                        return window::close(wid);
-                    }
                     return iced::exit();
                 }
                 if let Event::Window(window::Event::Resized(sz)) = ev {

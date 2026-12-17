@@ -275,9 +275,6 @@ impl IxoApp {
                     self.downloads.save();
                 }
                 self.save_session();
-                if let Some(wid) = self.window_id {
-                    return Ok(window::close(wid));
-                }
                 iced::exit()
             }
             Message::DismissConfirmQuit => {
@@ -1342,9 +1339,6 @@ impl IxoApp {
                     self.downloads.save();
                 }
                 self.save_session();
-                if let Some(wid) = self.window_id {
-                    return Ok(window::close(wid));
-                }
                 iced::exit()
             }
             other => return Err(other),
