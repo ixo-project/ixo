@@ -35,6 +35,9 @@ SetupIconFile=..\..\assets\ixo.ico
 LicenseFile=..\..\LICENSE
 UninstallDisplayIcon={app}\ixo.ico
 UninstallDisplayName=Ixo Browser
+CloseApplications=force
+CloseApplicationsFilter=ixo.exe
+RestartApplications=no
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -77,8 +80,14 @@ Root: HKA; Subkey: "Software\Classes\IxoHTML\shell\open\command"; ValueType: str
 
 [Run]
 Filename: "{app}\ixo.exe"; Description: "{cm:LaunchProgram,Ixo Browser}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\ixo.exe"; Flags: nowait; Check: ShouldRelaunchSilent
 
 [Code]
+function ShouldRelaunchSilent: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:relaunch|0}') = '1');
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usPostUninstall then
