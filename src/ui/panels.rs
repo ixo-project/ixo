@@ -3719,13 +3719,13 @@ impl IxoApp {
         };
 
         let brand_header = row![
-            image(self.logo_tab_handle.clone())
-                .width(Length::Fixed(24.0))
-                .height(Length::Fixed(24.0))
+            image(self.logo_start_handle.clone())
+                .width(Length::Fixed(48.0))
+                .height(Length::Fixed(48.0))
                 .content_fit(iced::ContentFit::Contain),
-            text("Ixo").size(22).font(semibold).color(text_col),
+            text("Ixo").size(34).font(semibold).color(text_col),
         ]
-        .spacing(10)
+        .spacing(12)
         .align_y(Alignment::Center);
 
         let mascot_size = if is_narrow {
