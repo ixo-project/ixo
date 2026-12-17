@@ -3054,13 +3054,18 @@ impl IxoApp {
                         }
                     }
                     let mut title = url.clone();
+                    let mut url_changed = false;
                     if let Some(tab) = self.tabs.get_tab_mut(tab_id) {
                         if tab.url != url {
                             tab.url = url.clone();
                             title = tab.title.clone();
+                            url_changed = true;
                         }
                     }
                     self.favicons.get_or_fetch(&url);
+                    if url_changed {
+                        self.save_session();
+                    }
                     if self.config.privacy.history_mode != "never" {
                         let hhmm = chrono::Local::now().format("%H:%M").to_string();
                         let date = chrono::Local::now()

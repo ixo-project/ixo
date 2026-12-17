@@ -55,8 +55,15 @@ impl SessionState {
     }
 
     pub fn save(&self) {
+        let path = Self::file_path();
+        let tmp = path.with_extension("json.tmp");
         if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(Self::file_path(), json);
+            if fs::write(&tmp, &json).is_ok() {
+                if fs::rename(&tmp, &path).is_err() {
+                    let _ = fs::write(&path, &json);
+                    let _ = fs::remove_file(&tmp);
+                }
+            }
         }
     }
 }

@@ -185,6 +185,21 @@ impl IxoApp {
                     }
                     return Task::none();
                 }
+                if let Event::Window(window::Event::CloseRequested) = ev {
+                    if self.config.privacy.clear_cookies_on_close {
+                        crate::engine::clear_all_cookies();
+                    }
+                    if self.config.downloads.clear_on_exit {
+                        self.downloads.clear_completed();
+                    } else {
+                        self.downloads.save();
+                    }
+                    self.save_session();
+                    if let Some(wid) = self.window_id {
+                        return window::close(wid);
+                    }
+                    return iced::exit();
+                }
                 if let Event::Window(window::Event::Resized(sz)) = ev {
                     self.window_width = sz.width;
                     self.window_height = sz.height;
