@@ -35,13 +35,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetSystemMenu, GetSystemMetrics, GetWindowPlacement, GetWindowTextLengthW,
     GetWindowTextW, IsWindowVisible, LoadCursorW, PeekMessageW, PostMessageW, RegisterClassExW,
     SetCursor, SetCursorPos, SetForegroundWindow, SetMenuDefaultItem, SetWindowDisplayAffinity,
-    SetWindowPlacement, SetWindowPos, SetWindowTextW, TrackPopupMenu, CS_HREDRAW, CS_VREDRAW,
+    SetWindowPlacement, SetWindowPos, SetWindowTextW, ShowWindow, TrackPopupMenu, CS_HREDRAW,
+    CS_VREDRAW,
     CW_USEDEFAULT, FLASHWINFO, FLASHW_ALL, FLASHW_STOP, FLASHW_TIMERNOFG, FLASHW_TRAY,
     GWLP_HINSTANCE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP,
     HTTOPLEFT, HTTOPRIGHT, MENU_ITEM_STATE, MFS_DISABLED, MFS_ENABLED, MF_BYCOMMAND, NID_READY,
     PM_NOREMOVE, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SM_DIGITIZER,
     SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    TPM_LEFTALIGN, TPM_RETURNCMD,
+    SW_RESTORE, TPM_LEFTALIGN, TPM_RETURNCMD,
     WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_NCLBUTTONDOWN, WM_SYSCOMMAND, WNDCLASSEXW,
 };
 
@@ -790,7 +791,8 @@ impl Window {
                         placement
                     };
                     let mut lock = window_state.lock().unwrap();
-                    let was_maximized = lock.window_flags.contains(WindowFlags::MAXIMIZED);
+                    let was_maximized = lock.window_flags.contains(WindowFlags::MAXIMIZED)
+                        || util::is_maximized(window);
                     lock.saved_window = Some(SavedWindow {
                         placement,
                         was_maximized,
@@ -801,12 +803,11 @@ impl Window {
                 window_state.lock().unwrap().saved_window.take()
             };
 
-            let restore_maximized = restore_saved
-                .as_ref()
-                .map(|s| s.was_maximized)
-                .unwrap_or(false);
-
-            // Update window style
+            // Update window style FIRST while keeping MAXIMIZED=false on both enter and exit:
+            // - On enter: clears WS_MAXIMIZE so borderless fullscreen covers the entire monitor.
+            // - On exit: restores WS_CAPTION | WS_SIZEBOX BEFORE ShowWindow(SW_MAXIMIZE) runs;
+            //   otherwise Win32 maximizes a captionless window to full monitor bounds behind the
+            //   taskbar, leaving a black non-client bar under the Windows 11 translucent taskbar.
             WindowState::set_window_flags(window_state.lock().unwrap(), window, |f| {
                 f.set(
                     WindowFlags::MARKER_EXCLUSIVE_FULLSCREEN,
@@ -816,11 +817,7 @@ impl Window {
                     WindowFlags::MARKER_BORDERLESS_FULLSCREEN,
                     matches!(fullscreen, Some(Fullscreen::Borderless(_))),
                 );
-                if fullscreen.is_some() {
-                    f.set(WindowFlags::MAXIMIZED, false);
-                } else {
-                    f.set(WindowFlags::MAXIMIZED, restore_maximized);
-                }
+                f.set(WindowFlags::MAXIMIZED, false);
             });
 
             // Mark as fullscreen window wrt to z-order
@@ -835,6 +832,12 @@ impl Window {
             // Update window bounds
             match &fullscreen {
                 Some(fullscreen) => {
+                    if util::is_maximized(window) {
+                        unsafe {
+                            ShowWindow(window, SW_RESTORE);
+                        }
+                    }
+
                     let monitor = match &fullscreen {
                         Fullscreen::Exclusive(video_mode) => video_mode.monitor(),
                         Fullscreen::Borderless(Some(monitor)) => monitor.clone(),
@@ -858,19 +861,52 @@ impl Window {
                     }
                 },
                 None => {
-                    if let Some(SavedWindow { placement, .. }) = restore_saved {
-                        unsafe {
-                            SetWindowPlacement(window, &placement);
-                            SetWindowPos(
+                    if let Some(SavedWindow {
+                        placement,
+                        was_maximized,
+                    }) = restore_saved
+                    {
+                        if was_maximized {
+                            // Restore un-maximized rcNormalPosition first, then re-apply
+                            // WindowFlags::MAXIMIZED now that GWL_STYLE has WS_CAPTION | WS_SIZEBOX
+                            // and taskbar_mark_fullscreen(false) has run, so Win32 bounds the
+                            // maximized outer rect strictly to rcWork above the taskbar.
+                            let mut normal_placement = placement;
+                            normal_placement.showCmd = SW_RESTORE as u32;
+                            unsafe {
+                                SetWindowPlacement(window, &normal_placement);
+                            }
+                            WindowState::set_window_flags(
+                                window_state.lock().unwrap(),
                                 window,
-                                0,
-                                0,
-                                0,
-                                0,
-                                0,
-                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+                                |f| f.set(WindowFlags::MAXIMIZED, true),
                             );
-                            InvalidateRgn(window, 0, false.into());
+                            unsafe {
+                                SetWindowPos(
+                                    window,
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+                                );
+                                InvalidateRgn(window, 0, false.into());
+                            }
+                        } else {
+                            unsafe {
+                                SetWindowPlacement(window, &placement);
+                                SetWindowPos(
+                                    window,
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+                                );
+                                InvalidateRgn(window, 0, false.into());
+                            }
                         }
                     }
                 },
