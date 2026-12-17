@@ -722,6 +722,8 @@ pub struct IxoApp {
     pub(super) settings_status_toast: Option<String>,
     pub(super) settings_widevine_status: crate::engine::widevine::WidevineStatus,
     pub(super) settings_widevine_busy: bool,
+    pub(super) zero_copy_watchdog_since: Option<Instant>,
+    pub(super) zero_copy_watchdog_loaded_since: Option<Instant>,
     pub(super) wp_preview_bg1: Option<image::Handle>,
     pub(super) wp_preview_bg2: Option<image::Handle>,
     pub(super) wp_custom_previews: HashMap<String, image::Handle>,
@@ -1586,6 +1588,8 @@ impl IxoApp {
             settings_status_toast: None,
             settings_widevine_status,
             settings_widevine_busy: false,
+            zero_copy_watchdog_since: None,
+            zero_copy_watchdog_loaded_since: None,
             wp_preview_bg1,
             wp_preview_bg2,
             wp_custom_previews,
@@ -3011,7 +3015,117 @@ impl IxoApp {
         }
     }
 
+    pub(super) fn apply_zero_copy_fallback(&mut self, needs_recreate: bool) {
+        if std::env::var_os("IXO_ZERO_COPY").is_none() && self.config.performance.zero_copy_gpu {
+            self.config.performance.zero_copy_gpu = false;
+            let _ = self.config.save();
+        }
+        self.settings_status_toast = Some(
+            "Switched to Compatibility Render Mode (Zero-Copy GPU unsupported by this driver)"
+                .to_string(),
+        );
+        self.zero_copy_watchdog_since = None;
+        self.zero_copy_watchdog_loaded_since = None;
+
+        if !needs_recreate {
+            return;
+        }
+
+        let active_id = self.tabs.active_tab_id;
+        let split_id = self.split_tab_id;
+
+        for tab in &mut self.tabs.tabs {
+            if let Some(wv) = tab.webview.take() {
+                wv.close_now();
+                if Some(tab.id) != active_id && Some(tab.id) != split_id {
+                    tab.mark_sleeping();
+                }
+            }
+        }
+
+        let vp = self.viewport_size;
+        if let Some(aid) = active_id {
+            self.ensure_tab_webview(aid, vp);
+        }
+        if let Some(sid) = split_id {
+            if Some(sid) != active_id {
+                self.ensure_tab_webview(sid, vp);
+            }
+        }
+
+        if let Some(ref mut g) = self.glance {
+            if let Some(wv) = g.webview.take() {
+                wv.close_now();
+            }
+            let (gw, gh) = g.size;
+            g.webview =
+                CefTabHandle::create(g.tab_id, &g.url, gw, gh, self.engine_tx.clone()).ok();
+        }
+
+        if !self.web_panel_views.is_empty() {
+            for (_, live) in self.web_panel_views.drain() {
+                live.webview.close_now();
+            }
+            if let ActiveDrawer::WebPanel(idx) = self.active_drawer {
+                self.ensure_web_panel_live(idx);
+                self.sync_web_panel_visibility();
+            }
+        }
+
+        if let Some(wv) = self.devtools_webview.take() {
+            wv.close_now();
+            self.devtools_open = false;
+            self.devtools_target_tab = None;
+        }
+
+        self.sync_viewport_after_layout_change();
+    }
+
     pub(super) fn drain_engine_events(&mut self) {
+        if crate::engine::is_zero_copy_gpu_enabled()
+            && crate::engine::cef_frame_generation() == 0
+            && !self.window_minimized
+        {
+            let active_web_state = self
+                .tabs
+                .active_tab()
+                .filter(|t| t.webview.is_some() && !is_internal_page(&t.url))
+                .map(|t| !t.is_loading);
+            match active_web_state {
+                Some(finished_loading) => {
+                    let now = Instant::now();
+                    let since = *self.zero_copy_watchdog_since.get_or_insert(now);
+                    let loaded_elapsed = if finished_loading {
+                        let ls = *self.zero_copy_watchdog_loaded_since.get_or_insert(now);
+                        now.duration_since(ls) >= std::time::Duration::from_secs(2)
+                    } else {
+                        self.zero_copy_watchdog_loaded_since = None;
+                        false
+                    };
+                    if loaded_elapsed
+                        || now.duration_since(since) >= std::time::Duration::from_secs(6)
+                    {
+                        crate::engine::trigger_zero_copy_fallback(
+                            "Zero-Copy GPU produced 0 frames after page load",
+                            true,
+                        );
+                        self.zero_copy_watchdog_since = None;
+                        self.zero_copy_watchdog_loaded_since = None;
+                    }
+                }
+                None => {
+                    self.zero_copy_watchdog_since = None;
+                    self.zero_copy_watchdog_loaded_since = None;
+                }
+            }
+        } else {
+            self.zero_copy_watchdog_since = None;
+            self.zero_copy_watchdog_loaded_since = None;
+        }
+
+        if let Some((_reason, needs_recreate)) = crate::engine::take_zero_copy_fallback_pending() {
+            self.apply_zero_copy_fallback(needs_recreate);
+        }
         while let Ok(ext_url) = self.ipc_rx.try_recv() {
             if ext_url != crate::ipc::FOCUS_WINDOW_SIGNAL {
                 self.open_tab_with_url(&ext_url);

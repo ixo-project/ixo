@@ -210,6 +210,7 @@ struct TabGpuEntry {
     dmabuf_ring: Vec<(DmaBufKey, wgpu::Texture, wgpu::BindGroup)>,
     #[cfg(target_os = "linux")]
     active_dmabuf: Option<usize>,
+    is_cpu_texture: bool,
     tex_size: (u32, u32),
     tex_format: wgpu::TextureFormat,
     last_gen: u64,
@@ -432,7 +433,8 @@ impl CefGpuPipeline {
             return;
         };
         if zero_copy {
-            let Some(accel) = fb.accelerated.take() else {
+            let accel_opt = fb.accelerated.take();
+            if accel_opt.is_none() && fb.bgra.is_empty() {
                 // Still update viewport uniform if size or workspace slide offset changed
                 if let Some(entry) = self.tabs.get_mut(&tab_id) {
                     entry.last_used = self.use_counter;
@@ -448,7 +450,8 @@ impl CefGpuPipeline {
                     }
                 }
                 return;
-            };
+            }
+            if let Some(accel) = accel_opt {
             let gen = fb.generation;
             let edge_rgb = fb.edge_rgb;
             drop(fb);
@@ -640,6 +643,7 @@ impl CefGpuPipeline {
                                         bind_group: dummy_bg,
                                         dmabuf_ring: vec![(key, tex, bg)],
                                         active_dmabuf: Some(0),
+                                        is_cpu_texture: false,
                                         tex_size: (w, h),
                                         tex_format: desired_format,
                                         last_gen: gen,
@@ -661,6 +665,7 @@ impl CefGpuPipeline {
                             if !LOGGED_ERR.swap(true, std::sync::atomic::Ordering::Relaxed) {
                                 eprintln!("[ixo][gpu] Zero-Copy GPU import error: {err}");
                             }
+                            crate::engine::trigger_zero_copy_fallback(&err, true);
                         }
                     }
                     return;
@@ -723,6 +728,7 @@ impl CefGpuPipeline {
                             dmabuf_ring: Vec::new(),
                             #[cfg(target_os = "linux")]
                             active_dmabuf: None,
+                            is_cpu_texture: false,
                             tex_size: (w, h),
                             tex_format: desired_format,
                             last_gen: gen,
@@ -743,9 +749,11 @@ impl CefGpuPipeline {
                     if !LOGGED_ERR.swap(true, std::sync::atomic::Ordering::Relaxed) {
                         eprintln!("[ixo][gpu] Zero-Copy GPU import error: {err}");
                     }
+                    crate::engine::trigger_zero_copy_fallback(&err, true);
                 }
             }
             return;
+            }
         }
 
         if fb.width == 0 || fb.height == 0 || fb.bgra.is_empty() {
@@ -764,7 +772,9 @@ impl CefGpuPipeline {
 
         let needs_create = match self.tabs.get(&tab_id) {
             Some(entry) => {
-                entry.tex_size != (fb.width, fb.height) || entry.tex_format != self.tex_format
+                !entry.is_cpu_texture
+                    || entry.tex_size != (fb.width, fb.height)
+                    || entry.tex_format != self.tex_format
             }
             None => true,
         };
@@ -819,6 +829,7 @@ impl CefGpuPipeline {
                     dmabuf_ring: Vec::new(),
                     #[cfg(target_os = "linux")]
                     active_dmabuf: None,
+                    is_cpu_texture: true,
                     tex_size: (fb.width, fb.height),
                     tex_format: self.tex_format,
                     last_gen: 0,

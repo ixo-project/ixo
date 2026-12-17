@@ -530,7 +530,11 @@ pub fn write_os_clipboard_text(text: &str) {
     }
 }
 
-static ZERO_COPY_GPU_ENABLED: OnceLock<bool> = OnceLock::new();
+static ZERO_COPY_GPU_INIT: OnceLock<()> = OnceLock::new();
+static ZERO_COPY_GPU_ACTIVE: AtomicBool = AtomicBool::new(false);
+static ZERO_COPY_FALLBACK_PENDING: AtomicBool = AtomicBool::new(false);
+static ZERO_COPY_FALLBACK_RECREATE: AtomicBool = AtomicBool::new(false);
+static ZERO_COPY_FALLBACK_REASON: OnceLock<String> = OnceLock::new();
 
 #[cfg(target_os = "linux")]
 fn linux_has_hardware_vulkan_icd() -> bool {
@@ -568,27 +572,77 @@ fn linux_has_hardware_vulkan_icd() -> bool {
 }
 
 pub fn is_zero_copy_gpu_enabled() -> bool {
-    *ZERO_COPY_GPU_ENABLED.get_or_init(|| {
-        if !cfg!(any(target_os = "linux", target_os = "windows", target_os = "macos")) {
-            return false;
-        }
-        if let Ok(val) = std::env::var("IXO_ZERO_COPY") {
+    ZERO_COPY_GPU_INIT.get_or_init(|| {
+        let enabled = if !cfg!(any(target_os = "linux", target_os = "windows", target_os = "macos"))
+        {
+            false
+        } else if let Ok(val) = std::env::var("IXO_ZERO_COPY") {
             let v = val.trim().to_ascii_lowercase();
-            return !matches!(v.as_str(), "0" | "false" | "off" | "no");
-        }
-        if std::env::var_os("IXO_SOFTWARE_RENDER").is_some() {
-            return false;
-        }
-        #[cfg(target_os = "linux")]
-        if !linux_has_hardware_vulkan_icd() {
-            eprintln!(
-                "[ixo][gpu] No hardware Vulkan ICD found; falling back to Compatibility mode"
+            !matches!(v.as_str(), "0" | "false" | "off" | "no")
+        } else if std::env::var_os("IXO_SOFTWARE_RENDER").is_some() {
+            false
+        } else {
+            #[cfg(target_os = "linux")]
+            let hw_vulkan = linux_has_hardware_vulkan_icd();
+            #[cfg(not(target_os = "linux"))]
+            let hw_vulkan = true;
+            if !hw_vulkan {
+                eprintln!(
+                    "[ixo][gpu] No hardware Vulkan ICD found; falling back to Compatibility mode"
+                );
+                false
+            } else {
+                let cfg = crate::config::Config::load();
+                cfg.performance.hardware_acceleration && cfg.performance.zero_copy_gpu
+            }
+        };
+        ZERO_COPY_GPU_ACTIVE.store(enabled, Ordering::Release);
+    });
+    ZERO_COPY_GPU_ACTIVE.load(Ordering::Acquire)
+}
+
+/// Automatically disable Zero-Copy GPU rendering at runtime when the active GPU driver
+/// cannot import shared textures or emits no accelerated frames, preventing a blank/gray
+/// viewport. `needs_recreate` asks the UI layer to recreate existing `shared_texture_enabled=1`
+/// CEF browsers in Compatibility (`on_paint`) mode.
+pub fn trigger_zero_copy_fallback(reason: &str, needs_recreate: bool) {
+    let _ = is_zero_copy_gpu_enabled();
+    if needs_recreate {
+        ZERO_COPY_FALLBACK_RECREATE.store(true, Ordering::Release);
+    }
+    if ZERO_COPY_GPU_ACTIVE.swap(false, Ordering::AcqRel) {
+        let _ = ZERO_COPY_FALLBACK_REASON.set(reason.to_string());
+        ZERO_COPY_FALLBACK_PENDING.store(true, Ordering::Release);
+        eprintln!("[ixo][gpu] Auto-fallback to Compatibility Mode: {reason}");
+        #[cfg(not(test))]
+        {
+            let log_path = crate::storage::data_dir().join("gpu_fallback.log");
+            let line = format!(
+                "{} Auto-fallback to Compatibility Mode: {reason}\n",
+                chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
             );
-            return false;
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log_path)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
         }
-        let cfg = crate::config::Config::load();
-        cfg.performance.hardware_acceleration && cfg.performance.zero_copy_gpu
-    })
+        FRAME_READY.store(true, Ordering::Release);
+        FRAME_WAKER.wake();
+    }
+}
+
+pub fn take_zero_copy_fallback_pending() -> Option<(String, bool)> {
+    if ZERO_COPY_FALLBACK_PENDING.swap(false, Ordering::AcqRel) {
+        let reason = ZERO_COPY_FALLBACK_REASON
+            .get()
+            .cloned()
+            .unwrap_or_else(|| "Zero-Copy GPU unavailable".to_string());
+        let needs_recreate = ZERO_COPY_FALLBACK_RECREATE.swap(false, Ordering::AcqRel);
+        Some((reason, needs_recreate))
+    } else {
+        None
+    }
 }
 
 pub fn init_platform_env() {
@@ -627,7 +681,7 @@ pub fn init_platform_env() {
             if std::env::var_os("AMD_DEBUG").is_none() {
                 std::env::set_var("AMD_DEBUG", "nodcc");
             }
-            eprintln!("[ixo][gpu] Render mode: Zero-Copy GPU (Linux Vulkan DMA-BUF, no fallback)");
+            eprintln!("[ixo][gpu] Render mode: Zero-Copy GPU (Linux Vulkan DMA-BUF, auto-fallback enabled)");
         } else {
             eprintln!("[ixo][gpu] Render mode: Compatibility (CPU->GPU on_paint)");
         }
@@ -643,7 +697,7 @@ pub fn init_platform_env() {
             }
         }
         if zero_copy {
-            eprintln!("[ixo][gpu] Render mode: Zero-Copy GPU (Windows DX12 DXGI, no fallback)");
+            eprintln!("[ixo][gpu] Render mode: Zero-Copy GPU (Windows DX12 DXGI, auto-fallback enabled)");
         } else {
             eprintln!("[ixo][gpu] Render mode: Compatibility (OpenGL + CPU->GPU on_paint)");
         }
@@ -651,7 +705,7 @@ pub fn init_platform_env() {
     #[cfg(target_os = "macos")]
     {
         if zero_copy {
-            eprintln!("[ixo][gpu] Render mode: Zero-Copy GPU (macOS Metal IOSurface, no fallback)");
+            eprintln!("[ixo][gpu] Render mode: Zero-Copy GPU (macOS Metal IOSurface, auto-fallback enabled)");
         } else {
             eprintln!("[ixo][gpu] Render mode: Compatibility (CPU->GPU on_paint)");
         }
@@ -2169,15 +2223,15 @@ wrap_render_handler! {
             width: c_int,
             height: c_int,
         ) {
-            if is_zero_copy_gpu_enabled() {
-                static LOGGED_ON_PAINT: AtomicBool = AtomicBool::new(false);
-                if !LOGGED_ON_PAINT.swap(true, Ordering::Relaxed) {
-                    eprintln!("[ixo][gpu] WARNING: CEF invoked on_paint while Zero-Copy GPU mode is active (ignoring CPU frame; no fallback)");
-                }
-                return;
-            }
             if type_ == PaintElementType::VIEW {
+                if is_zero_copy_gpu_enabled() {
+                    // CEF fell back to CPU on_paint automatically (e.g. driver cannot export
+                    // shared textures). Accept the frame immediately and persist Compatibility
+                    // Mode without discarding frames or forcing a reload.
+                    trigger_zero_copy_fallback("CEF fell back to CPU on_paint", false);
+                }
                 if let Ok(mut fb) = self.frame.lock() {
+                    fb.accelerated = None;
                     if fb.update_from_bgra(buffer, width, height, dirty_rects) {
                         self.frame_gen.store(fb.generation, Ordering::Release);
                         #[cfg(not(target_os = "macos"))]
@@ -2325,6 +2379,11 @@ wrap_render_handler! {
                     self.frame_gen.store(fb.generation, Ordering::Release);
                     notify_cef_frame_painted();
                 }
+            } else {
+                trigger_zero_copy_fallback(
+                    "CEF emitted invalid or empty Zero-Copy GPU texture handle",
+                    true,
+                );
             }
         }
     }
@@ -4137,5 +4196,33 @@ impl CefTabHandle {
 impl Drop for CefTabHandle {
     fn drop(&mut self) {
         self.close_now();
+    }
+}
+
+#[cfg(test)]
+mod zero_copy_fallback_tests {
+    use super::*;
+
+    #[test]
+    fn zero_copy_fallback_transitions_once_and_drains_pending() {
+        let _ = ZERO_COPY_GPU_INIT.set(());
+        ZERO_COPY_GPU_ACTIVE.store(true, Ordering::Release);
+        ZERO_COPY_FALLBACK_PENDING.store(false, Ordering::Release);
+        ZERO_COPY_FALLBACK_RECREATE.store(false, Ordering::Release);
+
+        assert!(is_zero_copy_gpu_enabled());
+        assert!(take_zero_copy_fallback_pending().is_none());
+
+        trigger_zero_copy_fallback("test driver mismatch", true);
+        assert!(!is_zero_copy_gpu_enabled());
+
+        let pending = take_zero_copy_fallback_pending();
+        assert!(pending.is_some());
+        let (_reason, needs_recreate) = pending.unwrap();
+        assert!(needs_recreate);
+
+        // Subsequent triggers after fallback are no-ops and do not re-queue pending state.
+        trigger_zero_copy_fallback("second error", true);
+        assert!(take_zero_copy_fallback_pending().is_none());
     }
 }
