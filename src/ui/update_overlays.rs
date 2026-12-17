@@ -251,7 +251,7 @@ impl IxoApp {
                 if let Some(host) = self
                     .tabs
                     .active_tab()
-                    .and_then(|t| crate::ui::favicon_cache::extract_host(&t.url))
+                    .and_then(|t| crate::filter::extract_host_lower(&t.url))
                 {
                     self.site_prefs.set_permission(&host, kind, state);
                     let allowed = state == PermissionState::Allow;
@@ -1491,37 +1491,67 @@ impl IxoApp {
             }
             Message::ResolveSitePermission(allow) => {
                 if let Some(req) = self.pending_site_permission.take() {
-                    if req.remember {
-                        let st = if allow {
-                            PermissionState::Allow
-                        } else {
-                            PermissionState::Block
-                        };
-                        if req.media_mask != 0 {
-                            if req.media_mask & 1 != 0 {
+                    let st = if allow {
+                        PermissionState::Allow
+                    } else {
+                        PermissionState::Block
+                    };
+                    let mut synced_kinds: Vec<SitePermissionKind> = Vec::new();
+                    if req.media_mask != 0 && req.kind != SitePermissionKind::ScreenShare {
+                        if req.media_mask & 1 != 0 {
+                            if req.remember {
                                 self.site_prefs
                                     .set_permission(&req.host, SitePermissionKind::Microphone, st);
                             }
-                            if req.media_mask & 2 != 0 {
+                            synced_kinds.push(SitePermissionKind::Microphone);
+                        }
+                        if req.media_mask & 2 != 0 {
+                            if req.remember {
                                 self.site_prefs
                                     .set_permission(&req.host, SitePermissionKind::Camera, st);
                             }
-                        } else {
+                            synced_kinds.push(SitePermissionKind::Camera);
+                        }
+                    } else {
+                        if req.remember && req.kind != SitePermissionKind::ScreenShare {
                             self.site_prefs.set_permission(&req.host, req.kind, st);
+                        }
+                        if req.kind != SitePermissionKind::ScreenShare {
+                            synced_kinds.push(req.kind);
                         }
                     }
                     crate::engine::respond_site_permission(req.prompt_id, allow);
-                    if req.kind == SitePermissionKind::Notifications {
-                        for tab in &self.tabs.tabs {
-                            if let Some(ref wv) = tab.webview {
-                                if crate::filter::extract_host_lower(&tab.url)
-                                    .map(|h| h == req.host)
-                                    .unwrap_or(false)
-                                {
+                    for tab in &self.tabs.tabs {
+                        if let Some(ref wv) = tab.webview {
+                            if crate::filter::extract_host_lower(&tab.url)
+                                .map(|h| h == req.host)
+                                .unwrap_or(false)
+                            {
+                                for &k in &synced_kinds {
+                                    wv.sync_site_permission(&req.host, k, st);
+                                }
+                                if req.kind == SitePermissionKind::Notifications {
                                     wv.resolve_notification_permission(allow);
                                 }
                             }
                         }
+                    }
+                    while let Some(next) = self.pending_site_permission_queue.pop_front() {
+                        if next.kind != SitePermissionKind::ScreenShare && next.media_mask == 0 {
+                            match self.site_prefs.permission(&next.host, next.kind) {
+                                PermissionState::Allow => {
+                                    crate::engine::respond_site_permission(next.prompt_id, true);
+                                    continue;
+                                }
+                                PermissionState::Block => {
+                                    crate::engine::respond_site_permission(next.prompt_id, false);
+                                    continue;
+                                }
+                                PermissionState::Ask => {}
+                            }
+                        }
+                        self.pending_site_permission = Some(next);
+                        break;
                     }
                 }
                 Task::none()

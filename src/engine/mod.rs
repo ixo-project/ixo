@@ -18,7 +18,7 @@ use cef::{
     ImplDevToolsMessageObserver, Registration, WrapDevToolsMessageObserver,
     wrap_app, wrap_client, wrap_context_menu_handler, wrap_display_handler, wrap_download_handler,
     wrap_dialog_handler, wrap_life_span_handler, wrap_load_handler, wrap_permission_handler, wrap_render_handler,
-    wrap_request_handler, wrap_resource_request_handler, AcceleratedPaintInfo, App,
+    wrap_request_handler, wrap_resource_request_handler, wrap_task, AcceleratedPaintInfo, App,
     BeforeDownloadCallback, Browser,
     BrowserSettings, Callback, CefString, CefStringList, Client, CommandLine, ContextMenuHandler,
     ContextMenuParams, DialogHandler, DisplayHandler, DragOperationsMask, DownloadHandler, DownloadItem, DownloadItemCallback, Frame,
@@ -28,16 +28,16 @@ use cef::{
     ImplDownloadHandler, ImplDownloadItem, ImplDownloadItemCallback, ImplFrame,
     ImplLifeSpanHandler, ImplLoadHandler, ImplMediaAccessCallback, ImplPermissionHandler,
     ImplPermissionPromptCallback, ImplPreferenceManager, ImplRenderHandler, ImplRequest,
-    ImplRequestHandler, ImplResourceRequestHandler, ImplRunContextMenuCallback, ImplValue,
+    ImplRequestHandler, ImplResourceRequestHandler, ImplRunContextMenuCallback, ImplTask, ImplValue,
     KeyEvent, KeyEventType, LifeSpanHandler, LoadHandler, LogSeverity, MediaAccessCallback,
     MenuModel, MouseButtonType, MouseEvent, PaintElementType, PermissionHandler,
     PermissionPromptCallback, PermissionRequestResult, PopupFeatures, Rect, RenderHandler,
     Request, RequestHandler, ResourceRequestHandler, ResourceType, ReturnValue,
     RunContextMenuCallback, ScreenInfo,
-    Settings, WindowInfo, WindowOpenDisposition, WrapApp, WrapClient, WrapContextMenuHandler,
+    Settings, Task, ThreadId, WindowInfo, WindowOpenDisposition, WrapApp, WrapClient, WrapContextMenuHandler,
     WrapDialogHandler,
     WrapDisplayHandler, WrapDownloadHandler, WrapLifeSpanHandler, WrapLoadHandler,
-    WrapPermissionHandler, WrapRenderHandler, WrapRequestHandler, WrapResourceRequestHandler,
+    WrapPermissionHandler, WrapRenderHandler, WrapRequestHandler, WrapResourceRequestHandler, WrapTask,
 };
 
 use crate::storage::{
@@ -1816,13 +1816,46 @@ wrap_dev_tools_message_observer! {
     impl DevToolsMessageObserver {}
 }
 
+wrap_task! {
+    struct ClosureTask {
+        func: Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            if let Ok(mut guard) = self.func.lock() {
+                if let Some(f) = guard.take() {
+                    f();
+                }
+            }
+        }
+    }
+}
+
+fn post_to_cef_ui(f: impl FnOnce() + Send + 'static) {
+    let mut task: Task = ClosureTask::new(Arc::new(Mutex::new(Some(Box::new(f)))));
+    cef::post_task(
+        ThreadId::from(cef::sys::cef_thread_id_t::TID_UI),
+        Some(&mut task),
+    );
+}
+
+#[inline]
+fn debug_media_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("IXO_DEBUG_MEDIA").is_some())
+}
+
 fn send_cdp_permission_sync(
     host: &BrowserHost,
     site_host: &str,
     kind: SitePermissionKind,
     state: PermissionState,
 ) {
-    let origin = format!("https://{site_host}");
+    let mut origins = vec![format!("https://{site_host}")];
+    if site_host == "localhost" || site_host == "127.0.0.1" {
+        origins.push(format!("http://{site_host}"));
+    }
     let setting = match state {
         PermissionState::Allow => "granted",
         PermissionState::Block => "denied",
@@ -1836,41 +1869,43 @@ fn send_cdp_permission_sync(
         SitePermissionKind::Clipboard => &["clipboard-read", "clipboard-write"],
         SitePermissionKind::ScreenShare => return,
     };
-    for name in w3c_names {
-        let gid = DEVTOOLS_MSG_ID.fetch_add(1, Ordering::Relaxed);
-        let msg = serde_json::json!({
-            "id": gid,
-            "method": "Browser.setPermission",
-            "params": {
-                "origin": origin,
-                "permission": { "name": name },
-                "setting": setting
-            }
-        })
-        .to_string();
-        host.send_dev_tools_message(Some(msg.as_bytes()));
-    }
-    if state == PermissionState::Allow {
-        let cdp_perm = match kind {
-            SitePermissionKind::Notifications => Some("notifications"),
-            SitePermissionKind::Microphone => Some("audioCapture"),
-            SitePermissionKind::Camera => Some("videoCapture"),
-            SitePermissionKind::Location => Some("geolocation"),
-            SitePermissionKind::Clipboard => Some("clipboardReadWrite"),
-            SitePermissionKind::ScreenShare => None,
-        };
-        if let Some(perm_name) = cdp_perm {
+    for origin in &origins {
+        for name in w3c_names {
             let gid = DEVTOOLS_MSG_ID.fetch_add(1, Ordering::Relaxed);
-            let grant_msg = serde_json::json!({
+            let msg = serde_json::json!({
                 "id": gid,
-                "method": "Browser.grantPermissions",
+                "method": "Browser.setPermission",
                 "params": {
                     "origin": origin,
-                    "permissions": [perm_name]
+                    "permission": { "name": name },
+                    "setting": setting
                 }
             })
             .to_string();
-            host.send_dev_tools_message(Some(grant_msg.as_bytes()));
+            host.send_dev_tools_message(Some(msg.as_bytes()));
+        }
+        if state == PermissionState::Allow {
+            let cdp_perm = match kind {
+                SitePermissionKind::Notifications => Some("notifications"),
+                SitePermissionKind::Microphone => Some("audioCapture"),
+                SitePermissionKind::Camera => Some("videoCapture"),
+                SitePermissionKind::Location => Some("geolocation"),
+                SitePermissionKind::Clipboard => Some("clipboardReadWrite"),
+                SitePermissionKind::ScreenShare => None,
+            };
+            if let Some(perm_name) = cdp_perm {
+                let gid = DEVTOOLS_MSG_ID.fetch_add(1, Ordering::Relaxed);
+                let grant_msg = serde_json::json!({
+                    "id": gid,
+                    "method": "Browser.grantPermissions",
+                    "params": {
+                        "origin": origin,
+                        "permissions": [perm_name]
+                    }
+                })
+                .to_string();
+                host.send_dev_tools_message(Some(grant_msg.as_bytes()));
+            }
         }
     }
 }
@@ -2629,7 +2664,8 @@ fn cef_permission_bits_to_kind(bits: u32) -> Option<SitePermissionKind> {
     const NOTIFICATIONS: u32 = P::CEF_PERMISSION_TYPE_NOTIFICATIONS as u32;
     const GEOLOCATION: u32 = P::CEF_PERMISSION_TYPE_GEOLOCATION as u32;
     const MIC_STREAM: u32 = P::CEF_PERMISSION_TYPE_MIC_STREAM as u32;
-    const CAMERA_STREAM: u32 = P::CEF_PERMISSION_TYPE_CAMERA_STREAM as u32;
+    const CAMERA_STREAM: u32 = (P::CEF_PERMISSION_TYPE_CAMERA_STREAM as u32)
+        | (P::CEF_PERMISSION_TYPE_CAMERA_PAN_TILT_ZOOM as u32);
     const CLIPBOARD: u32 = P::CEF_PERMISSION_TYPE_CLIPBOARD as u32;
     if bits & NOTIFICATIONS != 0 {
         Some(SitePermissionKind::Notifications)
@@ -2654,6 +2690,12 @@ enum PendingCefPermission {
 struct SendPendingPerm(PendingCefPermission);
 unsafe impl Send for SendPendingPerm {}
 
+struct SendFileDialogCallback(FileDialogCallback);
+unsafe impl Send for SendFileDialogCallback {}
+
+struct SendBrowserHost(BrowserHost);
+unsafe impl Send for SendBrowserHost {}
+
 static NEXT_PERM_PROMPT_ID: AtomicU64 = AtomicU64::new(1);
 static PENDING_PERMS: OnceLock<Mutex<std::collections::HashMap<u64, SendPendingPerm>>> =
     OnceLock::new();
@@ -2666,10 +2708,15 @@ pub fn respond_site_permission(prompt_id: u64, allow: bool) {
     let entry = pending_perms_map()
         .lock()
         .ok()
-        .and_then(|mut m| m.remove(&prompt_id))
-        .map(|s| s.0);
+        .and_then(|mut m| m.remove(&prompt_id));
+    if debug_media_enabled() {
+        eprintln!(
+            "[ixo][perm] respond_site_permission prompt_id={prompt_id} allow={allow} found={}",
+            entry.is_some()
+        );
+    }
     if let Some(perm) = entry {
-        match perm {
+        post_to_cef_ui(move || match perm.0 {
             PendingCefPermission::Media(cb, mask) => {
                 if allow {
                     cb.cont(mask);
@@ -2684,7 +2731,7 @@ pub fn respond_site_permission(prompt_id: u64, allow: bool) {
                     PermissionRequestResult::DENY
                 });
             }
-        }
+        });
     }
 }
 
@@ -2704,6 +2751,11 @@ wrap_permission_handler! {
         ) -> c_int {
             let Some(cb) = callback else { return 1; };
             let origin = requesting_origin.map(|s| s.to_string()).unwrap_or_default();
+            if debug_media_enabled() {
+                eprintln!(
+                    "[ixo][media] on_request_media_access_permission origin={origin} mask={requested_permissions}"
+                );
+            }
             let Some(host) = crate::filter::extract_host_lower(&origin) else {
                 cb.cancel();
                 return 1;
@@ -2771,25 +2823,82 @@ wrap_permission_handler! {
         ) -> c_int {
             use cef::sys::cef_permission_request_types_t as P;
             let Some(cb) = callback else { return 1; };
-            // Allow pointer/keyboard lock for web games without triggering a native Chrome bubble.
-            const GAME_LOCKS: u32 = (P::CEF_PERMISSION_TYPE_POINTER_LOCK as u32)
-                | (P::CEF_PERMISSION_TYPE_KEYBOARD_LOCK as u32);
-            if requested_permissions != 0 && (requested_permissions & !GAME_LOCKS) == 0 {
+            let origin = requesting_origin.map(|s| s.to_string()).unwrap_or_default();
+            if debug_media_enabled() {
+                eprintln!(
+                    "[ixo][perm] on_show_permission_prompt origin={origin} bits={requested_permissions:#x}"
+                );
+            }
+            // Allow pointer/keyboard lock and captured surface control without triggering a native Chrome bubble.
+            const AUTO_ALLOW_LOCKS: u32 = (P::CEF_PERMISSION_TYPE_POINTER_LOCK as u32)
+                | (P::CEF_PERMISSION_TYPE_KEYBOARD_LOCK as u32)
+                | (P::CEF_PERMISSION_TYPE_CAPTURED_SURFACE_CONTROL as u32);
+            if requested_permissions != 0 && (requested_permissions & !AUTO_ALLOW_LOCKS) == 0 {
                 cb.cont(PermissionRequestResult::ACCEPT);
                 return 1;
             }
-            let origin = requesting_origin.map(|s| s.to_string()).unwrap_or_default();
             let Some(host) = crate::filter::extract_host_lower(&origin) else {
                 cb.cont(PermissionRequestResult::DISMISS);
                 return 1;
             };
+            let prefs = SitePrefsStore::load();
+            const MIC_BIT: u32 = P::CEF_PERMISSION_TYPE_MIC_STREAM as u32;
+            const CAM_BITS: u32 = (P::CEF_PERMISSION_TYPE_CAMERA_STREAM as u32)
+                | (P::CEF_PERMISSION_TYPE_CAMERA_PAN_TILT_ZOOM as u32);
+            let wants_mic = requested_permissions & MIC_BIT != 0;
+            let wants_cam = requested_permissions & CAM_BITS != 0;
+            if wants_mic || wants_cam {
+                let mut media_mask: u32 = 0;
+                let mut any_block = false;
+                let mut any_ask = false;
+                if wants_mic {
+                    media_mask |= 1;
+                    match prefs.permission(&host, SitePermissionKind::Microphone) {
+                        PermissionState::Allow => {}
+                        PermissionState::Block => any_block = true,
+                        PermissionState::Ask => any_ask = true,
+                    }
+                }
+                if wants_cam {
+                    media_mask |= 2;
+                    match prefs.permission(&host, SitePermissionKind::Camera) {
+                        PermissionState::Allow => {}
+                        PermissionState::Block => any_block = true,
+                        PermissionState::Ask => any_ask = true,
+                    }
+                }
+                if any_block {
+                    cb.cont(PermissionRequestResult::DENY);
+                    return 1;
+                }
+                if !any_ask {
+                    cb.cont(PermissionRequestResult::ACCEPT);
+                    return 1;
+                }
+                let kind = if wants_cam {
+                    SitePermissionKind::Camera
+                } else {
+                    SitePermissionKind::Microphone
+                };
+                let pid = NEXT_PERM_PROMPT_ID.fetch_add(1, Ordering::Relaxed);
+                let cb_owned = cb.clone();
+                if let Ok(mut m) = pending_perms_map().lock() {
+                    m.insert(pid, SendPendingPerm(PendingCefPermission::Prompt(cb_owned)));
+                }
+                let _ = self.tx.send(EngineEvent::RequestSitePermission {
+                    prompt_id: pid,
+                    host,
+                    kind,
+                    media_mask,
+                });
+                return 1;
+            }
             let Some(kind) = cef_permission_bits_to_kind(requested_permissions) else {
                 // Never return 0 in OSR (windowless): CEF's default native permission bubble
                 // dereferences a NULL BrowserWindow and SIGSEGVs on unhandled permission prompts.
                 cb.cont(PermissionRequestResult::DISMISS);
                 return 1;
             };
-            let prefs = SitePrefsStore::load();
             match prefs.permission(&host, kind) {
                 PermissionState::Allow => {
                     cb.cont(PermissionRequestResult::ACCEPT);
@@ -2882,50 +2991,80 @@ wrap_dialog_handler! {
         ) -> c_int {
             use cef::sys::cef_file_dialog_mode_t as M;
             let Some(cb) = callback else { return 0; };
-            let mut dialog = rfd::FileDialog::new();
-            if let Some(t) = title.map(|t| t.to_string()).filter(|t| !t.is_empty()) {
-                dialog = dialog.set_title(t);
-            }
+            let cb_owned = SendFileDialogCallback(cb.clone());
+            let mode_raw = *mode.as_ref();
+            let title_str = title.map(|t| t.to_string()).filter(|t| !t.is_empty());
             let default_path = default_file_path.map(|p| p.to_string()).unwrap_or_default();
-            if !default_path.is_empty() {
-                let path = std::path::Path::new(&default_path);
-                if path.is_dir() {
-                    dialog = dialog.set_directory(path);
-                } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                    dialog = dialog.set_file_name(name);
-                }
-            }
+            let mut seen = HashSet::new();
             let extensions: Vec<String> = accept_extensions
                 .and_then(|list| cef::string_list_copy(Some(list)))
                 .into_iter()
                 .flatten()
                 .flat_map(|group| {
                     group
-                        .split(';')
-                        .map(|e| e.trim().trim_start_matches('.').to_string())
-                        .filter(|e| !e.is_empty())
+                        .split(|c| c == ';' || c == ',')
+                        .map(|e| {
+                            e.trim()
+                                .trim_start_matches("*.")
+                                .trim_start_matches('.')
+                                .to_ascii_lowercase()
+                        })
+                        .filter(|e| {
+                            !e.is_empty()
+                                && e.len() <= 16
+                                && e.chars()
+                                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                        })
                         .collect::<Vec<_>>()
                 })
+                .filter(|e| seen.insert(e.clone()))
                 .collect();
-            if !extensions.is_empty() {
-                dialog = dialog.add_filter("Supported files", &extensions);
-                dialog = dialog.add_filter("All files", &["*"]);
+
+            if debug_media_enabled() {
+                eprintln!(
+                    "[ixo][dialog] on_file_dialog mode={mode_raw:?} exts={}",
+                    extensions.len()
+                );
             }
-            let picked: Vec<std::path::PathBuf> = match *mode.as_ref() {
-                M::FILE_DIALOG_OPEN_MULTIPLE => dialog.pick_files().unwrap_or_default(),
-                M::FILE_DIALOG_OPEN_FOLDER => dialog.pick_folder().into_iter().collect(),
-                M::FILE_DIALOG_SAVE => dialog.save_file().into_iter().collect(),
-                _ => dialog.pick_file().into_iter().collect(),
-            };
-            if picked.is_empty() {
-                cb.cancel();
-                return 1;
-            }
-            let mut paths = CefStringList::new();
-            for path in &picked {
-                paths.append(&path.to_string_lossy());
-            }
-            cb.cont(Some(&mut paths));
+
+            std::thread::spawn(move || {
+                let mut dialog = rfd::FileDialog::new();
+                if let Some(t) = title_str {
+                    dialog = dialog.set_title(t);
+                }
+                if !default_path.is_empty() {
+                    let path = std::path::Path::new(&default_path);
+                    if path.is_dir() {
+                        dialog = dialog.set_directory(path);
+                    } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                        dialog = dialog.set_file_name(name);
+                    }
+                }
+                if !extensions.is_empty() {
+                    dialog = dialog.add_filter("Supported files", &extensions);
+                    dialog = dialog.add_filter("All files", &["*"]);
+                }
+                let picked: Vec<std::path::PathBuf> = match mode_raw {
+                    M::FILE_DIALOG_OPEN_MULTIPLE => dialog.pick_files().unwrap_or_default(),
+                    M::FILE_DIALOG_OPEN_FOLDER => dialog.pick_folder().into_iter().collect(),
+                    M::FILE_DIALOG_SAVE => dialog.save_file().into_iter().collect(),
+                    _ => dialog.pick_file().into_iter().collect(),
+                };
+                if debug_media_enabled() {
+                    eprintln!("[ixo][dialog] picked {} path(s)", picked.len());
+                }
+                post_to_cef_ui(move || {
+                    if picked.is_empty() {
+                        cb_owned.0.cancel();
+                        return;
+                    }
+                    let mut paths = CefStringList::new();
+                    for path in &picked {
+                        paths.append(&path.to_string_lossy());
+                    }
+                    cb_owned.0.cont(Some(&mut paths));
+                });
+            });
             1
         }
     }
@@ -3705,9 +3844,13 @@ impl CefTabHandle {
         kind: SitePermissionKind,
         state: PermissionState,
     ) {
+        let host_str = site_host.to_string();
         self.with_browser(|b| {
             if let Some(host) = b.host() {
-                send_cdp_permission_sync(&host, site_host, kind, state);
+                let send_host = SendBrowserHost(host);
+                post_to_cef_ui(move || {
+                    send_cdp_permission_sync(&send_host.0, &host_str, kind, state);
+                });
             }
         });
     }

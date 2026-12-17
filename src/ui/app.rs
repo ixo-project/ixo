@@ -683,6 +683,7 @@ pub struct IxoApp {
     pub(super) external_proto_always_allow: bool,
     pub(super) allowed_external_protocols: HashSet<(String, String)>,
     pub(super) pending_site_permission: Option<PendingSitePermission>,
+    pub(super) pending_site_permission_queue: std::collections::VecDeque<PendingSitePermission>,
     pub(super) app_menu_open: bool,
     pub(super) zoom_level: f64,
     pub(super) translate_target_lang: String,
@@ -1539,6 +1540,7 @@ impl IxoApp {
             external_proto_always_allow: false,
             allowed_external_protocols: HashSet::new(),
             pending_site_permission: None,
+            pending_site_permission_queue: std::collections::VecDeque::new(),
             app_menu_open: false,
             zoom_level: init_zoom,
             translate_target_lang: "Indonesian".to_string(),
@@ -3190,13 +3192,31 @@ impl IxoApp {
                     kind,
                     media_mask,
                 } => {
-                    self.pending_site_permission = Some(PendingSitePermission {
+                    if kind != SitePermissionKind::ScreenShare && media_mask == 0 {
+                        match self.site_prefs.permission(&host, kind) {
+                            PermissionState::Allow => {
+                                crate::engine::respond_site_permission(prompt_id, true);
+                                continue;
+                            }
+                            PermissionState::Block => {
+                                crate::engine::respond_site_permission(prompt_id, false);
+                                continue;
+                            }
+                            PermissionState::Ask => {}
+                        }
+                    }
+                    let req = PendingSitePermission {
                         prompt_id,
                         host,
                         kind,
                         media_mask,
-                        remember: true,
-                    });
+                        remember: kind != SitePermissionKind::ScreenShare,
+                    };
+                    if self.pending_site_permission.is_none() {
+                        self.pending_site_permission = Some(req);
+                    } else {
+                        self.pending_site_permission_queue.push_back(req);
+                    }
                 }
                 EngineEvent::AdBlocked { tab_id, .. } => {
                     if self.tabs.active_tab_id == Some(tab_id) {
