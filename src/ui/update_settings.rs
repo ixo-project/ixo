@@ -46,6 +46,117 @@ impl IxoApp {
                 let _ = self.config.save();
                 Task::none()
             }
+            Message::SettingAutoCheckUpdates(v) => {
+                self.config.general.auto_check_updates = v;
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::SettingAutoDownloadUpdates(v) => {
+                self.config.general.auto_download_updates = v;
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::UpdaterCheckNow => {
+                self.app_menu_open = false;
+                let on_settings = self
+                    .tabs
+                    .active_tab()
+                    .map(|t| t.url == "ixo://settings")
+                    .unwrap_or(false);
+                self.settings_category = SettingsCategory::HomeStartup;
+                if !on_settings {
+                    self.settings_is_default_browser = check_is_default_browser();
+                    self.open_tab_with_url("ixo://settings");
+                }
+                if !self.update_status.is_busy() {
+                    self.update_status = crate::browser::updater::UpdateStatus::Checking;
+                    self.settings_status_toast = None;
+                    crate::browser::updater::spawn_check_thread(
+                        self.config.general.auto_download_updates,
+                        std::time::Duration::ZERO,
+                        self.updater_tx.clone(),
+                    );
+                }
+                Task::none()
+            }
+            Message::UpdaterDownloadNow => {
+                self.app_menu_open = false;
+                if let Some(info) = self.update_status.available_info().cloned() {
+                    let total = info.asset.size;
+                    self.update_status = crate::browser::updater::UpdateStatus::Downloading {
+                        info: info.clone(),
+                        downloaded: 0,
+                        total,
+                    };
+                    crate::browser::updater::spawn_download_thread(info, self.updater_tx.clone());
+                }
+                Task::none()
+            }
+            Message::UpdaterApplyNow => {
+                self.app_menu_open = false;
+                if let Some(pending) = self.update_status.ready_update().cloned() {
+                    let ver = pending.version.clone();
+                    self.update_status = crate::browser::updater::UpdateStatus::Applying {
+                        version: ver.clone(),
+                    };
+                    match crate::browser::updater::launch_ready_update(&pending) {
+                        Ok(true) => {
+                            if self.config.privacy.clear_cookies_on_close {
+                                crate::engine::clear_all_cookies();
+                            }
+                            if self.config.downloads.clear_on_exit {
+                                self.downloads.clear_completed();
+                            } else {
+                                self.downloads.save();
+                            }
+                            self.save_session();
+                            return Ok(iced::exit());
+                        }
+                        Ok(false) => {
+                            self.update_status =
+                                crate::browser::updater::UpdateStatus::Ready(pending);
+                            self.settings_status_toast = Some(format!(
+                                "Opened verified v{ver} update folder for manual installation."
+                            ));
+                        }
+                        Err(err) => {
+                            self.update_status =
+                                crate::browser::updater::UpdateStatus::Error(err.clone());
+                            self.settings_status_toast = Some(format!("Update failed: {err}"));
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::UpdaterOpenReleaseNotes => {
+                self.app_menu_open = false;
+                let url = match &self.update_status {
+                    crate::browser::updater::UpdateStatus::Ready(p) => p.release_url.clone(),
+                    crate::browser::updater::UpdateStatus::Available(i)
+                    | crate::browser::updater::UpdateStatus::Downloading { info: i, .. } => {
+                        i.release_url.clone()
+                    }
+                    _ => "https://github.com/ryhndastra/ixo/releases/latest".to_string(),
+                };
+                self.open_tab_with_url(&url);
+                Task::none()
+            }
+            Message::UpdaterDismissWhatsNew => {
+                if self.tabs.tab_count() > 1 {
+                    if let Some(aid) = self.tabs.active_tab_id {
+                        let _ = self.tabs.close_tab(aid);
+                        if let Some(t) = self.tabs.active_tab() {
+                            self.url_input = super::app::format_display_url(&t.url);
+                            self.viewport_focused = !super::app::is_internal_page(&t.url);
+                        }
+                        self.ensure_active_webview();
+                        self.save_session();
+                        return Ok(Task::none());
+                    }
+                }
+                self.navigate_active("ixo://start");
+                Task::none()
+            }
             Message::SettingShowBookmarksBar(v) => {
                 self.config.general.show_bookmarks_bar = v;
                 let _ = self.config.save();
@@ -500,8 +611,18 @@ impl IxoApp {
             }
             Message::SettingAccentColor(hex) => {
                 self.config.appearance.accent_color = hex.clone();
-                self.icons = CachedIcons::new(&hex, self.is_light_theme());
+                let active_ws_id = self.tabs.active_workspace_id.clone();
+                if let Some(ws) = self
+                    .tabs
+                    .workspaces
+                    .iter_mut()
+                    .find(|w| w.id == active_ws_id)
+                {
+                    ws.color_hex = hex.clone();
+                }
+                self.refresh_workspace_icons();
                 let _ = self.config.save();
+                self.save_session();
                 Task::none()
             }
             Message::SettingDensity(d) => {

@@ -1,0 +1,29 @@
+# Ixo Browser — Post-Update "What's New" Release Notes
+# Edit this file before cutting any new release tag (v1.x.x).
+# Compiled directly into the binary (0 network requests, 0 MB extra RAM).
+
+tagline = "Automatic background updates, self-healing GPU rendering, and faster native browsing."
+
+[[new]]
+title = "Built-in Chrome-Style Auto-Updater"
+summary = "Checks official GitHub Releases on a lightweight 0-MB-idle background thread, streams updates with a 64 KB buffer and mandatory FIPS 180-4 SHA-256 verification, and restarts cleanly across Windows, Linux, and macOS."
+
+[[new]]
+title = "Full Proprietary Media Codecs & Linux Widevine DRM"
+summary = "Ships H.264, AAC, HEVC, and HLS/MSE playback out of the box across all three platforms, plus 1-click SHA-256 verified Widevine CDM setup in Settings on Linux."
+
+[[new]]
+title = "Native Wayland Screen Share & Drag-and-Drop"
+summary = "System monitor and window picker via xdg-desktop-portal with dynamic PipeWire streaming, alongside live drop-zone Wayland file drag-and-drop."
+
+[[fixes]]
+title = "Automatic Zero-Copy GPU Fallback"
+summary = "Detects incompatible hybrid-GPU drivers or zero-frame stalls automatically and transitions seamlessly to Compatibility Render Mode, while keeping full 144Hz Zero-Copy on supported GPUs."
+
+[[fixes]]
+title = "144Hz Smooth Mouse Wheel & 1:1 Touchpad Scrolling"
+summary = "Frame-rate-independent exponential wheel physics, 0ms 1:1 touchpad delta forwarding, GPU-composited nested scrollers, and a 24-slot LRU Linux DMA-BUF ring cache."
+
+[[fixes]]
+title = "Linux Mint / Ubuntu Compatibility & Windows Fullscreen Polish"
+summary = "Built against GLIBC <= 2.35 with automatic AppArmor sandbox handling, clean borderless Windows maximized fullscreen without taskbar overlap, atomic session/download persistence, and responsive web cursors."

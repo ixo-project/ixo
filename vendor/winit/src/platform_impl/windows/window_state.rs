@@ -61,6 +61,7 @@ pub(crate) struct WindowState {
 #[derive(Clone)]
 pub struct SavedWindow {
     pub placement: WINDOWPLACEMENT,
+    pub was_maximized: bool,
 }
 
 #[derive(Clone)]

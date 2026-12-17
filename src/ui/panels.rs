@@ -2110,23 +2110,127 @@ impl IxoApp {
         .padding([4, 12])
         .align_y(Alignment::Center);
 
-        let col = column![
-            row_btn("Command Palette", "Ctrl+K", Message::OpenCommandPalette),
-            row_btn("New Tab", "Ctrl+T", Message::NewTab),
-            row_btn("Split View", "Ctrl+Shift+S", Message::ToggleSplitView),
-            divider(),
-            row_btn("History", "Ctrl+H", Message::ToggleHistoryDrawer),
-            row_btn("Bookmarks", "Ctrl+Shift+O", Message::ToggleBookmarksDrawer),
-            row_btn("Downloads", "Ctrl+J", Message::OpenInternalPage("ixo://downloads".to_string())),
-            row_btn("Extensions", "", Message::OpenInternalPage("ixo://extensions".to_string())),
-            row_btn("Passwords", "", Message::TogglePasswordsDrawer),
-            divider(),
-            row_btn("Find in Page...", "Ctrl+F", Message::OpenFindBar),
-            row_btn("Reader Mode", "", Message::ToggleReaderMode),
-            row_btn("Quick Scratchpad", "", Message::ToggleScratchpadDrawer),
-            row_btn("Translate Page...", "", Message::ToggleTranslatePopover),
-            zoom_row,
-            row_btn(
+        let accent = self.ui_accent();
+        let mut col = column![].spacing(2).padding(8).width(Length::Fixed(260.0));
+        match &self.update_status {
+            crate::browser::updater::UpdateStatus::Ready(pending) => {
+                let lbl = format!("Restart to update Ixo (v{})", pending.version);
+                col = col
+                    .push(
+                        button(
+                            row![
+                                text(lbl).size(12.5).color(accent),
+                                Space::new().width(Length::Fill),
+                                text("Ready").size(10.5).color(accent),
+                            ]
+                            .align_y(Alignment::Center),
+                        )
+                        .on_press(Message::UpdaterApplyNow)
+                        .padding([8, 12])
+                        .width(Length::Fill)
+                        .style(move |_, status| button::Style {
+                            background: Some(Background::Color(Color::from_rgba(
+                                accent.r,
+                                accent.g,
+                                accent.b,
+                                if matches!(status, button::Status::Hovered) {
+                                    0.24
+                                } else {
+                                    0.15
+                                },
+                            ))),
+                            border: Border {
+                                color: Color::from_rgba(accent.r, accent.g, accent.b, 0.48),
+                                width: 1.0,
+                                radius: 7.0.into(),
+                            },
+                            ..button::Style::default()
+                        }),
+                    )
+                    .push(divider());
+            }
+            crate::browser::updater::UpdateStatus::Available(info) => {
+                let lbl = format!("Download Ixo v{}", info.version);
+                col = col
+                    .push(
+                        button(
+                            row![
+                                text(lbl).size(12.5).color(accent),
+                                Space::new().width(Length::Fill),
+                                text("Update").size(10.5).color(accent),
+                            ]
+                            .align_y(Alignment::Center),
+                        )
+                        .on_press(Message::UpdaterDownloadNow)
+                        .padding([8, 12])
+                        .width(Length::Fill)
+                        .style(move |_, status| button::Style {
+                            background: Some(Background::Color(Color::from_rgba(
+                                accent.r,
+                                accent.g,
+                                accent.b,
+                                if matches!(status, button::Status::Hovered) {
+                                    0.20
+                                } else {
+                                    0.12
+                                },
+                            ))),
+                            border: Border {
+                                color: Color::from_rgba(accent.r, accent.g, accent.b, 0.40),
+                                width: 1.0,
+                                radius: 7.0.into(),
+                            },
+                            ..button::Style::default()
+                        }),
+                    )
+                    .push(divider());
+            }
+            crate::browser::updater::UpdateStatus::Downloading {
+                info,
+                downloaded,
+                total,
+            } => {
+                let pct = if *total > 0 {
+                    format!("{}%", ((*downloaded as f64 / *total as f64) * 100.0).round() as u64)
+                } else {
+                    crate::storage::format_bytes(*downloaded)
+                };
+                col = col
+                    .push(
+                        container(
+                            row![
+                                text(format!("Updating to v{}...", info.version))
+                                    .size(12)
+                                    .color(accent),
+                                Space::new().width(Length::Fill),
+                                text(pct).size(11).color(p.text_muted),
+                            ]
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([6, 12]),
+                    )
+                    .push(divider());
+            }
+            _ => {}
+        }
+
+        col = col
+            .push(row_btn("Command Palette", "Ctrl+K", Message::OpenCommandPalette))
+            .push(row_btn("New Tab", "Ctrl+T", Message::NewTab))
+            .push(row_btn("Split View", "Ctrl+Shift+S", Message::ToggleSplitView))
+            .push(divider())
+            .push(row_btn("History", "Ctrl+H", Message::ToggleHistoryDrawer))
+            .push(row_btn("Bookmarks", "Ctrl+Shift+O", Message::ToggleBookmarksDrawer))
+            .push(row_btn("Downloads", "Ctrl+J", Message::OpenInternalPage("ixo://downloads".to_string())))
+            .push(row_btn("Extensions", "", Message::OpenInternalPage("ixo://extensions".to_string())))
+            .push(row_btn("Passwords", "", Message::TogglePasswordsDrawer))
+            .push(divider())
+            .push(row_btn("Find in Page...", "Ctrl+F", Message::OpenFindBar))
+            .push(row_btn("Reader Mode", "", Message::ToggleReaderMode))
+            .push(row_btn("Quick Scratchpad", "", Message::ToggleScratchpadDrawer))
+            .push(row_btn("Translate Page...", "", Message::ToggleTranslatePopover))
+            .push(zoom_row)
+            .push(row_btn(
                 "Eco Mode",
                 if self.config.performance.eco_mode {
                     "ON"
@@ -2136,17 +2240,18 @@ impl IxoApp {
                     "OFF"
                 },
                 Message::SettingEcoMode(!self.config.performance.eco_mode),
-            ),
-            divider(),
-            row_btn("Developer Tools", "F12", Message::ToggleDevTools),
-            row_btn("Responsive Mode", "Ctrl+Shift+M", Message::ToggleResponsiveMode),
-            divider(),
-            row_btn("Settings", "Ctrl+,", Message::OpenInternalPage("ixo://settings".to_string())),
-            row_btn("Quit", "Ctrl+Q", Message::CloseWindow),
-        ]
-        .spacing(2)
-        .padding(8)
-        .width(Length::Fixed(260.0));
+            ))
+            .push(divider())
+            .push(row_btn("Developer Tools", "F12", Message::ToggleDevTools))
+            .push(row_btn("Responsive Mode", "Ctrl+Shift+M", Message::ToggleResponsiveMode))
+            .push(divider())
+            .push(row_btn(
+                "Check for Updates",
+                concat!("v", env!("CARGO_PKG_VERSION")),
+                Message::UpdaterCheckNow,
+            ))
+            .push(row_btn("Settings", "Ctrl+,", Message::OpenInternalPage("ixo://settings".to_string())))
+            .push(row_btn("Quit", "Ctrl+Q", Message::CloseWindow));
 
         let card = container(col).style(move |_| container::Style {
             background: Some(Background::Color(pop_bg)),
@@ -3556,6 +3661,259 @@ impl IxoApp {
             .width(Length::Fill)
             .height(Length::Fill)
             .center_x(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.page_bg)),
+                ..container::Style::default()
+            })
+            .into()
+    }
+
+    /// Cached handle for the transparent Night Owl mascot cutout (decoded lazily on first view).
+    pub(super) fn mascot_owl_handle() -> image::Handle {
+        static HANDLE: std::sync::OnceLock<image::Handle> = std::sync::OnceLock::new();
+        HANDLE
+            .get_or_init(|| {
+                image::Handle::from_bytes(include_bytes!("../../assets/mascot_owl.png").as_slice())
+            })
+            .clone()
+    }
+
+    /// Post-update "What's New" editorial split page (`ixo://whats-new`, 0 MB CEF RAM).
+    /// Left column showcases Ixo + full borderless Night Owl mascot; right column presents
+    /// centered typographic release notes loaded from `docs/WHATS_NEW.toml` with a subtle
+    /// 420ms exponential ease-out entrance animation (0% idle CPU once settled).
+    pub(super) fn view_whats_new_page(&self) -> Element<'_, Message> {
+        use crate::browser::updater::{current_release_notes, ReleaseHighlight, CURRENT_VERSION};
+
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let notes = current_release_notes();
+        let is_narrow = self.window_width < 820.0;
+
+        // Subtle 420ms exponential ease-out entrance (0.0 -> 1.0), settles to 1.0 with 0% idle CPU.
+        let ease = match self.whats_new_anim {
+            Some(started) => {
+                let t = (started.elapsed().as_secs_f32() / 0.42).clamp(0.0, 1.0);
+                1.0 - (1.0 - t).powi(3)
+            }
+            None => 1.0,
+        };
+        let owl_shift = (1.0 - ease) * 14.0;
+        let prose_shift = (1.0 - ease) * 18.0;
+        let fade = |c: Color| Color {
+            a: c.a * (0.20 + 0.80 * ease),
+            ..c
+        };
+
+        let text_col = fade(p.text);
+        let muted_col = fade(p.text_muted);
+        let accent_col = fade(accent);
+
+        let semibold = iced::Font {
+            weight: iced::font::Weight::Semibold,
+            ..iced::Font::DEFAULT
+        };
+        let medium = iced::Font {
+            weight: iced::font::Weight::Medium,
+            ..iced::Font::DEFAULT
+        };
+
+        let brand_header = row![
+            image(self.logo_start_handle.clone())
+                .width(Length::Fixed(48.0))
+                .height(Length::Fixed(48.0))
+                .content_fit(iced::ContentFit::Contain),
+            text("Ixo").size(34).font(semibold).color(text_col),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center);
+
+        let mascot_size = if is_narrow {
+            170.0
+        } else {
+            (self.window_width * 0.22).clamp(210.0, 310.0)
+        };
+        let mascot = container(
+            image(Self::mascot_owl_handle())
+                .width(Length::Fixed(mascot_size))
+                .height(Length::Fixed(mascot_size))
+                .content_fit(iced::ContentFit::Contain),
+        )
+        .padding(iced::Padding {
+            top: owl_shift,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        });
+
+        let quiet_link = |label: &'static str, msg: Message| -> Element<'_, Message> {
+            button(text(label).size(12.5).color(muted_col))
+                .on_press(msg)
+                .padding([6, 10])
+                .style(move |_, status| button::Style {
+                    background: if matches!(status, button::Status::Hovered) {
+                        Some(Background::Color(p.hover_overlay))
+                    } else {
+                        None
+                    },
+                    border: Border {
+                        radius: 8.0.into(),
+                        ..Border::default()
+                    },
+                    ..button::Style::default()
+                })
+                .into()
+        };
+
+        let left_actions = column![
+            button(text("Start Browsing").size(13.5).font(medium).color(Color::BLACK))
+                .on_press(Message::UpdaterDismissWhatsNew)
+                .padding([10, 24])
+                .style(move |_, status| Self::themed_accent_btn_style(accent, status, 9.0)),
+            row![
+                quiet_link("Release Notes", Message::UpdaterOpenReleaseNotes),
+                text("·").size(12).color(p.border_strong),
+                quiet_link(
+                    "Update Settings",
+                    Message::OpenInternalPage("ixo://settings".to_string()),
+                ),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(12)
+        .align_x(Alignment::Center);
+
+        let left_panel = container(
+            column![
+                brand_header,
+                Space::new().height(if is_narrow {
+                    Length::Fixed(18.0)
+                } else {
+                    Length::Fill
+                }),
+                mascot,
+                Space::new().height(if is_narrow {
+                    Length::Fixed(18.0)
+                } else {
+                    Length::Fill
+                }),
+                left_actions,
+            ]
+            .align_x(Alignment::Center)
+            .width(Length::Fill)
+            .height(if is_narrow {
+                Length::Shrink
+            } else {
+                Length::Fill
+            }),
+        )
+        .padding(if is_narrow { [32, 24] } else { [40, 32] })
+        .width(if is_narrow {
+            Length::Fill
+        } else {
+            Length::FillPortion(5)
+        })
+        .height(if is_narrow {
+            Length::Shrink
+        } else {
+            Length::Fill
+        })
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.chrome)),
+            ..container::Style::default()
+        });
+
+        let build_prose_section =
+            |heading: &'static str, heading_col: Color, items: &'static [ReleaseHighlight]| -> Element<'_, Message> {
+                let mut col = column![text(heading).size(12.5).font(semibold).color(heading_col)]
+                    .spacing(16)
+                    .width(Length::Fill);
+                for item in items {
+                    col = col.push(
+                        column![
+                            text(&item.title).size(15.5).font(medium).color(text_col),
+                            text(&item.summary).size(13.5).color(muted_col),
+                        ]
+                        .spacing(5)
+                        .width(Length::Fill),
+                    );
+                }
+                col.into()
+            };
+
+        let hairline = || {
+            container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(move |_| {
+                container::Style {
+                    background: Some(Background::Color(p.divider)),
+                    ..container::Style::default()
+                }
+            })
+        };
+
+        let right_prose = column![
+            column![
+                text("What's New").size(30).font(semibold).color(text_col),
+                text(format!("Version {CURRENT_VERSION}"))
+                    .size(14.5)
+                    .font(medium)
+                    .color(accent_col),
+            ]
+            .spacing(4),
+            text(&notes.tagline).size(14).color(muted_col),
+            Space::new().height(4),
+            hairline(),
+            Space::new().height(4),
+            build_prose_section("New in this release", accent_col, &notes.new),
+            Space::new().height(8),
+            hairline(),
+            Space::new().height(4),
+            build_prose_section("Fixes & Performance", muted_col, &notes.fixes),
+            Space::new().height(12),
+            text("Ixo checks for updates quietly in the background and verifies every download with SHA-256.")
+                .size(12)
+                .color(muted_col),
+        ]
+        .spacing(16)
+        .max_width(620)
+        .width(Length::Fill);
+
+        let right_body = container(right_prose)
+            .padding(iced::Padding {
+                top: (if is_narrow { 28.0 } else { 52.0 }) + prose_shift,
+                right: if is_narrow { 28.0 } else { 48.0 },
+                bottom: if is_narrow { 32.0 } else { 48.0 },
+                left: if is_narrow { 28.0 } else { 48.0 },
+            })
+            .width(Length::Fill)
+            .center_x(Length::Fill);
+
+        let page: Element<'_, Message> = if is_narrow {
+            scrollable(column![left_panel, hairline(), right_body].width(Length::Fill))
+                .direction(Self::slim_scrollbar_dir())
+                .style(Self::slim_scrollbar_style(p.is_light))
+                .height(Length::Fill)
+                .into()
+        } else {
+            let v_divider = container(Space::new().width(Length::Fixed(1.0)).height(Length::Fill))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(p.divider)),
+                    ..container::Style::default()
+                });
+            let right_scroll = scrollable(right_body)
+                .direction(Self::slim_scrollbar_dir())
+                .style(Self::slim_scrollbar_style(p.is_light))
+                .width(Length::FillPortion(7))
+                .height(Length::Fill);
+            row![left_panel, v_divider, right_scroll]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        };
+
+        container(page)
+            .width(Length::Fill)
+            .height(Length::Fill)
             .style(move |_| container::Style {
                 background: Some(Background::Color(p.page_bg)),
                 ..container::Style::default()

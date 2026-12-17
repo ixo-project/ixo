@@ -1168,18 +1168,27 @@ unsafe fn public_window_callback_inner(
 
             let params = unsafe { &mut *(lparam as *mut NCCALCSIZE_PARAMS) };
 
-            if util::is_maximized(window) {
-                // Limit the window size when maximized to the current monitor.
-                // Otherwise it would include the non-existent decorations.
+            let is_fullscreen = window_flags.intersects(
+                WindowFlags::MARKER_EXCLUSIVE_FULLSCREEN
+                    | WindowFlags::MARKER_BORDERLESS_FULLSCREEN,
+            );
+            if util::is_maximized(window) && !is_fullscreen {
+                // Limit the window size when maximized to the current monitor work area
+                // (excluding the taskbar). Skip while fullscreen so borderless fullscreen
+                // covers the entire monitor uncropped.
                 //
                 // Use `MonitorFromRect` instead of `MonitorFromWindow` to select
                 // the correct monitor here.
                 // See https://github.com/MicrosoftEdge/WebView2Feedback/issues/2549
-                let monitor = unsafe { MonitorFromRect(&params.rgrc[0], MONITOR_DEFAULTTONULL) };
+                let mut monitor =
+                    unsafe { MonitorFromRect(&params.rgrc[0], MONITOR_DEFAULTTONULL) };
+                if monitor == 0 {
+                    monitor = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONULL) };
+                }
                 if let Ok(monitor_info) = monitor::get_monitor_info(monitor) {
                     params.rgrc[0] = monitor_info.monitorInfo.rcWork;
                 }
-            } else if window_flags.contains(WindowFlags::MARKER_UNDECORATED_SHADOW) {
+            } else if window_flags.contains(WindowFlags::MARKER_UNDECORATED_SHADOW) && !is_fullscreen {
                 // Extend the client area to cover the whole non-client area.
                 // https://docs.microsoft.com/en-us/windows/win32/winmsg/wm-nccalcsize#remarks
                 //

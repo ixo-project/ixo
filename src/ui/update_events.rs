@@ -86,6 +86,11 @@ impl IxoApp {
                         }
                     }
                 }
+                if let Some(started) = self.whats_new_anim {
+                    if started.elapsed().as_millis() >= 440 {
+                        self.whats_new_anim = None;
+                    }
+                }
                 if self.last_battery_check.elapsed().as_secs() >= 30 {
                     self.last_battery_check = Instant::now();
                     let batt = crate::engine::is_on_battery_power();
@@ -323,77 +328,172 @@ impl IxoApp {
                                 in_right_split && Some(drag_tid) != self.tabs.active_tab_id;
 
                             if !self.drag_split_target {
+                                let active_ws = self.tabs.active_workspace_id.clone();
+                                let ws_pinned_cnt = self
+                                    .tabs
+                                    .tabs
+                                    .iter()
+                                    .filter(|t| t.workspace_id == active_ws && t.is_pinned)
+                                    .count();
+                                let ws_reg_cnt = self
+                                    .tabs
+                                    .tabs
+                                    .iter()
+                                    .filter(|t| t.workspace_id == active_ws && !t.is_pinned)
+                                    .count();
+
                                 if is_horizontal {
                                     let (pin_x, pin_stride, reg_x, reg_stride) =
                                         self.horiz_tab_metrics();
-                                    let group_len = self
-                                        .tabs
-                                        .tabs
-                                        .iter()
-                                        .filter(|t| t.is_pinned == drag_is_pinned)
-                                        .count();
-                                    if group_len >= 2 {
-                                        let (start_x, stride) = if drag_is_pinned {
-                                            (pin_x, pin_stride)
-                                        } else {
-                                            (reg_x, reg_stride)
-                                        };
-                                        let raw = ((position.x - start_x) / stride).floor() as isize;
-                                        let target_idx = raw
-                                            .clamp(0, group_len.saturating_sub(1) as isize)
+                                    let div_x = reg_x - 6.0;
+                                    let mut crossed = false;
+                                    // Drag regular tab left across divider to pin (only when >= 1 pinned tab already exists)
+                                    if !drag_is_pinned && ws_pinned_cnt >= 1 && position.x < div_x - 4.0 {
+                                        let target_pin = (((position.x - pin_x) / pin_stride)
+                                            .floor() as isize)
+                                            .clamp(0, ws_pinned_cnt as isize)
                                             as usize;
-                                        if self.tabs.move_tab_to_group_index(
+                                        if self.tabs.set_tab_pinned_and_move(
                                             drag_tid,
-                                            drag_is_pinned,
-                                            target_idx,
+                                            true,
+                                            target_pin,
                                         ) {
                                             self.save_session();
+                                            crossed = true;
+                                        }
+                                    } else if drag_is_pinned && position.x > div_x + 6.0 {
+                                        // Drag pinned tab right across divider to unpin
+                                        let target_reg = (((position.x - reg_x) / reg_stride)
+                                            .floor() as isize)
+                                            .clamp(0, ws_reg_cnt as isize)
+                                            as usize;
+                                        if self.tabs.set_tab_pinned_and_move(
+                                            drag_tid,
+                                            false,
+                                            target_reg,
+                                        ) {
+                                            self.save_session();
+                                            crossed = true;
+                                        }
+                                    }
+                                    if !crossed {
+                                        let group_len = if drag_is_pinned {
+                                            ws_pinned_cnt
+                                        } else {
+                                            ws_reg_cnt
+                                        };
+                                        if group_len >= 2 {
+                                            let (start_x, stride) = if drag_is_pinned {
+                                                (pin_x, pin_stride)
+                                            } else {
+                                                (reg_x, reg_stride)
+                                            };
+                                            let raw = ((position.x - start_x) / stride).floor() as isize;
+                                            let target_idx = raw
+                                                .clamp(0, group_len.saturating_sub(1) as isize)
+                                                as usize;
+                                            if self.tabs.move_tab_to_group_index(
+                                                drag_tid,
+                                                drag_is_pinned,
+                                                target_idx,
+                                            ) {
+                                                self.save_session();
+                                            }
                                         }
                                     }
                                 } else if sb_w >= 1.0 {
                                     let (reg_y, _, row_stride, pin_y) = self.vertical_tab_metrics();
                                     let is_compact = sb_w < 110.0;
-                                    let group_len = self
-                                        .tabs
-                                        .tabs
-                                        .iter()
-                                        .filter(|t| t.is_pinned == drag_is_pinned)
-                                        .count();
-                                    if group_len >= 2 {
-                                        let target_idx = if !drag_is_pinned {
-                                            let raw =
-                                                ((position.y - reg_y) / row_stride).floor() as isize;
-                                            raw.clamp(0, group_len.saturating_sub(1) as isize)
-                                                as usize
-                                        } else if is_compact {
-                                            let raw =
-                                                ((position.y - pin_y) / 38.0).floor() as isize;
-                                            raw.clamp(0, group_len.saturating_sub(1) as isize)
+                                    let div_y = reg_y - 9.0;
+                                    let mut crossed = false;
+                                    // Drag regular tab up past the pinned divider line (only when >= 1 pinned tab already exists)
+                                    if !drag_is_pinned && ws_pinned_cnt >= 1 && position.y < div_y - 2.0 {
+                                        let target_pin = if is_compact {
+                                            (((position.y - pin_y) / 38.0).floor() as isize)
+                                                .clamp(0, ws_pinned_cnt as isize)
                                                 as usize
                                         } else {
-                                            let pin_start_x = if self.config.sidebar.position_right
-                                            {
+                                            let next_cnt = ws_pinned_cnt + 1;
+                                            let pin_start_x = if self.config.sidebar.position_right {
                                                 self.window_width - sb_w + 8.0
                                             } else {
                                                 8.0
                                             };
                                             let pin_slot_w = ((sb_w - 16.0
-                                                - 6.0 * (group_len.saturating_sub(1) as f32))
-                                                / (group_len as f32))
+                                                - 6.0 * (next_cnt.saturating_sub(1) as f32))
+                                                / (next_cnt as f32))
                                                 .max(24.0)
                                                 + 6.0;
-                                            let raw = ((position.x - pin_start_x) / pin_slot_w)
-                                                .floor()
-                                                as isize;
-                                            raw.clamp(0, group_len.saturating_sub(1) as isize)
+                                            (((position.x - pin_start_x) / pin_slot_w).floor()
+                                                as isize)
+                                                .clamp(0, ws_pinned_cnt as isize)
                                                 as usize
                                         };
-                                        if self.tabs.move_tab_to_group_index(
+                                        if self.tabs.set_tab_pinned_and_move(
                                             drag_tid,
-                                            drag_is_pinned,
-                                            target_idx,
+                                            true,
+                                            target_pin,
                                         ) {
                                             self.save_session();
+                                            crossed = true;
+                                        }
+                                    } else if drag_is_pinned && position.y > div_y + 6.0 {
+                                        // Drag pinned tab down past the divider line to unpin
+                                        let target_reg = (((position.y - reg_y) / row_stride)
+                                            .floor() as isize)
+                                            .clamp(0, ws_reg_cnt as isize)
+                                            as usize;
+                                        if self.tabs.set_tab_pinned_and_move(
+                                            drag_tid,
+                                            false,
+                                            target_reg,
+                                        ) {
+                                            self.save_session();
+                                            crossed = true;
+                                        }
+                                    }
+                                    if !crossed {
+                                        let group_len = if drag_is_pinned {
+                                            ws_pinned_cnt
+                                        } else {
+                                            ws_reg_cnt
+                                        };
+                                        if group_len >= 2 {
+                                            let target_idx = if !drag_is_pinned {
+                                                let raw =
+                                                    ((position.y - reg_y) / row_stride).floor() as isize;
+                                                raw.clamp(0, group_len.saturating_sub(1) as isize)
+                                                    as usize
+                                            } else if is_compact {
+                                                let raw =
+                                                    ((position.y - pin_y) / 38.0).floor() as isize;
+                                                raw.clamp(0, group_len.saturating_sub(1) as isize)
+                                                    as usize
+                                            } else {
+                                                let pin_start_x = if self.config.sidebar.position_right
+                                                {
+                                                    self.window_width - sb_w + 8.0
+                                                } else {
+                                                    8.0
+                                                };
+                                                let pin_slot_w = ((sb_w - 16.0
+                                                    - 6.0 * (group_len.saturating_sub(1) as f32))
+                                                    / (group_len as f32))
+                                                    .max(24.0)
+                                                    + 6.0;
+                                                let raw = ((position.x - pin_start_x) / pin_slot_w)
+                                                    .floor()
+                                                    as isize;
+                                                raw.clamp(0, group_len.saturating_sub(1) as isize)
+                                                    as usize
+                                            };
+                                            if self.tabs.move_tab_to_group_index(
+                                                drag_tid,
+                                                drag_is_pinned,
+                                                target_idx,
+                                            ) {
+                                                self.save_session();
+                                            }
                                         }
                                     }
                                 }
@@ -693,7 +793,14 @@ impl IxoApp {
                                 }
                                 "w" | "W" => {
                                     if let Some(id) = self.tabs.active_tab_id {
-                                        return self.update(Message::CloseTab(id));
+                                        let is_pinned = self
+                                            .tabs
+                                            .get_tab(id)
+                                            .map(|t| t.is_pinned)
+                                            .unwrap_or(false);
+                                        if !is_pinned {
+                                            return self.update(Message::CloseTab(id));
+                                        }
                                     }
                                 }
                                 "l" | "L" => {

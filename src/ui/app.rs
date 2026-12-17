@@ -292,6 +292,13 @@ pub enum Message {
     SettingsSearchChanged(String),
     SettingMakeDefaultBrowser,
     SettingRestoreSession(bool),
+    SettingAutoCheckUpdates(bool),
+    SettingAutoDownloadUpdates(bool),
+    UpdaterCheckNow,
+    UpdaterDownloadNow,
+    UpdaterApplyNow,
+    UpdaterOpenReleaseNotes,
+    UpdaterDismissWhatsNew,
     SettingShowBookmarksBar(bool),
     SettingHomepageChanged(String),
     SettingSaveHomepage,
@@ -628,6 +635,9 @@ pub struct IxoApp {
     pub(super) devtools_rx: mpsc::Receiver<Option<String>>,
     pub(super) suggest_tx: mpsc::Sender<(String, Vec<String>)>,
     pub(super) suggest_rx: mpsc::Receiver<(String, Vec<String>)>,
+    pub(super) updater_tx: mpsc::Sender<crate::browser::updater::UpdaterEvent>,
+    pub(super) updater_rx: mpsc::Receiver<crate::browser::updater::UpdaterEvent>,
+    pub(super) update_status: crate::browser::updater::UpdateStatus,
     pub(super) suggest_gen: Arc<AtomicU64>,
     pub(super) suggest_web: Vec<String>,
     pub(super) suggest_open: bool,
@@ -797,6 +807,7 @@ pub struct IxoApp {
     pub(super) workspace_modal_theme: Option<String>,
     pub(super) workspace_modal_wallpaper: Option<String>,
     pub(super) workspace_slide_anim: Option<(Instant, i8)>,
+    pub(super) whats_new_anim: Option<Instant>,
     pub(super) scratchpad_content: iced::widget::text_editor::Content,
     pub(super) scratchpad_saved_at: Option<Instant>,
     pub(super) eco_popover_open: bool,
@@ -1297,7 +1308,7 @@ fn fetch_web_search_suggestions(query: &str, use_ddg: bool) -> Vec<String> {
 
 impl IxoApp {
     pub fn boot(initial_cli_url: Option<String>) -> (Self, Task<Message>) {
-        let config = Config::load();
+        let mut config = Config::load();
         crate::filter::set_global_shield_enabled(config.privacy.adblock_enabled);
         crate::filter::set_tracking_level(&config.privacy.tracking_protection);
         crate::filter::set_send_dnt_gpc(config.privacy.send_dnt_gpc);
@@ -1438,6 +1449,34 @@ impl IxoApp {
                 .unwrap_or_else(|| "ixo://start".to_string())
         };
 
+        // Firefox-style What's New tab: ONLY appears once on startup AFTER restarting into
+        // a newer Ixo version (never pops up mid-session while browsing, and never interrupts
+        // first-run Onboarding on fresh installs).
+        let should_show_whats_new = crate::browser::updater::should_show_whats_new_on_startup(
+            &config.general.last_seen_version,
+            crate::browser::updater::CURRENT_VERSION,
+            config.general.onboarding_completed,
+        );
+        if config.general.last_seen_version != crate::browser::updater::CURRENT_VERSION {
+            config.general.last_seen_version =
+                crate::browser::updater::CURRENT_VERSION.to_string();
+            let _ = config.save();
+        }
+        let start_url = if should_show_whats_new && !had_cli_url {
+            let (wn_id, _) = tabs.create_tab("ixo://whats-new");
+            if let Some(t) = tabs.get_tab_mut(wn_id) {
+                t.title = format!(
+                    "What's New in Ixo v{}",
+                    crate::browser::updater::CURRENT_VERSION
+                );
+            }
+            let _ = tabs.switch_to_tab(wn_id);
+            restored_active_id = Some(wn_id);
+            "ixo://whats-new".to_string()
+        } else {
+            start_url
+        };
+
         let mut expanded_bm_folders = HashSet::new();
         expanded_bm_folders.insert("Bookmarks Toolbar".to_string());
 
@@ -1476,6 +1515,21 @@ impl IxoApp {
             &crate::engine::widevine::default_profile_dir(),
             config.privacy.enable_drm,
         );
+        let (updater_tx, updater_rx) = mpsc::channel();
+        let initial_update_status = if let Some(ready) =
+            crate::browser::updater::load_cached_ready_update()
+        {
+            crate::browser::updater::UpdateStatus::Ready(ready)
+        } else {
+            if config.general.auto_check_updates {
+                crate::browser::updater::spawn_check_thread(
+                    config.general.auto_download_updates,
+                    std::time::Duration::from_secs(4),
+                    updater_tx.clone(),
+                );
+            }
+            crate::browser::updater::UpdateStatus::Idle
+        };
         let init_zoom = config.appearance.default_zoom;
         let mut app = Self {
             config,
@@ -1494,6 +1548,9 @@ impl IxoApp {
             devtools_rx,
             suggest_tx,
             suggest_rx,
+            updater_tx,
+            updater_rx,
+            update_status: initial_update_status,
             suggest_gen: Arc::new(AtomicU64::new(0)),
             suggest_web: Vec::new(),
             suggest_open: false,
@@ -1663,6 +1720,11 @@ impl IxoApp {
             workspace_modal_theme: None,
             workspace_modal_wallpaper: None,
             workspace_slide_anim: None,
+            whats_new_anim: if start_url == "ixo://whats-new" {
+                Some(Instant::now())
+            } else {
+                None
+            },
             scratchpad_content: iced::widget::text_editor::Content::with_text(
                 &crate::browser::reader::load_scratchpad(),
             ),
@@ -1877,7 +1939,13 @@ impl IxoApp {
         let is_compact = self.sidebar_width < 110.0;
         let row_h = if is_compact { 40.0 } else { 34.0 };
         let row_stride = row_h + 4.0;
-        let pinned_cnt = self.tabs.tabs.iter().filter(|t| t.is_pinned).count();
+        let ws = &self.tabs.active_workspace_id;
+        let pinned_cnt = self
+            .tabs
+            .tabs
+            .iter()
+            .filter(|t| t.workspace_id == *ws && t.is_pinned)
+            .count();
         let pin_start_y = top_chrome;
         let reg_start_y = if pinned_cnt == 0 {
             top_chrome
@@ -1905,7 +1973,8 @@ impl IxoApp {
             .count();
         let reg_cnt = total_ws.saturating_sub(pinned_cnt).max(1);
         let ws_pill_w = if self.tabs.workspaces.len() > 1 { 104.0 } else { 0.0 };
-        let avail = (self.window_width - 176.0 - ws_pill_w - (pinned_cnt as f32) * 38.0).max(120.0);
+        let pin_div_w = if pinned_cnt > 0 { 12.0 } else { 0.0 };
+        let avail = (self.window_width - 176.0 - ws_pill_w - pin_div_w - (pinned_cnt as f32) * 38.0).max(120.0);
         let per = (avail - (reg_cnt as f32) * 4.0) / (reg_cnt as f32);
         per.clamp(36.0, 200.0)
     }
@@ -1920,7 +1989,8 @@ impl IxoApp {
             .count();
         let pin_start_x = if self.tabs.workspaces.len() > 1 { 114.0 } else { 10.0 };
         let pin_stride = 38.0;
-        let reg_start_x = pin_start_x + (pinned_cnt as f32) * pin_stride;
+        let pin_div_w = if pinned_cnt > 0 { 12.0 } else { 0.0 };
+        let reg_start_x = pin_start_x + (pinned_cnt as f32) * pin_stride + pin_div_w;
         let reg_stride = self.horiz_regular_tab_width() + 4.0;
         (pin_start_x, pin_stride, reg_start_x, reg_stride)
     }
@@ -1955,9 +2025,16 @@ impl IxoApp {
     }
 
     pub(super) fn tab_row_top(&self, tid: u64) -> f32 {
+        let ws = &self.tabs.active_workspace_id;
         let (reg_start_y, _, row_stride, pin_start_y) = self.vertical_tab_metrics();
         let is_compact = self.sidebar_width < 110.0;
-        for (i, t) in self.tabs.tabs.iter().filter(|t| t.is_pinned).enumerate() {
+        for (i, t) in self
+            .tabs
+            .tabs
+            .iter()
+            .filter(|t| t.workspace_id == *ws && t.is_pinned)
+            .enumerate()
+        {
             if t.id == tid {
                 return if is_compact {
                     pin_start_y + (i as f32) * 38.0
@@ -1966,7 +2043,13 @@ impl IxoApp {
                 };
             }
         }
-        for (i, t) in self.tabs.tabs.iter().filter(|t| !t.is_pinned).enumerate() {
+        for (i, t) in self
+            .tabs
+            .tabs
+            .iter()
+            .filter(|t| t.workspace_id == *ws && !t.is_pinned)
+            .enumerate()
+        {
             if t.id == tid {
                 return reg_start_y + (i as f32) * row_stride;
             }
@@ -2430,6 +2513,7 @@ impl IxoApp {
             || self.drawer_anim.is_some()
             || self.dl_pop_anim.is_some()
             || self.workspace_slide_anim.is_some()
+            || self.whats_new_anim.is_some()
             || self.dragging_tab.is_some()
             || self.resizing_sidebar
             || self.resizing_devtools
@@ -2648,7 +2732,17 @@ impl IxoApp {
         if let Some(tab) = self.tabs.get_tab_mut(active_id) {
             tab.url = resolved.clone();
             if is_internal_page(&resolved) {
-                tab.title = "New Tab".to_string();
+                tab.title = match resolved.as_str() {
+                    "ixo://whats-new" => format!(
+                        "What's New in Ixo v{}",
+                        crate::browser::updater::CURRENT_VERSION
+                    ),
+                    "ixo://settings" => "Settings".to_string(),
+                    "ixo://downloads" => "Downloads".to_string(),
+                    "ixo://extensions" => "Extensions".to_string(),
+                    "ixo://history" => "History".to_string(),
+                    _ => "New Tab".to_string(),
+                };
                 tab.is_loading = false;
                 tab.webview = None;
             } else {
@@ -2660,6 +2754,9 @@ impl IxoApp {
         }
         self.url_input = format_display_url(&resolved);
         self.viewport_focused = !is_internal_page(&resolved);
+        if resolved == "ixo://whats-new" {
+            self.whats_new_anim = Some(Instant::now());
+        }
         self.split_focused = false;
         self.favicons.get_or_fetch(&resolved);
         self.ensure_active_webview();
@@ -2675,16 +2772,26 @@ impl IxoApp {
             }
         }
         if let Some(t) = self.tabs.get_tab_mut(id) {
-            t.title = if url == "ixo://start" {
-                "New Tab".to_string()
-            } else {
-                url.to_string()
+            t.title = match url {
+                "ixo://start" => "New Tab".to_string(),
+                "ixo://whats-new" => format!(
+                    "What's New in Ixo v{}",
+                    crate::browser::updater::CURRENT_VERSION
+                ),
+                "ixo://settings" => "Settings".to_string(),
+                "ixo://downloads" => "Downloads".to_string(),
+                "ixo://extensions" => "Extensions".to_string(),
+                "ixo://history" => "History".to_string(),
+                _ => url.to_string(),
             };
         }
         let _ = self.tabs.switch_to_tab(id);
         self.url_input = format_display_url(url);
         self.suggest_open = false;
         self.viewport_focused = !is_internal_page(url);
+        if url == "ixo://whats-new" {
+            self.whats_new_anim = Some(Instant::now());
+        }
         self.split_focused = false;
         self.favicons.get_or_fetch(url);
         self.ensure_active_webview();
@@ -3153,6 +3260,57 @@ impl IxoApp {
         while let Ok((q, items)) = self.suggest_rx.try_recv() {
             if q == self.url_input.trim() && self.suggest_open {
                 self.suggest_web = items;
+            }
+        }
+        while let Ok(ev) = self.updater_rx.try_recv() {
+            use crate::browser::updater::{UpdateStatus, UpdaterEvent};
+            match ev {
+                UpdaterEvent::UpToDate { checked_at } => {
+                    self.update_status = UpdateStatus::UpToDate { checked_at };
+                    self.settings_status_toast = None;
+                }
+                UpdaterEvent::Available(info) => {
+                    self.update_status = UpdateStatus::Available(info);
+                    self.settings_status_toast = None;
+                }
+                UpdaterEvent::Progress {
+                    info,
+                    downloaded,
+                    total,
+                } => {
+                    self.update_status = UpdateStatus::Downloading {
+                        info,
+                        downloaded,
+                        total,
+                    };
+                    self.settings_status_toast = None;
+                }
+                UpdaterEvent::Verifying { version } => {
+                    self.update_status = UpdateStatus::Verifying { version };
+                    self.settings_status_toast = None;
+                }
+                UpdaterEvent::Ready(pending) => {
+                    let ver = pending.version.clone();
+                    self.update_status = UpdateStatus::Ready(pending);
+                    self.settings_status_toast = Some(format!(
+                        "Ixo v{ver} is ready (SHA-256 verified) — click Restart to Update."
+                    ));
+                }
+                UpdaterEvent::Error(err) => {
+                    let was_manual_check = matches!(
+                        self.update_status,
+                        UpdateStatus::Checking
+                            | UpdateStatus::Downloading { .. }
+                            | UpdateStatus::Verifying { .. }
+                    );
+                    if was_manual_check {
+                        self.settings_status_toast = Some(format!("Update error: {err}"));
+                        self.update_status = UpdateStatus::Error(err);
+                    } else {
+                        // Silent background startup check failure stays unobtrusive.
+                        self.update_status = UpdateStatus::Idle;
+                    }
+                }
             }
         }
         while let Ok(ev) = self.engine_rx.try_recv() {
