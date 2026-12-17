@@ -51,3 +51,4 @@ winresource = "0.1"
 
 [patch.crates-io]
 wgpu-hal = { path = "vendor/wgpu-hal" }
+winit = { path = "vendor/winit" }
