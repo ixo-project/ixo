@@ -640,7 +640,15 @@ wrap_app! {
                 if cfg.performance.hardware_acceleration
                     && std::env::var_os("IXO_SOFTWARE_RENDER").is_none()
                 {
+                    cmd.append_switch(Some(&CefString::from("ignore-gpu-blocklist")));
                     cmd.append_switch(Some(&CefString::from("enable-gpu-rasterization")));
+                    // Promote nested overflow:auto/scroll containers (e.g. chat rooms over
+                    // non-opaque backgrounds) to GPU-composited scroll layers even at 1.0x DPI,
+                    // preventing Blink from falling back to slow main-thread repaint scrolling.
+                    cmd.append_switch(Some(&CefString::from(
+                        "enable-prefer-compositing-to-lcd-text",
+                    )));
+                    #[cfg(not(target_os = "linux"))]
                     cmd.append_switch(Some(&CefString::from("enable-zero-copy")));
                 }
                 if cfg!(target_os = "linux") && !cef_sandbox_enabled() {
@@ -764,8 +772,6 @@ wrap_app! {
                 if !cfg.performance.hardware_acceleration {
                     cmd.append_switch(Some(&CefString::from("disable-gpu")));
                     cmd.append_switch(Some(&CefString::from("disable-gpu-compositing")));
-                } else {
-                    cmd.append_switch(Some(&CefString::from("enable-gpu-rasterization")));
                 }
                 if !cfg.downloads.open_pdf_internally {
                     cmd.append_switch(Some(&CefString::from("disable-pdf-extension")));

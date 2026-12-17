@@ -482,7 +482,13 @@ impl CefGpuPipeline {
                 if let Some(key) = dmabuf_key_for(&accel, desired_format) {
                     if let Some(existing) = self.tabs.get_mut(&tab_id) {
                         if let Some(hit_idx) = existing.dmabuf_ring.iter().position(|(k, _, _)| *k == key) {
-                            existing.active_dmabuf = Some(hit_idx);
+                            // True LRU: move hit slot to MRU back so active swapchain buffers are never evicted.
+                            let mru_idx = existing.dmabuf_ring.len() - 1;
+                            if hit_idx != mru_idx {
+                                let entry_item = existing.dmabuf_ring.remove(hit_idx);
+                                existing.dmabuf_ring.push(entry_item);
+                            }
+                            existing.active_dmabuf = Some(mru_idx);
                             existing.last_gen = gen;
                             existing.last_used = self.use_counter;
                             let dirty = existing.tex_size != (w, h)
@@ -534,7 +540,8 @@ impl CefGpuPipeline {
                                 });
                                 if existing.tex_size != (w, h) {
                                     existing.dmabuf_ring.clear();
-                                } else if existing.dmabuf_ring.len() >= 12 {
+                                } else if existing.dmabuf_ring.len() >= 24 {
+                                    // Evict least-recently-used buffer at index 0.
                                     existing.dmabuf_ring.remove(0);
                                 }
                                 existing.dmabuf_ring.push((key, tex, bg));
@@ -1360,13 +1367,13 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                         }
                     }
                     if state.smooth_rem_x != 0.0 || state.smooth_rem_y != 0.0 {
-                        state.active_until = Some(now + std::time::Duration::from_millis(260));
-                        crate::engine::extend_fast_draw_until(240);
+                        state.active_until = Some(now + std::time::Duration::from_millis(240));
+                        crate::engine::extend_fast_draw_until(260);
                         request_redraw = true;
                     } else {
                         state.last_smooth_step = None;
-                        state.active_until = Some(now + std::time::Duration::from_millis(160));
-                        crate::engine::extend_fast_draw_until(140);
+                        state.active_until = Some(now + std::time::Duration::from_millis(140));
+                        crate::engine::extend_fast_draw_until(160);
                         request_redraw = true;
                     }
                 }
