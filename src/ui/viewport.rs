@@ -987,10 +987,19 @@ fn drop_point(bounds: Rectangle, _cursor: mouse::Cursor) -> Option<(i32, i32)> {
 }
 
 #[cfg(not(windows))]
-fn drop_point(bounds: Rectangle, cursor: mouse::Cursor) -> Option<(i32, i32)> {
-    cursor
-        .position_in(bounds)
-        .map(|p| (p.x.round() as i32, p.y.round() as i32))
+fn drop_point(bounds: Rectangle, cursor: mouse::Cursor, last_pos: (i32, i32)) -> Option<(i32, i32)> {
+    if let Some(p) = cursor.position_in(bounds) {
+        return Some((p.x.round() as i32, p.y.round() as i32));
+    }
+    // Wayland suppresses wl_pointer::motion during external OS drag-and-drop sessions,
+    // so cursor.position_in(bounds) is None. Fall back to last known viewport cursor or center.
+    let bw = bounds.width.round().max(1.0) as i32;
+    let bh = bounds.height.round().max(1.0) as i32;
+    if last_pos.0 > 0 && last_pos.0 < bw && last_pos.1 > 0 && last_pos.1 < bh {
+        Some(last_pos)
+    } else {
+        Some((bw / 2, bh / 2))
+    }
 }
 
 pub struct ViewportState {
@@ -1005,8 +1014,9 @@ pub struct ViewportState {
     last_drawn_gen: u64,
     last_gen_at: Option<std::time::Instant>,
     active_until: Option<std::time::Instant>,
-    drop_hovered: usize,
+    drop_hovered: std::collections::HashSet<std::path::PathBuf>,
     drop_files: Vec<std::path::PathBuf>,
+    drop_batch_at: Option<std::time::Instant>,
     pending_drop: Option<(std::time::Instant, i32, i32)>,
 }
 
@@ -1024,8 +1034,9 @@ impl Default for ViewportState {
             last_drawn_gen: 0,
             last_gen_at: None,
             active_until: None,
-            drop_hovered: 0,
+            drop_hovered: std::collections::HashSet::new(),
             drop_files: Vec::new(),
+            drop_batch_at: None,
             pending_drop: None,
         }
     }
@@ -1223,6 +1234,22 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
         match event {
             Event::Window(window::Event::RedrawRequested(_)) => {
                 crate::engine::pump_cef_burst();
+                if let Some(batch_at) = state.drop_batch_at {
+                    if !state.drop_files.is_empty() && batch_at.elapsed().as_millis() >= 40 {
+                        let files = std::mem::take(&mut state.drop_files);
+                        state.drop_hovered.clear();
+                        state.drop_batch_at = None;
+                        #[cfg(windows)]
+                        let pt = drop_point(bounds, cursor);
+                        #[cfg(not(windows))]
+                        let pt = drop_point(bounds, cursor, state.last_pos);
+                        if let (Some(di), Some((x, y))) = (&self.direct_input, pt) {
+                            di.drag_files_enter(x, y, &files);
+                            state.pending_drop = Some((std::time::Instant::now(), x, y));
+                        }
+                    }
+                    request_redraw = true;
+                }
                 if let Some((at, x, y)) = state.pending_drop {
                     if at.elapsed().as_millis() >= 150 {
                         state.pending_drop = None;
@@ -1252,24 +1279,39 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                     state.active_until = None;
                 }
             }
-            Event::Window(window::Event::FileHovered(_)) => {
-                state.drop_hovered += 1;
+            Event::Window(window::Event::FileHovered(path)) => {
+                if !path.as_os_str().is_empty() {
+                    state.drop_hovered.insert(path.clone());
+                }
             }
             Event::Window(window::Event::FilesHoveredLeft) => {
-                state.drop_hovered = 0;
+                state.drop_hovered.clear();
                 state.drop_files.clear();
+                state.drop_batch_at = None;
             }
             Event::Window(window::Event::FileDropped(path)) => {
-                state.drop_files.push(path.clone());
-                if state.drop_files.len() >= state.drop_hovered {
+                if !path.as_os_str().is_empty() && !state.drop_files.contains(path) {
+                    state.drop_files.push(path.clone());
+                }
+                let expected = state.drop_hovered.len().max(1);
+                if state.drop_files.len() >= expected {
                     let files = std::mem::take(&mut state.drop_files);
-                    state.drop_hovered = 0;
-                    if let (Some(di), Some((x, y))) = (&self.direct_input, drop_point(bounds, cursor)) {
+                    state.drop_hovered.clear();
+                    state.drop_batch_at = None;
+                    #[cfg(windows)]
+                    let pt = drop_point(bounds, cursor);
+                    #[cfg(not(windows))]
+                    let pt = drop_point(bounds, cursor, state.last_pos);
+                    if let (Some(di), Some((x, y))) = (&self.direct_input, pt) {
                         di.drag_files_enter(x, y, &files);
                         state.pending_drop = Some((std::time::Instant::now(), x, y));
                         request_redraw = true;
                         captured = true;
                     }
+                } else {
+                    state.drop_batch_at = Some(std::time::Instant::now());
+                    request_redraw = true;
+                    captured = true;
                 }
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
