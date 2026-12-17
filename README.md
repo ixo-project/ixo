@@ -114,7 +114,7 @@ Measured on Windows 11 (RTX 3050 Laptop GPU, 1920×1080 @ 144 Hz, CPU seconds pe
 
 - **Chromium Engine Baseline:** Because Ixo renders webpages with CEF (Chromium 158), a single heavy web app still uses standard Chromium renderer memory. Ixo's RAM advantage comes from its pure-Rust UI, strict renderer caps, `was_hidden` background pausing, and automatic 0 MB tab hibernation across many open tabs.
 - **Zero-Copy Driver Sensitivity:** True zero-copy GPU texture sharing depends on OS/GPU drivers (Vulkan DMA-BUF on Linux, DX12 on Windows, Metal on macOS). If a specific GPU driver exhibits flicker or a blank viewport, switch to **Compatibility Mode** in `ixo://settings` (or launch with `IXO_ZERO_COPY=0`).
-- **Proprietary Video Codecs:** The stock CEF build has no H.264, AAC, or HEVC decoders. YouTube (VP9/AV1 + Opus) plays, but many movie and anime streaming sites that serve H.264/AAC over HLS do not, and neither do some WhatsApp Web videos. Fixing this needs a CEF build with `proprietary_codecs=true`, which is planned.
+- **Media Codecs & DRM:** Official release packages ship with a CEF 158 build compiled with `proprietary_codecs=true` and `ffmpeg_branding="Chrome"` (H.264, AAC, HEVC, MP4, HLS/MSE playback work across web video players and messaging apps). DRM-protected streaming (Widevine CDM) is not bundled in the installer due to third-party licensing restrictions.
 - **Chrome Extension UI:** Extension toolbar icons and popups are not shown yet, and the Web Store "Add to Chrome" button does not work. Install by pasting the Web Store link in `ixo://extensions`.
 - **Unsigned Community Binaries:** Release binaries are not yet signed with paid Windows EV/OV or Apple Developer ID certificates, so Windows SmartScreen or macOS Gatekeeper may show a first-run warning. Every release includes a `SHA256SUMS.txt` checksum file.
 
@@ -164,13 +164,14 @@ Download the latest release for your OS from [GitHub Releases](https://github.co
 
 - **Rust** stable toolchain (`rustup`, Rust 1.88+)
 - **Linux system libraries:** `libxkbcommon-dev`, `libwayland-dev`, `libvulkan-dev`, `libnss3`, `libnspr4`, `libatk1.0-0`, `libatk-bridge2.0-0`, `libcups2`, `libdrm2`, `libgbm1`, `libasound2`
-- **CEF SDK:** Automatically downloaded on build or pointed to via `CEF_PATH` (e.g. `~/.local/share/cef`)
+- **CEF SDK:** Run `python3 scripts/fetch-cef-codecs.py` once to download and verify the SHA-256 pinned CEF 158 SDK with proprietary codecs (H.264/AAC/HEVC) into `.cef-sdk/`, or let `cargo build` auto-download the stock CEF SDK.
 
 ### Build & Test
 
 ```bash
 git clone https://github.com/ryhndastra/ixo.git
 cd ixo
+python3 scripts/fetch-cef-codecs.py
 cargo test --locked
 cargo build --release --locked
 ```
@@ -191,6 +192,8 @@ src/
 ├── tab/               # Tab manager, 9 lazy Spaces, auto-hibernate, audio guard & Glance promotion
 └── ui/                # Iced 0.14 UI modules (chrome, startpage, overlays, Command Palette, Eco Dashboard, viewport)
 vendor/wgpu-hal/       # Minimal wgpu-hal 27 patch enabling Vulkan DMA-BUF DRM modifiers
+vendor/winit/          # Minimal winit 0.30 patch adding native Wayland wl_data_device file drag-and-drop
+scripts/               # Cross-platform SHA-256 verified CEF proprietary-codecs SDK fetcher
 packaging/             # Clean-room Linux (.rpm/.deb/.tar.gz/.AppImage), Windows (Inno Setup), macOS (.dmg)
 ```
 
