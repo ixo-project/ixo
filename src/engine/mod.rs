@@ -22,7 +22,7 @@ use cef::{
     wrap_request_handler, wrap_resource_request_handler, wrap_task, AcceleratedPaintInfo, App,
     BeforeDownloadCallback, Browser,
     BrowserSettings, Callback, CefString, CefStringList, Client, CommandLine, ContextMenuHandler,
-    ContextMenuParams, DialogHandler, DisplayHandler, DragOperationsMask, DownloadHandler, DownloadItem, DownloadItemCallback, Frame,
+    ContextMenuParams, CursorInfo, CursorType, DialogHandler, DisplayHandler, DragOperationsMask, DownloadHandler, DownloadItem, DownloadItemCallback, Frame,
     FileDialogCallback, FileDialogMode, ImplApp, ImplBeforeDownloadCallback, ImplBrowser, ImplBrowserHost, ImplClient, ImplCommandLine,
     ImplContextMenuHandler, ImplContextMenuParams, ImplCookieManager, ImplDialogHandler,
     ImplDisplayHandler, ImplDragData, ImplFileDialogCallback,
@@ -1252,6 +1252,80 @@ static CEF_FRAME_GEN: AtomicU64 = AtomicU64::new(0);
 static CEF_PAINT_COUNT: AtomicU64 = AtomicU64::new(0);
 static FAST_DRAW_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 static ENGINE_EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
+static WEB_CURSOR_KIND: AtomicU8 = AtomicU8::new(0);
+
+#[cfg(target_os = "windows")]
+type CefCursorHandleArg = cef::sys::HCURSOR;
+#[cfg(target_os = "macos")]
+type CefCursorHandleArg = *mut u8;
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+type CefCursorHandleArg = ::std::os::raw::c_ulong;
+
+fn cef_cursor_to_code(ct: cef::sys::cef_cursor_type_t) -> u8 {
+    use cef::sys::cef_cursor_type_t as C;
+    match ct {
+        C::CT_HAND => 1,
+        C::CT_IBEAM | C::CT_VERTICALTEXT => 2,
+        C::CT_CROSS => 3,
+        C::CT_GRAB => 4,
+        C::CT_GRABBING => 5,
+        C::CT_MOVE | C::CT_MIDDLEPANNING | C::CT_MIDDLE_PANNING_VERTICAL | C::CT_MIDDLE_PANNING_HORIZONTAL => 6,
+        C::CT_WAIT => 7,
+        C::CT_PROGRESS => 8,
+        C::CT_NOTALLOWED => 9,
+        C::CT_NODROP => 10,
+        C::CT_HELP => 11,
+        C::CT_CELL => 12,
+        C::CT_CONTEXTMENU => 13,
+        C::CT_ALIAS => 14,
+        C::CT_COPY => 15,
+        C::CT_NONE => 16,
+        C::CT_ZOOMIN => 17,
+        C::CT_ZOOMOUT => 18,
+        C::CT_EASTWESTRESIZE | C::CT_EASTRESIZE | C::CT_WESTRESIZE => 19,
+        C::CT_NORTHSOUTHRESIZE | C::CT_NORTHRESIZE | C::CT_SOUTHRESIZE => 20,
+        C::CT_NORTHEASTSOUTHWESTRESIZE | C::CT_NORTHEASTRESIZE | C::CT_SOUTHWESTRESIZE => 21,
+        C::CT_NORTHWESTSOUTHEASTRESIZE | C::CT_NORTHWESTRESIZE | C::CT_SOUTHEASTRESIZE => 22,
+        C::CT_COLUMNRESIZE => 23,
+        C::CT_ROWRESIZE => 24,
+        _ => 0,
+    }
+}
+
+pub fn current_web_cursor() -> iced::mouse::Interaction {
+    use iced::mouse::Interaction as I;
+    match WEB_CURSOR_KIND.load(Ordering::Relaxed) {
+        1 => I::Pointer,
+        2 => I::Text,
+        3 => I::Crosshair,
+        4 => I::Grab,
+        5 => I::Grabbing,
+        6 => I::Move,
+        7 => I::Wait,
+        8 => I::Progress,
+        9 => I::NotAllowed,
+        10 => I::NoDrop,
+        11 => I::Help,
+        12 => I::Cell,
+        13 => I::ContextMenu,
+        14 => I::Alias,
+        15 => I::Copy,
+        16 => I::Hidden,
+        17 => I::ZoomIn,
+        18 => I::ZoomOut,
+        19 => I::ResizingHorizontally,
+        20 => I::ResizingVertically,
+        21 => I::ResizingDiagonallyUp,
+        22 => I::ResizingDiagonallyDown,
+        23 => I::ResizingColumn,
+        24 => I::ResizingRow,
+        _ => I::Idle,
+    }
+}
+
+pub fn reset_web_cursor() {
+    WEB_CURSOR_KIND.store(0, Ordering::Relaxed);
+}
 
 #[inline]
 fn monotonic_ms() -> u64 {
@@ -1433,6 +1507,21 @@ wrap_display_handler! {
                 tab_id: self.tab_id,
                 fullscreen: fullscreen != 0,
             });
+        }
+
+        fn on_cursor_change(
+            &self,
+            _browser: Option<&mut Browser>,
+            _cursor: CefCursorHandleArg,
+            type_: CursorType,
+            _custom_cursor_info: Option<&CursorInfo>,
+        ) -> c_int {
+            let code = cef_cursor_to_code(*type_.as_ref());
+            if WEB_CURSOR_KIND.swap(code, Ordering::Relaxed) != code {
+                FRAME_READY.store(true, Ordering::Release);
+                FRAME_WAKER.wake();
+            }
+            1
         }
 
         fn on_favicon_urlchange(

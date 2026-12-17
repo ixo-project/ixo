@@ -1240,6 +1240,20 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
         match event {
             Event::Window(window::Event::RedrawRequested(_)) => {
                 crate::engine::pump_cef_burst();
+                if state.cursor_in && !state.dragging_files && state.last_pos != state.last_sent_pos {
+                    let (x, y) = state.last_pos;
+                    state.last_sent_pos = (x, y);
+                    state.last_move_sent = Some(std::time::Instant::now());
+                    if let Some(ref di) = self.direct_input {
+                        di.send_mouse_move(x, y, self.cef_modifiers, false);
+                    } else {
+                        pending.push(ViewportInput::MouseMove {
+                            x,
+                            y,
+                            leave: false,
+                        });
+                    }
+                }
                 if let Some(batch_at) = state.drop_batch_at {
                     if !state.drop_files.is_empty() && batch_at.elapsed().as_millis() >= 25 {
                         let files = std::mem::take(&mut state.drop_files);
@@ -1393,6 +1407,7 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                         if let Some(prev) = state.last_move_sent {
                             if std::time::Instant::now().duration_since(prev).as_millis() < 8 {
                                 state.last_pos = (x, y);
+                                request_redraw = true;
                                 true
                             } else {
                                 false
@@ -1421,6 +1436,7 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                 } else if state.cursor_in {
                     state.cursor_in = false;
                     state.last_sent_pos = (-1, -1);
+                    crate::engine::reset_web_cursor();
                     let (x, y) = state.last_pos;
                     if let Some(ref di) = self.direct_input {
                         di.send_mouse_move(x, y, self.cef_modifiers, true);
@@ -1436,6 +1452,8 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
             Event::Mouse(mouse::Event::CursorLeft) => {
                 if state.cursor_in {
                     state.cursor_in = false;
+                    state.last_sent_pos = (-1, -1);
+                    crate::engine::reset_web_cursor();
                     let (x, y) = state.last_pos;
                     if let Some(ref di) = self.direct_input {
                         di.send_mouse_move(x, y, self.cef_modifiers, true);
@@ -1691,7 +1709,7 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
         if cursor.is_over(bounds) {
-            mouse::Interaction::Idle
+            crate::engine::current_web_cursor()
         } else {
             mouse::Interaction::None
         }
