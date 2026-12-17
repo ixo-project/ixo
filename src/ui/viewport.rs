@@ -1014,10 +1014,13 @@ pub struct ViewportState {
     last_drawn_gen: u64,
     last_gen_at: Option<std::time::Instant>,
     active_until: Option<std::time::Instant>,
+    dragging_files: bool,
+    drag_enter_sent: bool,
+    last_drag_over_sent: Option<std::time::Instant>,
     drop_hovered: std::collections::HashSet<std::path::PathBuf>,
     drop_files: Vec<std::path::PathBuf>,
     drop_batch_at: Option<std::time::Instant>,
-    pending_drop: Option<(std::time::Instant, i32, i32)>,
+    pending_drop: Option<(std::time::Instant, i32, i32, bool)>,
 }
 
 impl Default for ViewportState {
@@ -1034,6 +1037,9 @@ impl Default for ViewportState {
             last_drawn_gen: 0,
             last_gen_at: None,
             active_until: None,
+            dragging_files: false,
+            drag_enter_sent: false,
+            last_drag_over_sent: None,
             drop_hovered: std::collections::HashSet::new(),
             drop_files: Vec::new(),
             drop_batch_at: None,
@@ -1245,14 +1251,22 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                         let pt = drop_point(bounds, cursor, state.last_pos);
                         if let (Some(di), Some((x, y))) = (&self.direct_input, pt) {
                             di.drag_files_enter(x, y, &files);
-                            state.pending_drop = Some((std::time::Instant::now(), x, y));
+                            state.pending_drop = Some((std::time::Instant::now(), x, y, false));
                         }
                     }
                     request_redraw = true;
                 }
-                if let Some((at, x, y)) = state.pending_drop {
-                    if at.elapsed().as_millis() >= 150 {
+                if let Some((at, x, y, ref mut over_sent)) = state.pending_drop {
+                    let elapsed = at.elapsed().as_millis();
+                    if !*over_sent && elapsed >= 60 {
+                        *over_sent = true;
+                        if let Some(ref di) = self.direct_input {
+                            di.drag_files_over(x, y);
+                        }
+                    } else if *over_sent && elapsed >= 130 {
                         state.pending_drop = None;
+                        state.dragging_files = false;
+                        state.drag_enter_sent = false;
                         if let Some(ref di) = self.direct_input {
                             di.drag_files_drop(x, y);
                         }
@@ -1280,14 +1294,37 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                 }
             }
             Event::Window(window::Event::FileHovered(path)) => {
+                state.dragging_files = true;
                 if !path.as_os_str().is_empty() {
                     state.drop_hovered.insert(path.clone());
                 }
+                if !state.drag_enter_sent {
+                    if let (Some(di), Some(pos)) = (&self.direct_input, cursor.position_in(bounds)) {
+                        let x = pos.x.round() as i32;
+                        let y = pos.y.round() as i32;
+                        state.last_pos = (x, y);
+                        let hovered: Vec<std::path::PathBuf> =
+                            state.drop_hovered.iter().cloned().collect();
+                        di.drag_files_enter(x, y, &hovered);
+                        state.drag_enter_sent = true;
+                        state.last_drag_over_sent = Some(std::time::Instant::now());
+                        request_redraw = true;
+                    }
+                }
             }
             Event::Window(window::Event::FilesHoveredLeft) => {
+                if state.drag_enter_sent {
+                    if let Some(ref di) = self.direct_input {
+                        di.drag_files_leave();
+                    }
+                }
+                state.dragging_files = false;
+                state.drag_enter_sent = false;
+                state.last_drag_over_sent = None;
                 state.drop_hovered.clear();
                 state.drop_files.clear();
                 state.drop_batch_at = None;
+                state.pending_drop = None;
             }
             Event::Window(window::Event::FileDropped(path)) => {
                 if !path.as_os_str().is_empty() && !state.drop_files.contains(path) {
@@ -1303,7 +1340,7 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                     let pt = drop_point(bounds, cursor, state.last_pos);
                     if let (Some(di), Some((x, y))) = (&self.direct_input, pt) {
                         di.drag_files_enter(x, y, &files);
-                        state.pending_drop = Some((std::time::Instant::now(), x, y));
+                        state.pending_drop = Some((std::time::Instant::now(), x, y, false));
                         request_redraw = true;
                         captured = true;
                     }
@@ -1314,7 +1351,40 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                 }
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                if let Some(pos) = cursor.position_in(bounds) {
+                if state.dragging_files {
+                    if let Some(pos) = cursor.position_in(bounds) {
+                        let x = pos.x.round() as i32;
+                        let y = pos.y.round() as i32;
+                        state.last_pos = (x, y);
+                        let now = std::time::Instant::now();
+                        if !state.drag_enter_sent {
+                            if let Some(ref di) = self.direct_input {
+                                let hovered: Vec<std::path::PathBuf> =
+                                    state.drop_hovered.iter().cloned().collect();
+                                di.drag_files_enter(x, y, &hovered);
+                                state.drag_enter_sent = true;
+                                state.last_drag_over_sent = Some(now);
+                                request_redraw = true;
+                            }
+                        } else if state
+                            .last_drag_over_sent
+                            .map(|prev| now.duration_since(prev).as_millis() >= 16)
+                            .unwrap_or(true)
+                        {
+                            if let Some(ref di) = self.direct_input {
+                                di.drag_files_over(x, y);
+                                state.last_drag_over_sent = Some(now);
+                                request_redraw = true;
+                            }
+                        }
+                    } else if state.drag_enter_sent {
+                        if let Some(ref di) = self.direct_input {
+                            di.drag_files_leave();
+                        }
+                        state.drag_enter_sent = false;
+                        state.last_drag_over_sent = None;
+                    }
+                } else if let Some(pos) = cursor.position_in(bounds) {
                     let x = pos.x.round() as i32;
                     let y = pos.y.round() as i32;
                     let skip = if state.cursor_in && state.last_sent_pos == (x, y) {

@@ -1184,7 +1184,11 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
     settings.persist_session_cookies = 1;
     settings.remote_debugging_port = cdp as i32;
     settings.background_color = 0xFF0E1117;
-    settings.log_severity = LogSeverity::WARNING;
+    settings.log_severity = if debug_media_enabled() {
+        LogSeverity::INFO
+    } else {
+        LogSeverity::WARNING
+    };
     settings.root_cache_path = CefString::from(profile_str.as_str());
     settings.cache_path = CefString::from(profile_str.as_str());
 
@@ -3395,30 +3399,72 @@ impl DirectInputHandle {
     pub fn drag_files_enter(&self, x: i32, y: i32, paths: &[std::path::PathBuf]) {
         let Ok(guard) = self.browser.lock() else { return; };
         let Some(host) = guard.as_ref().and_then(|sb| sb.0.host()) else { return; };
-        let Some(mut data) = cef::drag_data_create() else { return; };
-        for path in paths {
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            data.add_file(
-                Some(&CefString::from(path.to_string_lossy().as_ref())),
-                Some(&CefString::from(name.as_str())),
-            );
-        }
-        let me = MouseEvent { x, y, modifiers: 0 };
-        let copy = DragOperationsMask::from(cef::sys::cef_drag_operations_mask_t::DRAG_OPERATION_COPY);
-        host.drag_target_drag_enter(Some(&mut data), Some(&me), copy);
-        host.drag_target_drag_over(Some(&me), copy);
+        let send_host = SendBrowserHost(host);
+        let paths_owned = paths.to_vec();
+        post_to_cef_ui(move || {
+            let Some(mut data) = cef::drag_data_create() else { return; };
+            if paths_owned.is_empty() {
+                let placeholder = std::env::temp_dir().join("ixo-dnd-file");
+                data.add_file(
+                    Some(&CefString::from(placeholder.to_string_lossy().as_ref())),
+                    Some(&CefString::from("file")),
+                );
+            } else {
+                for path in &paths_owned {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    data.add_file(
+                        Some(&CefString::from(path.to_string_lossy().as_ref())),
+                        Some(&CefString::from(name.as_str())),
+                    );
+                }
+            }
+            data.reset_file_contents();
+            if debug_media_enabled() {
+                eprintln!(
+                    "[ixo][dnd] drag_target_drag_enter ({x},{y}) files={}",
+                    paths_owned.len()
+                );
+            }
+            let me = MouseEvent { x, y, modifiers: 0 };
+            let ops =
+                DragOperationsMask::from(cef::sys::cef_drag_operations_mask_t::DRAG_OPERATION_EVERY);
+            send_host.0.drag_target_drag_enter(Some(&mut data), Some(&me), ops);
+            send_host.0.drag_target_drag_over(Some(&me), ops);
+        });
+    }
+
+    pub fn drag_files_over(&self, x: i32, y: i32) {
+        let Ok(guard) = self.browser.lock() else { return; };
+        let Some(host) = guard.as_ref().and_then(|sb| sb.0.host()) else { return; };
+        let send_host = SendBrowserHost(host);
+        post_to_cef_ui(move || {
+            let me = MouseEvent { x, y, modifiers: 0 };
+            let ops =
+                DragOperationsMask::from(cef::sys::cef_drag_operations_mask_t::DRAG_OPERATION_EVERY);
+            send_host.0.drag_target_drag_over(Some(&me), ops);
+        });
+    }
+
+    pub fn drag_files_leave(&self) {
+        let Ok(guard) = self.browser.lock() else { return; };
+        let Some(host) = guard.as_ref().and_then(|sb| sb.0.host()) else { return; };
+        let send_host = SendBrowserHost(host);
+        post_to_cef_ui(move || {
+            send_host.0.drag_target_drag_leave();
+        });
     }
 
     pub fn drag_files_drop(&self, x: i32, y: i32) {
         let Ok(guard) = self.browser.lock() else { return; };
         let Some(host) = guard.as_ref().and_then(|sb| sb.0.host()) else { return; };
-        let me = MouseEvent { x, y, modifiers: 0 };
-        let copy = DragOperationsMask::from(cef::sys::cef_drag_operations_mask_t::DRAG_OPERATION_COPY);
-        host.drag_target_drag_over(Some(&me), copy);
-        host.drag_target_drop(Some(&me));
+        let send_host = SendBrowserHost(host);
+        post_to_cef_ui(move || {
+            let me = MouseEvent { x, y, modifiers: 0 };
+            send_host.0.drag_target_drop(Some(&me));
+        });
     }
 }
 
