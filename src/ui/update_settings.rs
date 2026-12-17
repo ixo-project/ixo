@@ -46,6 +46,102 @@ impl IxoApp {
                 let _ = self.config.save();
                 Task::none()
             }
+            Message::SettingAutoCheckUpdates(v) => {
+                self.config.general.auto_check_updates = v;
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::SettingAutoDownloadUpdates(v) => {
+                self.config.general.auto_download_updates = v;
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::UpdaterCheckNow => {
+                self.app_menu_open = false;
+                let on_settings = self
+                    .tabs
+                    .active_tab()
+                    .map(|t| t.url == "ixo://settings")
+                    .unwrap_or(false);
+                self.settings_category = SettingsCategory::HomeStartup;
+                if !on_settings {
+                    self.settings_is_default_browser = check_is_default_browser();
+                    self.open_tab_with_url("ixo://settings");
+                }
+                if !self.update_status.is_busy() {
+                    self.update_status = crate::browser::updater::UpdateStatus::Checking;
+                    self.settings_status_toast =
+                        Some("Checking GitHub Releases for updates...".to_string());
+                    crate::browser::updater::spawn_check_thread(
+                        self.config.general.auto_download_updates,
+                        std::time::Duration::ZERO,
+                        self.updater_tx.clone(),
+                    );
+                }
+                Task::none()
+            }
+            Message::UpdaterDownloadNow => {
+                self.app_menu_open = false;
+                if let Some(info) = self.update_status.available_info().cloned() {
+                    let total = info.asset.size;
+                    self.update_status = crate::browser::updater::UpdateStatus::Downloading {
+                        info: info.clone(),
+                        downloaded: 0,
+                        total,
+                    };
+                    crate::browser::updater::spawn_download_thread(info, self.updater_tx.clone());
+                }
+                Task::none()
+            }
+            Message::UpdaterApplyNow => {
+                self.app_menu_open = false;
+                if let Some(pending) = self.update_status.ready_update().cloned() {
+                    let ver = pending.version.clone();
+                    self.update_status = crate::browser::updater::UpdateStatus::Applying {
+                        version: ver.clone(),
+                    };
+                    match crate::browser::updater::launch_ready_update(&pending) {
+                        Ok(true) => {
+                            if self.config.privacy.clear_cookies_on_close {
+                                crate::engine::clear_all_cookies();
+                            }
+                            if self.config.downloads.clear_on_exit {
+                                self.downloads.clear_completed();
+                            } else {
+                                self.downloads.save();
+                            }
+                            self.save_session();
+                            return Ok(iced::exit());
+                        }
+                        Ok(false) => {
+                            self.update_status =
+                                crate::browser::updater::UpdateStatus::Ready(pending);
+                            self.settings_status_toast = Some(format!(
+                                "Opened verified v{ver} update folder for manual installation."
+                            ));
+                        }
+                        Err(err) => {
+                            self.update_status =
+                                crate::browser::updater::UpdateStatus::Error(err.clone());
+                            self.settings_status_toast = Some(format!("Update failed: {err}"));
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::UpdaterOpenReleaseNotes => {
+                self.app_menu_open = false;
+                let url = match &self.update_status {
+                    crate::browser::updater::UpdateStatus::Ready(p) => p.release_url.clone(),
+                    crate::browser::updater::UpdateStatus::Available(i)
+                    | crate::browser::updater::UpdateStatus::Downloading { info: i, .. } => {
+                        i.release_url.clone()
+                    }
+                    _ => "https://github.com/ryhndastra/ixo/releases/latest".to_string(),
+                };
+                self.open_tab_with_url(&url);
+                Task::none()
+            }
             Message::SettingShowBookmarksBar(v) => {
                 self.config.general.show_bookmarks_bar = v;
                 let _ = self.config.save();

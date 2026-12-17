@@ -676,6 +676,64 @@ impl IxoApp {
             true,
         );
 
+        let update_pill: Option<Element<'_, Message>> = match &self.update_status {
+            crate::browser::updater::UpdateStatus::Ready(pending) => {
+                let label = format!("Update v{}", pending.version);
+                Some(
+                    button(text(label).size(11.5).color(accent))
+                        .on_press(Message::ToggleAppMenu)
+                        .padding([3, 9])
+                        .style(move |_, status| button::Style {
+                            background: Some(Background::Color(Color::from_rgba(
+                                accent.r,
+                                accent.g,
+                                accent.b,
+                                if matches!(status, button::Status::Hovered) {
+                                    0.24
+                                } else {
+                                    0.15
+                                },
+                            ))),
+                            border: Border {
+                                color: Color::from_rgba(accent.r, accent.g, accent.b, 0.55),
+                                width: 1.0,
+                                radius: 999.0.into(),
+                            },
+                            ..button::Style::default()
+                        })
+                        .into(),
+                )
+            }
+            crate::browser::updater::UpdateStatus::Available(info) => {
+                let label = format!("v{}", info.version);
+                Some(
+                    button(text(label).size(11.0).color(accent))
+                        .on_press(Message::OpenInternalPage("ixo://settings".to_string()))
+                        .padding([3, 8])
+                        .style(move |_, status| button::Style {
+                            background: Some(Background::Color(Color::from_rgba(
+                                accent.r,
+                                accent.g,
+                                accent.b,
+                                if matches!(status, button::Status::Hovered) {
+                                    0.20
+                                } else {
+                                    0.11
+                                },
+                            ))),
+                            border: Border {
+                                color: Color::from_rgba(accent.r, accent.g, accent.b, 0.42),
+                                width: 1.0,
+                                radius: 999.0.into(),
+                            },
+                            ..button::Style::default()
+                        })
+                        .into(),
+                )
+            }
+            _ => None,
+        };
+
         let mut bar = row![
             Self::svg_btn(self.icons.sidebar.clone(), 16.0, Message::ToggleSidebar, true),
             Self::svg_btn(
@@ -713,12 +771,6 @@ impl IxoApp {
             drag_spacer_r,
             eco_btn,
             dl_btn,
-            Self::svg_btn(
-                self.icons.menu.clone(),
-                15.0,
-                Message::ToggleAppMenu,
-                true,
-            ),
         ]
         .spacing(4)
         .align_y(Alignment::Center)
@@ -737,6 +789,15 @@ impl IxoApp {
                 left: 8.0,
             }
         });
+        if let Some(pill) = update_pill {
+            bar = bar.push(pill);
+        }
+        bar = bar.push(Self::svg_btn(
+            self.icons.menu.clone(),
+            15.0,
+            Message::ToggleAppMenu,
+            true,
+        ));
 
         if !is_horizontal {
             bar = bar

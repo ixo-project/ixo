@@ -415,8 +415,8 @@ impl IxoApp {
 
         let sections: &[(&str, &str, SettingsCategory)] = &[
             (
-                "Home & Startup — Default Browser, Startup, Homepage, Wallpaper, Shortcuts",
-                "default browser restore session bookmarks toolbar homepage new tab wallpaper logo search bar shortcuts rows recent activity",
+                "Home & Startup — Updates, Default Browser, Startup, Homepage, Wallpaper, Shortcuts",
+                "update updates auto updater version release upgrade check restart default browser restore session bookmarks toolbar homepage new tab wallpaper logo search bar shortcuts rows recent activity",
                 SettingsCategory::HomeStartup,
             ),
             (
@@ -759,8 +759,11 @@ impl IxoApp {
 
         let rows_val = self.config.startpage.shortcut_rows;
 
+        let update_card = self.view_settings_updates_card(p, accent);
+
         column![
             text("Home & Startup").size(22).color(p.text),
+            update_card,
             self.settings_card(
                 "Default Browser",
                 container(
@@ -911,6 +914,187 @@ impl IxoApp {
         ]
         .spacing(14)
         .into()
+    }
+
+    fn view_settings_updates_card(&self, p: UiPalette, accent: Color) -> Element<'_, Message> {
+        use crate::browser::updater::{UpdateStatus, CURRENT_VERSION};
+
+        let (status_title, status_sub, status_color, primary_action, show_notes) =
+            match &self.update_status {
+                UpdateStatus::Idle => (
+                    format!("Ixo Browser v{CURRENT_VERSION}"),
+                    "Checks official GitHub Releases with mandatory SHA-256 verification."
+                        .to_string(),
+                    p.text_muted,
+                    Some(("Check for Updates".to_string(), Message::UpdaterCheckNow, false)),
+                    false,
+                ),
+                UpdateStatus::Checking => (
+                    format!("Ixo Browser v{CURRENT_VERSION}"),
+                    "Checking GitHub Releases for updates...".to_string(),
+                    accent,
+                    None,
+                    false,
+                ),
+                UpdateStatus::UpToDate { checked_at } => (
+                    format!("Ixo v{CURRENT_VERSION} is up to date"),
+                    format!("Last checked at {checked_at} via official GitHub Releases."),
+                    Color::from_rgb8(0x22, 0xc5, 0x5e),
+                    Some(("Check Again".to_string(), Message::UpdaterCheckNow, false)),
+                    false,
+                ),
+                UpdateStatus::Available(info) => (
+                    format!("Update available: Ixo v{}", info.version),
+                    format!(
+                        "{} ({}) — SHA-256 verified before install.",
+                        info.asset.name,
+                        crate::storage::format_bytes(info.asset.size)
+                    ),
+                    accent,
+                    Some((
+                        format!("Download v{}", info.version),
+                        Message::UpdaterDownloadNow,
+                        true,
+                    )),
+                    true,
+                ),
+                UpdateStatus::Downloading {
+                    info,
+                    downloaded,
+                    total,
+                } => {
+                    let progress = if *total > 0 {
+                        let pct = ((*downloaded as f64 / *total as f64) * 100.0).min(100.0);
+                        format!(
+                            "Downloading v{} — {:.0}% ({} / {})",
+                            info.version,
+                            pct,
+                            crate::storage::format_bytes(*downloaded),
+                            crate::storage::format_bytes(*total)
+                        )
+                    } else {
+                        format!(
+                            "Downloading v{} — {}",
+                            info.version,
+                            crate::storage::format_bytes(*downloaded)
+                        )
+                    };
+                    (
+                        format!("Updating to Ixo v{}...", info.version),
+                        progress,
+                        accent,
+                        None,
+                        true,
+                    )
+                }
+                UpdateStatus::Verifying { version } => (
+                    format!("Verifying Ixo v{version}..."),
+                    "Checking cryptographic SHA-256 checksum before staging.".to_string(),
+                    accent,
+                    None,
+                    false,
+                ),
+                UpdateStatus::Ready(pending) => (
+                    format!("Ixo v{} is ready to install", pending.version),
+                    format!(
+                        "Verified via SHA-256 ({}). Click Restart to apply and keep all your tabs & data.",
+                        pending.install_kind.label()
+                    ),
+                    accent,
+                    Some((
+                        format!("Restart to Update (v{})", pending.version),
+                        Message::UpdaterApplyNow,
+                        true,
+                    )),
+                    true,
+                ),
+                UpdateStatus::Applying { version } => (
+                    format!("Applying Ixo v{version}..."),
+                    "Closing browser cleanly to install update and relaunch.".to_string(),
+                    accent,
+                    None,
+                    false,
+                ),
+                UpdateStatus::Error(err) => (
+                    format!("Ixo Browser v{CURRENT_VERSION} — Update Check Failed"),
+                    err.clone(),
+                    Color::from_rgb8(0xf8, 0x71, 0x71),
+                    Some(("Retry".to_string(), Message::UpdaterCheckNow, false)),
+                    false,
+                ),
+            };
+
+        let mut actions_row = row![].spacing(8).align_y(Alignment::Center);
+        if show_notes {
+            actions_row = actions_row.push(
+                button(text("Release Notes").size(12).color(p.text_muted))
+                    .on_press(Message::UpdaterOpenReleaseNotes)
+                    .padding([7, 12])
+                    .style(subtle_btn_style(p, 8.0)),
+            );
+        }
+        if let Some((lbl, msg, is_primary)) = primary_action {
+            if is_primary {
+                actions_row = actions_row.push(
+                    button(text(lbl).size(12.5).color(Color::BLACK))
+                        .on_press(msg)
+                        .padding([8, 16])
+                        .style(move |_, status| Self::themed_accent_btn_style(accent, status, 8.0)),
+                );
+            } else {
+                actions_row = actions_row.push(
+                    button(text(lbl).size(12.5).color(p.text))
+                        .on_press(msg)
+                        .padding([7, 14])
+                        .style(subtle_btn_style(p, 8.0)),
+                );
+            }
+        }
+
+        let status_banner = container(
+            row![
+                column![
+                    text(status_title).size(13.5).color(p.text),
+                    text(status_sub).size(11.5).color(status_color),
+                ]
+                .spacing(3)
+                .width(Length::Fill),
+                actions_row,
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        )
+        .padding([12, 14])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.card)),
+            border: Border {
+                color: p.border,
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+        self.settings_card(
+            "Ixo Updates",
+            column![
+                status_banner,
+                self.toggle_row(
+                    "Automatically check for updates on startup",
+                    "Runs a lightweight one-shot check in the background (0 MB idle RAM)",
+                    self.config.general.auto_check_updates,
+                    Message::SettingAutoCheckUpdates,
+                ),
+                self.toggle_row(
+                    "Download updates automatically in the background",
+                    "Streams & SHA-256 verifies new versions silently so you only click Restart to Update",
+                    self.config.general.auto_download_updates,
+                    Message::SettingAutoDownloadUpdates,
+                ),
+            ]
+            .spacing(12)
+            .into(),
+        )
     }
 
     fn view_settings_search(&self) -> Element<'_, Message> {

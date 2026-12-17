@@ -3060,6 +3060,12 @@ impl IxoApp {
                 Message::OpenInternalPage("ixo://settings".to_string()),
             ),
             (
+                "Check for Updates",
+                "Check GitHub Releases for a newer Ixo version",
+                "",
+                Message::UpdaterCheckNow,
+            ),
+            (
                 "Developer Tools",
                 "Inspect active webpage",
                 "F12",

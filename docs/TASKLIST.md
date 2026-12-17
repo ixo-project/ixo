@@ -327,3 +327,19 @@
   - [x] Fuzzy-search across open tabs, bookmarks, history, workspaces, Web Panels, and built-in actions (`Sleep Idle Tabs`, `Toggle Reader Mode`, `Open Extensions`, `Free RAM Now`, `New Workspace`, etc.)
 - [x] **24.2 — Keyboard Navigation & Instant Execution**
   - [x] Add `↑`/`↓`/`Enter`/`Esc` keyboard navigation with crisp category badges and shortcut hints
+
+---
+
+### Phase 25: Built-in Chrome-Style Auto-Updater
+> **Goal:** Zero-hosting-cost, SHA-256 verified in-app auto-updater powered by GitHub Releases across Windows, Linux, and macOS with 0 MB idle RAM overhead.
+
+- [x] **25.1 — Core Updater Engine & Streaming SHA-256 Verifier (`src/browser/updater.rs`)**
+  - [x] SemVer parser/comparator and dual-source GitHub Releases resolver (`latest.json` primary + GitHub API + `SHA256SUMS.txt` fallback) with strict HTTPS origin validation
+  - [x] Streaming 64 KB chunk downloader with live progress, FIPS 180-4 SHA-256 verification, stale installer cleanup, and per-OS install-kind detection (Windows Inno Setup / Portable ZIP, Linux `.deb` / `.rpm` / `.tar.gz` / AppImage, macOS `.dmg`)
+  - [x] Detached apply-and-relaunch flow across Windows, Linux, and macOS
+- [x] **25.2 — Chrome-Style UI, Background Check & Settings Controls**
+  - [x] Add `auto_check_updates` & `auto_download_updates` toggles in `GeneralConfig`
+  - [x] Delayed one-shot background startup check + optional background download with topbar **"Update"** accent pill, App Menu **"Restart to update"** banner, `ixo://settings` Updates card, and `Ctrl+K` action
+- [x] **25.3 — CI Release Manifest (`latest.json`) & Windows Silent Restart Packaging**
+  - [x] Generate `latest.json` alongside `SHA256SUMS.txt` in `.github/workflows/release.yml`
+  - [x] Enable `CloseApplications=force` & silent `/relaunch=1` hook in `packaging/windows/ixo.iss` for seamless silent updates

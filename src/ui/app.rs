@@ -292,6 +292,12 @@ pub enum Message {
     SettingsSearchChanged(String),
     SettingMakeDefaultBrowser,
     SettingRestoreSession(bool),
+    SettingAutoCheckUpdates(bool),
+    SettingAutoDownloadUpdates(bool),
+    UpdaterCheckNow,
+    UpdaterDownloadNow,
+    UpdaterApplyNow,
+    UpdaterOpenReleaseNotes,
     SettingShowBookmarksBar(bool),
     SettingHomepageChanged(String),
     SettingSaveHomepage,
@@ -628,6 +634,9 @@ pub struct IxoApp {
     pub(super) devtools_rx: mpsc::Receiver<Option<String>>,
     pub(super) suggest_tx: mpsc::Sender<(String, Vec<String>)>,
     pub(super) suggest_rx: mpsc::Receiver<(String, Vec<String>)>,
+    pub(super) updater_tx: mpsc::Sender<crate::browser::updater::UpdaterEvent>,
+    pub(super) updater_rx: mpsc::Receiver<crate::browser::updater::UpdaterEvent>,
+    pub(super) update_status: crate::browser::updater::UpdateStatus,
     pub(super) suggest_gen: Arc<AtomicU64>,
     pub(super) suggest_web: Vec<String>,
     pub(super) suggest_open: bool,
@@ -1476,6 +1485,21 @@ impl IxoApp {
             &crate::engine::widevine::default_profile_dir(),
             config.privacy.enable_drm,
         );
+        let (updater_tx, updater_rx) = mpsc::channel();
+        let initial_update_status = if let Some(ready) =
+            crate::browser::updater::load_cached_ready_update()
+        {
+            crate::browser::updater::UpdateStatus::Ready(ready)
+        } else {
+            if config.general.auto_check_updates {
+                crate::browser::updater::spawn_check_thread(
+                    config.general.auto_download_updates,
+                    std::time::Duration::from_secs(4),
+                    updater_tx.clone(),
+                );
+            }
+            crate::browser::updater::UpdateStatus::Idle
+        };
         let init_zoom = config.appearance.default_zoom;
         let mut app = Self {
             config,
@@ -1494,6 +1518,9 @@ impl IxoApp {
             devtools_rx,
             suggest_tx,
             suggest_rx,
+            updater_tx,
+            updater_rx,
+            update_status: initial_update_status,
             suggest_gen: Arc::new(AtomicU64::new(0)),
             suggest_web: Vec::new(),
             suggest_open: false,
@@ -3153,6 +3180,53 @@ impl IxoApp {
         while let Ok((q, items)) = self.suggest_rx.try_recv() {
             if q == self.url_input.trim() && self.suggest_open {
                 self.suggest_web = items;
+            }
+        }
+        while let Ok(ev) = self.updater_rx.try_recv() {
+            use crate::browser::updater::{UpdateStatus, UpdaterEvent};
+            match ev {
+                UpdaterEvent::UpToDate { checked_at } => {
+                    self.update_status = UpdateStatus::UpToDate { checked_at };
+                }
+                UpdaterEvent::Available(info) => {
+                    self.update_status = UpdateStatus::Available(info);
+                }
+                UpdaterEvent::Progress {
+                    info,
+                    downloaded,
+                    total,
+                } => {
+                    self.update_status = UpdateStatus::Downloading {
+                        info,
+                        downloaded,
+                        total,
+                    };
+                }
+                UpdaterEvent::Verifying { version } => {
+                    self.update_status = UpdateStatus::Verifying { version };
+                }
+                UpdaterEvent::Ready(pending) => {
+                    let ver = pending.version.clone();
+                    self.update_status = UpdateStatus::Ready(pending);
+                    self.settings_status_toast = Some(format!(
+                        "Ixo v{ver} is ready (SHA-256 verified) — click Restart to Update."
+                    ));
+                }
+                UpdaterEvent::Error(err) => {
+                    let was_manual_check = matches!(
+                        self.update_status,
+                        UpdateStatus::Checking
+                            | UpdateStatus::Downloading { .. }
+                            | UpdateStatus::Verifying { .. }
+                    );
+                    if was_manual_check {
+                        self.settings_status_toast = Some(format!("Update error: {err}"));
+                        self.update_status = UpdateStatus::Error(err);
+                    } else {
+                        // Silent background startup check failure stays unobtrusive.
+                        self.update_status = UpdateStatus::Idle;
+                    }
+                }
             }
         }
         while let Ok(ev) = self.engine_rx.try_recv() {
