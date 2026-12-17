@@ -327,6 +327,8 @@ pub enum Message {
     SettingDoh(String),
     SettingDohCustomChanged(String),
     SettingApplyDohCustom,
+    SettingEnableDrm(bool),
+    SettingInstallWidevine(bool),
     SettingClearCookies,
     SettingClearCache,
     SettingClearDomainChanged(String),
@@ -718,6 +720,8 @@ pub struct IxoApp {
     pub(super) settings_disk_usage_text: String,
     pub(super) settings_is_default_browser: bool,
     pub(super) settings_status_toast: Option<String>,
+    pub(super) settings_widevine_status: crate::engine::widevine::WidevineStatus,
+    pub(super) settings_widevine_busy: bool,
     pub(super) wp_preview_bg1: Option<image::Handle>,
     pub(super) wp_preview_bg2: Option<image::Handle>,
     pub(super) wp_custom_previews: HashMap<String, image::Handle>,
@@ -1465,6 +1469,10 @@ impl IxoApp {
         // ixo://settings is opened so cold startup stays instant (especially on Windows NTFS).
         let settings_disk_usage_text = "—".to_string();
         let settings_is_default_browser = false;
+        let settings_widevine_status = crate::engine::widevine::inspect_status(
+            &crate::engine::widevine::default_profile_dir(),
+            config.privacy.enable_drm,
+        );
         let init_zoom = config.appearance.default_zoom;
         let mut app = Self {
             config,
@@ -1575,6 +1583,8 @@ impl IxoApp {
             settings_disk_usage_text,
             settings_is_default_browser,
             settings_status_toast: None,
+            settings_widevine_status,
+            settings_widevine_busy: false,
             wp_preview_bg1,
             wp_preview_bg2,
             wp_custom_previews,
@@ -3137,6 +3147,20 @@ impl IxoApp {
                         Ok(name) => format!("Installed '{name}' — restart Ixo to activate it."),
                         Err(e) => format!("Chrome extension install failed: {e}"),
                     });
+                }
+                EngineEvent::WidevineInstalled(res) => {
+                    self.settings_widevine_busy = false;
+                    match res {
+                        Ok(status) => {
+                            let toast = status.summary_text();
+                            self.settings_widevine_status = status;
+                            self.settings_status_toast = Some(toast);
+                        }
+                        Err(e) => {
+                            self.settings_status_toast =
+                                Some(format!("Widevine CDM setup failed: {e}"));
+                        }
+                    }
                 }
                 EngineEvent::OpenUrlInNewTab(url) => {
                     if self.config.tabs.switch_to_new_tab {

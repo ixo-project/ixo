@@ -22,6 +22,10 @@ impl IxoApp {
                 if cat == SettingsCategory::PrivacySecurity {
                     self.settings_disk_usage_text =
                         crate::storage::format_bytes(crate::storage::profile_disk_usage_bytes());
+                    self.settings_widevine_status = crate::engine::widevine::inspect_status(
+                        &crate::engine::widevine::default_profile_dir(),
+                        self.config.privacy.enable_drm,
+                    );
                 } else if cat == SettingsCategory::HomeStartup {
                     self.settings_is_default_browser = check_is_default_browser();
                 }
@@ -304,6 +308,38 @@ impl IxoApp {
                 crate::engine::apply_doh_preference_live("custom", &url);
                 let _ = self.config.save();
                 self.settings_status_toast = Some("Custom DoH resolver applied.".to_string());
+                Task::none()
+            }
+            Message::SettingEnableDrm(v) => {
+                self.config.privacy.enable_drm = v;
+                let _ = self.config.save();
+                let profile = crate::engine::widevine::default_profile_dir();
+                let status = crate::engine::widevine::set_drm_enabled(&profile, v);
+                let toast = status.summary_text();
+                self.settings_widevine_status = status;
+                self.settings_status_toast = Some(toast);
+                Task::none()
+            }
+            Message::SettingInstallWidevine(force_download) => {
+                if self.settings_widevine_busy {
+                    return Ok(Task::none());
+                }
+                if !self.config.privacy.enable_drm {
+                    self.config.privacy.enable_drm = true;
+                    let _ = self.config.save();
+                }
+                self.settings_widevine_busy = true;
+                self.settings_status_toast = Some(if force_download {
+                    "Downloading official Widevine CDM…".to_string()
+                } else {
+                    "Detecting or downloading Widevine CDM…".to_string()
+                });
+                let tx = self.engine_tx.clone();
+                let profile = crate::engine::widevine::default_profile_dir();
+                std::thread::spawn(move || {
+                    let res = crate::engine::widevine::install_or_detect(&profile, force_download);
+                    let _ = tx.send(crate::engine::EngineEvent::WidevineInstalled(res));
+                });
                 Task::none()
             }
             Message::SettingClearCookies => {
