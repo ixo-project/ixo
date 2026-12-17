@@ -175,6 +175,7 @@ Section: web
 Priority: optional
 Architecture: ${ARCH}
 Depends: libnss3, libnspr4, libatk1.0-0, libatk-bridge2.0-0, libcups2, libdrm2, libgbm1, libxkbcommon0, libasound2t64 | libasound2
+Recommends: libvulkan1, mesa-vulkan-drivers
 Maintainer: Sho <sho@ixo.dev>
 Description: Ultra-lightweight, private, native Rust web browser
  Ixo is a native Rust web browser powered by Iced/wgpu and CEF

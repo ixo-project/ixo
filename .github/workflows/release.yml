@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-22.04
             artifact_name: ixo-linux-x86_64
           - os: windows-latest
             artifact_name: ixo-windows-x86_64
@@ -57,9 +57,9 @@ jobs:
             ~/.cargo/git
             target
             .cef-sdk
-          key: ${{ runner.os }}-ixo-cef-codecs-${{ hashFiles('Cargo.lock', 'scripts/fetch-cef-codecs.py') }}
+          key: ${{ matrix.os }}-ixo-cef-codecs-v2-${{ hashFiles('Cargo.lock', 'scripts/fetch-cef-codecs.py') }}
           restore-keys: |
-            ${{ runner.os }}-ixo-cef-codecs-
+            ${{ matrix.os }}-ixo-cef-codecs-v2-
 
       - name: Fetch CEF SDK with proprietary codecs (Linux / macOS)
         if: runner.os != 'Windows'
@@ -77,6 +77,16 @@ jobs:
 
       - name: Build clean-room release binary
         run: cargo build --release --locked
+
+      - name: Verify Linux GLIBC compatibility (<= 2.35)
+        if: runner.os == 'Linux'
+        run: |
+          MAX_GLIBC="$(readelf -V target/release/ixo | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -n 1)"
+          echo "Max GLIBC symbol required by ixo: ${MAX_GLIBC:-none}"
+          if echo "$MAX_GLIBC" | grep -qE '^GLIBC_(2\.(3[6-9]|[4-9][0-9])|[3-9]\.)'; then
+            echo "::error::Binary requires $MAX_GLIBC which breaks Ubuntu 22.04 / Linux Mint / Debian 12"
+            exit 1
+          fi
 
       - name: Package Linux installers (.tar.gz & .deb)
         if: runner.os == 'Linux'

@@ -47,9 +47,9 @@ Name: "registerbrowser"; Description: "Register Ixo in Windows Default Apps (HTT
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\Ixo Browser"; Filename: "{app}\ixo.exe"; IconFilename: "{app}\ixo.ico"
+Name: "{group}\Ixo Browser"; Filename: "{app}\ixo.exe"; WorkingDir: "{app}"; IconFilename: "{app}\ixo.ico"; AppUserModelID: "Ixo"
 Name: "{group}\Uninstall Ixo Browser"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\Ixo Browser"; Filename: "{app}\ixo.exe"; IconFilename: "{app}\ixo.ico"; Tasks: desktopicon
+Name: "{autodesktop}\Ixo Browser"; Filename: "{app}\ixo.exe"; WorkingDir: "{app}"; IconFilename: "{app}\ixo.ico"; AppUserModelID: "Ixo"; Tasks: desktopicon
 
 [Registry]
 ; Register Ixo as a standard Windows Default Web Browser (per-user or per-machine via HKA)
