@@ -1,0 +1,5 @@
+[env]
+# Default local builds to the repo-local CEF SDK directory (populated by
+# `python3 scripts/fetch-cef-codecs.py` with H.264/AAC proprietary codecs,
+# or auto-downloaded by cef-dll-sys if absent). Overridden if CEF_PATH is set.
+CEF_PATH = { value = ".cef-sdk", relative = true }

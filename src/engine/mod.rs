@@ -959,6 +959,12 @@ fn resolve_cef_runtime_dir() -> Option<std::path::PathBuf> {
             return Some(found);
         }
     }
+    if let Ok(cwd) = std::env::current_dir() {
+        let local_sdk = cwd.join(".cef-sdk");
+        if let Some(found) = find_resources_dir(&local_sdk, 2) {
+            return Some(found);
+        }
+    }
     if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
         let default_cef = std::path::PathBuf::from(home).join(".local/share/cef");
         if let Some(found) = find_resources_dir(&default_cef, 2) {
