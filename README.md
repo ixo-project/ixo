@@ -9,10 +9,15 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.2.0</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
+  <strong>Status:</strong> <code>v1.2.1</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
 </p>
 
 ---
+
+## What's New in v1.2.1
+
+- **Linux Compatibility (Mint / Debian / Ubuntu 22.04+):** Rebuilt Linux release artifacts on Ubuntu 22.04 (`GLIBC <= 2.35`), added automatic AppArmor `CHROME_DEVEL_SANDBOX` handling, and added automatic Vulkan ICD detection with Compatibility fallback so systems without hardware Vulkan drivers launch cleanly.
+- **Windows Taskbar Shortcut & Clean Exit:** Anchored working directory to the install folder at startup, unified `AppUserModelID: "Ixo"` across installer shortcuts and runtime, added single-instance window focus/unminimize when re-launched with no URL, and ensured `iced::exit()` cleanly releases Chromium locks on exit.
 
 ## What's New in v1.2.0
 
