@@ -9,30 +9,31 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.1.1</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
+  <strong>Status:</strong> <code>v1.2.0</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
 </p>
 
 ---
 
-## What's New in v1.1.1
+## What's New in v1.2.0
 
 **New features**
 
-- **Real Chrome extensions (Manifest V3):** Paste a Chrome Web Store link or extension ID in `ixo://extensions` to install it, or load an unpacked MV3 folder. Ixo loads them through Chromium's own extension system, so content scripts, background service workers, `chrome.storage`, and `declarativeNetRequest` work. Verified with uBlock Origin Lite from the Web Store. Restart Ixo after installing, enabling, disabling, or removing a Chrome extension.
-- **Screen sharing:** `getDisplayMedia()` (Google Meet, Discord, Zoom web) now asks "Allow this site to share your screen?" and shares the screen after you allow it.
-- **Native file picker:** `<input type="file">` (WhatsApp Web attachments, upload forms) opens the Windows file dialog, with single, multiple, folder, and save modes plus the site's file-type filter.
-- **Drag and drop files into pages:** Files dragged from Explorer onto a page reach the site's `drop` handler (WhatsApp Web, Google Drive, upload zones).
+- **Full Proprietary Media Codecs (Linux, Windows & macOS):** Bundles SHA-256 verified CEF `158.0.7` built with H.264, AAC, and HEVC support (`proprietary_codecs=true`, `ffmpeg_branding="Chrome"`), enabling web video playback, HLS/MSE streams, and messaging media across all 3 platforms.
+- **Linux DRM / Widevine CDM Loader (`ixo://settings` → Privacy & Security):** Zero-network startup auto-detection of local Widevine CDM installations plus a 1-click SHA-256 verified installer/updater in Settings for protected streaming media on Linux.
+- **Native Linux Wayland Screen Share & Drag-and-Drop:** Built-in `xdg-desktop-portal` ScreenCast monitor/window picker + dynamic PipeWire stream bridge (`getDisplayMedia`), alongside native `wl_data_device` file drag-and-drop with live drop-zone hover previews.
+- **144Hz Smooth Mouse-Wheel & 1:1 Touchpad Scrolling:** Frame-rate-independent exponential smooth-scroll engine for discrete mouse wheels, 0ms 1:1 touchpad pixel forwarding, GPU-composited nested scrollers (`--enable-prefer-compositing-to-lcd-text`), and a 24-slot LRU Linux DMA-BUF ring cache.
 
 **Fixes**
 
-- `Esc` now exits HTML5 video fullscreen.
-- Web Store downloads no longer time out on networks with broken IPv6: the extension downloader prefers IPv4.
+- **Async Native File Picker & Site Permissions:** Moved file dialogs off CEF's UI thread and synced Mic, Camera, Notifications, Location, and Clipboard permissions cleanly to Chromium via per-permission CDP updates.
+- **Session & Download Persistence:** Atomic `session.json` saves on URL changes and OS window close (`Alt+F4`/close button), plus atomic `downloads.json` saves and startup reconciliation so finished downloads never get stuck at 100% on restart.
+- **Web Cursor & Hover Responsiveness:** Wired `DisplayHandler::on_cursor_change` to Iced's mouse interaction and flushed deferred hover coordinates on redraw so pointer/text/grab cursors and hover states react immediately.
 
 ## Highlights
 
 - **Pure-Rust GPU UI (`iced 0.14` + `wgpu 27`):** Every piece of browser chrome (tabs, vertical/horizontal/compact/zen sidebar, URL bar, startpage, popovers, settings, onboarding, Command Palette, and Glance) is rendered natively in Rust.
 - **Cross-Platform True Zero-Copy GPU Rendering (`on_accelerated_paint`):**
-  - **Linux:** Direct Vulkan DMA-BUF import (`ash` + `wgpu-hal` with DRM format modifiers + 12-slot per-tab kernel inode ring cache at ~5–6 µs/frame) and zero-`view()` 144Hz frame pacing.
+  - **Linux:** Direct Vulkan DMA-BUF import (`ash` + `wgpu-hal` with DRM format modifiers + 24-slot LRU per-tab kernel inode ring cache at ~3–6 µs/frame) and zero-`view()` 144Hz frame pacing.
   - **Windows:** Direct DX12 / DXGI shared texture import (`ID3D12Device::OpenSharedHandle`).
   - **macOS:** Direct Metal `IOSurface` texture import.
   - **Built-in Compatibility Kill-Switch:** Experiencing black screens or driver glitches? Toggle **Switch to Compatibility Mode** in `ixo://settings` → *Memory & Performance* (or set `IXO_ZERO_COPY=0`) to switch back to standard CPU-to-GPU `on_paint` (and OpenGL on Windows to save ~60 MB RAM).
