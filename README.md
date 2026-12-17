@@ -9,10 +9,17 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.2.2</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
+  <strong>Status:</strong> <code>v1.3.0</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
 </p>
 
 ---
+
+## What's New in v1.3.0
+
+- **Built-in Chrome-Style Auto-Updater (Linux, Windows & macOS):** Zero-hosting-cost updater powered by GitHub Releases (`latest.json` + `SHA256SUMS.txt` fallback), streaming 64 KB downloads with mandatory FIPS 180-4 SHA-256 verification, 0 MB idle RAM background checks, topbar `Update` pill, App Menu `Restart to update` banner, `ixo://settings` Updates card, and silent restart support across Windows Installer/Portable, Linux `.deb`/`.rpm`/`.tar.gz`/AppImage, and macOS `.dmg`.
+- **Ixo Night Owl Mascot & Post-Update `ixo://whats-new` Page:** Clean editorial 2-column native Rust What's New page (0 MB CEF RAM) backed by `docs/WHATS_NEW.toml` that opens once on startup after restarting into a newer version.
+- **Windows Maximized Video Fullscreen & Taskbar Fix:** Fixed borderless maximized windows cropping fullscreen video or leaving the Windows taskbar covered after exiting fullscreen.
+- **Workspace Accent Persistence & Pinned Tab Polish:** Fixed per-workspace accent colors resetting across workspace switches, protected pinned tabs from `Ctrl+W` (right-click → Close Tab only), and added drag-across-divider pin/unpin when at least one pinned tab exists.
 
 ## What's New in v1.2.2
 
