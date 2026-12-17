@@ -2,6 +2,7 @@ mod cdp_mem;
 mod efficiency;
 mod page_icon;
 mod screen_share;
+pub mod widevine;
 pub use efficiency::{process_tree_memory_bytes, set_efficiency_mode};
 #[cfg(windows)]
 mod win_toast;
@@ -78,6 +79,7 @@ pub enum EngineEvent {
     OpenInGlance(String),
     UserscriptInstalled(Result<String, String>),
     ChromeExtensionInstalled(Result<String, String>),
+    WidevineInstalled(Result<widevine::WidevineStatus, String>),
     DownloadUpdated(DownloadEntry),
     OfferSavePassword {
         origin: String,
@@ -1155,6 +1157,8 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
 
     let profile_dir = crate::storage::data_dir().join("cef_profile");
     let _ = std::fs::create_dir_all(&profile_dir);
+    let cfg = crate::config::Config::load();
+    widevine::prepare_on_startup(&profile_dir, cfg.privacy.enable_drm);
     sync_chromium_doh_local_state(&profile_dir);
     let profile_str = profile_dir.to_string_lossy().to_string();
 
@@ -1220,7 +1224,6 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
     if ok == 0 {
         return Err("Failed to initialize CEF Chromium runtime".into());
     }
-    let cfg = crate::config::Config::load();
     apply_doh_preference_live(&cfg.privacy.doh_mode, &cfg.privacy.doh_custom_url);
     cdp_mem::start_poller(cdp);
     #[cfg(windows)]
