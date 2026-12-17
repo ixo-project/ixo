@@ -773,11 +773,13 @@ wrap_app! {
                     Some(&CefString::from("blink-settings")),
                     Some(&CefString::from("overlayScrollbarsEnabled=true")),
                 );
+                #[cfg(target_os = "linux")]
+                let enabled_features = "AsyncDns,DnsOverHttps,OverlayScrollbar:mode/overlay,OverlayScrollbarFlashWhenMouseEnter,IntensiveWakeUpThrottling,WebRTCPipeWireCapturer";
+                #[cfg(not(target_os = "linux"))]
+                let enabled_features = "AsyncDns,DnsOverHttps,OverlayScrollbar:mode/overlay,OverlayScrollbarFlashWhenMouseEnter,IntensiveWakeUpThrottling";
                 cmd.append_switch_with_value(
                     Some(&CefString::from("enable-features")),
-                    Some(&CefString::from(
-                        "AsyncDns,DnsOverHttps,OverlayScrollbar:mode/overlay,OverlayScrollbarFlashWhenMouseEnter,IntensiveWakeUpThrottling",
-                    )),
+                    Some(&CefString::from(enabled_features)),
                 );
                 let doh_template = match cfg.privacy.doh_mode.as_str() {
                     "cloudflare" => Some("https://chrome.cloudflare-dns.com/dns-query"),
