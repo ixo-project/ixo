@@ -761,36 +761,49 @@ impl IxoApp {
 
         let update_card = self.view_settings_updates_card(p, accent);
 
+        let default_browser_row: Element<'_, Message> = if self.settings_is_default_browser {
+            row![
+                image(Self::mascot_owl_handle())
+                    .width(Length::Fixed(38.0))
+                    .height(Length::Fixed(38.0))
+                    .content_fit(ContentFit::Contain),
+                text("Ixo is your default browser. Good choice.")
+                    .size(13.5)
+                    .color(p.text),
+            ]
+            .spacing(14)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            row![
+                text("Ixo is not currently your default browser.")
+                    .size(13)
+                    .color(p.text),
+                Space::new().width(Length::Fill),
+                self.primary_btn("Make Default", Message::SettingMakeDefaultBrowser),
+            ]
+            .align_y(Alignment::Center)
+            .into()
+        };
+
         column![
             text("Home & Startup").size(22).color(p.text),
             update_card,
             self.settings_card(
                 "Default Browser",
-                container(
-                    row![
-                        text(if self.settings_is_default_browser {
-                            "Ixo is currently your default browser."
-                        } else {
-                            "Ixo is not currently your default browser."
-                        })
-                        .size(13)
-                        .color(p.text),
-                        Space::new().width(Length::Fill),
-                        self.primary_btn("Make Default", Message::SettingMakeDefaultBrowser),
-                    ]
-                    .align_y(Alignment::Center),
-                )
-                .padding([10, 14])
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(p.card)),
-                    border: Border {
-                        color: p.border,
-                        width: 1.0,
-                        radius: 8.0.into(),
-                    },
-                    ..container::Style::default()
-                })
-                .into(),
+                container(default_browser_row)
+                    .width(Length::Fill)
+                    .padding([10, 14])
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(p.card)),
+                        border: Border {
+                            color: p.border,
+                            width: 1.0,
+                            radius: 8.0.into(),
+                        },
+                        ..container::Style::default()
+                    })
+                    .into(),
             ),
             self.settings_card(
                 "Startup",
