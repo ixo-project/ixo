@@ -1812,7 +1812,12 @@ impl IxoApp {
         let accent = self.ui_accent();
         let p = self.palette();
         let scheme = self.config.appearance.website_color_scheme.as_str();
-        let cur_accent_hex = self.config.appearance.accent_color.as_str();
+        let cur_accent_hex = self
+            .tabs
+            .active_workspace()
+            .map(|w| w.color_hex.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(self.config.appearance.accent_color.as_str());
         let density = self.config.appearance.density.as_str();
         let zoom_cur = self.config.appearance.default_zoom;
         let mf = self.config.appearance.min_font_size;

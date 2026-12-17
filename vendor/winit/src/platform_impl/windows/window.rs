@@ -40,7 +40,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWLP_HINSTANCE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP,
     HTTOPLEFT, HTTOPRIGHT, MENU_ITEM_STATE, MFS_DISABLED, MFS_ENABLED, MF_BYCOMMAND, NID_READY,
     PM_NOREMOVE, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SM_DIGITIZER,
-    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, TPM_LEFTALIGN, TPM_RETURNCMD,
+    SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    TPM_LEFTALIGN, TPM_RETURNCMD,
     WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_NCLBUTTONDOWN, WM_SYSCOMMAND, WNDCLASSEXW,
 };
 
@@ -776,6 +777,35 @@ impl Window {
                 PeekMessageW(&mut msg, 0, 0, 0, PM_NOREMOVE);
             }
 
+            // Capture original window placement and maximized state BEFORE stripping styles,
+            // and clear MAXIMIZED while entering fullscreen so borderless windows do not
+            // remain stuck with WS_MAXIMIZE / rcWork clipping or corrupt taskbar z-order on exit.
+            let restore_saved = if fullscreen.is_some() {
+                if old_fullscreen.is_none() {
+                    let placement = unsafe {
+                        let mut placement: windows_sys::Win32::UI::WindowsAndMessaging::WINDOWPLACEMENT =
+                            mem::zeroed();
+                        placement.length = mem::size_of_val(&placement) as u32;
+                        GetWindowPlacement(window, &mut placement);
+                        placement
+                    };
+                    let mut lock = window_state.lock().unwrap();
+                    let was_maximized = lock.window_flags.contains(WindowFlags::MAXIMIZED);
+                    lock.saved_window = Some(SavedWindow {
+                        placement,
+                        was_maximized,
+                    });
+                }
+                None
+            } else {
+                window_state.lock().unwrap().saved_window.take()
+            };
+
+            let restore_maximized = restore_saved
+                .as_ref()
+                .map(|s| s.was_maximized)
+                .unwrap_or(false);
+
             // Update window style
             WindowState::set_window_flags(window_state.lock().unwrap(), window, |f| {
                 f.set(
@@ -786,6 +816,11 @@ impl Window {
                     WindowFlags::MARKER_BORDERLESS_FULLSCREEN,
                     matches!(fullscreen, Some(Fullscreen::Borderless(_))),
                 );
+                if fullscreen.is_some() {
+                    f.set(WindowFlags::MAXIMIZED, false);
+                } else {
+                    f.set(WindowFlags::MAXIMIZED, restore_maximized);
+                }
             });
 
             // Mark as fullscreen window wrt to z-order
@@ -800,15 +835,6 @@ impl Window {
             // Update window bounds
             match &fullscreen {
                 Some(fullscreen) => {
-                    // Save window bounds before entering fullscreen
-                    let placement = unsafe {
-                        let mut placement = mem::zeroed();
-                        GetWindowPlacement(window, &mut placement);
-                        placement
-                    };
-
-                    window_state.lock().unwrap().saved_window = Some(SavedWindow { placement });
-
                     let monitor = match &fullscreen {
                         Fullscreen::Exclusive(video_mode) => video_mode.monitor(),
                         Fullscreen::Borderless(Some(monitor)) => monitor.clone(),
@@ -826,17 +852,24 @@ impl Window {
                             position.1,
                             size.0 as i32,
                             size.1 as i32,
-                            SWP_ASYNCWINDOWPOS | SWP_NOZORDER,
+                            SWP_ASYNCWINDOWPOS | SWP_NOZORDER | SWP_FRAMECHANGED,
                         );
                         InvalidateRgn(window, 0, false.into());
                     }
                 },
                 None => {
-                    let mut window_state_lock = window_state.lock().unwrap();
-                    if let Some(SavedWindow { placement }) = window_state_lock.saved_window.take() {
-                        drop(window_state_lock);
+                    if let Some(SavedWindow { placement, .. }) = restore_saved {
                         unsafe {
                             SetWindowPlacement(window, &placement);
+                            SetWindowPos(
+                                window,
+                                0,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+                            );
                             InvalidateRgn(window, 0, false.into());
                         }
                     }

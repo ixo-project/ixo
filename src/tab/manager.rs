@@ -713,18 +713,27 @@ impl TabManager {
         true
     }
 
-    /// Moves `tab_id` to `target_index` within either pinned or regular tabs, preserving the other group.
+    /// Moves `tab_id` to `target_index` within either pinned or regular tabs of its workspace,
+    /// preserving all other tabs.
     pub fn move_tab_to_group_index(
         &mut self,
         tab_id: u64,
         is_pinned: bool,
         target_index: usize,
     ) -> bool {
+        let Some(ws_id) = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .map(|t| t.workspace_id.clone())
+        else {
+            return false;
+        };
         let slots: Vec<usize> = self
             .tabs
             .iter()
             .enumerate()
-            .filter(|(_, t)| t.is_pinned == is_pinned)
+            .filter(|(_, t)| t.workspace_id == ws_id && t.is_pinned == is_pinned)
             .map(|(i, _)| i)
             .collect();
         if slots.len() < 2 {
@@ -750,6 +759,33 @@ impl TabManager {
             placeholder[slot_idx] = Some(tab);
         }
         self.tabs = placeholder.into_iter().flatten().collect();
+        true
+    }
+
+    /// Transitions `tab_id` across the pinned/regular boundary and places it at `target_index`
+    /// within the destination group of its workspace.
+    pub fn set_tab_pinned_and_move(
+        &mut self,
+        tab_id: u64,
+        pinned: bool,
+        target_index: usize,
+    ) -> bool {
+        let Some(pos) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return false;
+        };
+        if self.tabs[pos].is_pinned == pinned {
+            return false;
+        }
+        self.tabs[pos].is_pinned = pinned;
+        let ws_id = self.tabs[pos].workspace_id.clone();
+        let count = self
+            .tabs
+            .iter()
+            .filter(|t| t.workspace_id == ws_id && t.is_pinned == pinned)
+            .count();
+        if count >= 2 {
+            let _ = self.move_tab_to_group_index(tab_id, pinned, target_index);
+        }
         true
     }
 
@@ -1033,5 +1069,34 @@ mod tests {
         let fallback = manager.delete_workspace(&ws3_id).expect("should delete");
         assert_eq!(manager.get_tab(t1).unwrap().workspace_id, fallback);
         assert!(!manager.workspaces.iter().any(|w| w.id == ws3_id));
+    }
+
+    #[test]
+    fn test_set_tab_pinned_and_move_reorders_within_workspace() {
+        let mut manager = TabManager::new(5);
+        let (t1, _) = manager.create_tab("https://one.example/");
+        let (t2, _) = manager.create_tab("https://two.example/");
+        let (t3, _) = manager.create_tab("https://three.example/");
+        manager.get_tab_mut(t1).unwrap().is_pinned = true;
+
+        // Drag regular tab t3 into pinned slot 0 -> becomes pinned before t1
+        assert!(manager.set_tab_pinned_and_move(t3, true, 0));
+        let pinned_ids: Vec<u64> = manager
+            .tabs
+            .iter()
+            .filter(|t| t.is_pinned)
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(pinned_ids, vec![t3, t1]);
+
+        // Drag pinned tab t3 back to regular slot 0 -> becomes unpinned before t2
+        assert!(manager.set_tab_pinned_and_move(t3, false, 0));
+        let reg_ids: Vec<u64> = manager
+            .tabs
+            .iter()
+            .filter(|t| !t.is_pinned)
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(reg_ids, vec![t3, t2]);
     }
 }

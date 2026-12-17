@@ -1933,7 +1933,13 @@ impl IxoApp {
         let is_compact = self.sidebar_width < 110.0;
         let row_h = if is_compact { 40.0 } else { 34.0 };
         let row_stride = row_h + 4.0;
-        let pinned_cnt = self.tabs.tabs.iter().filter(|t| t.is_pinned).count();
+        let ws = &self.tabs.active_workspace_id;
+        let pinned_cnt = self
+            .tabs
+            .tabs
+            .iter()
+            .filter(|t| t.workspace_id == *ws && t.is_pinned)
+            .count();
         let pin_start_y = top_chrome;
         let reg_start_y = if pinned_cnt == 0 {
             top_chrome
@@ -1961,7 +1967,8 @@ impl IxoApp {
             .count();
         let reg_cnt = total_ws.saturating_sub(pinned_cnt).max(1);
         let ws_pill_w = if self.tabs.workspaces.len() > 1 { 104.0 } else { 0.0 };
-        let avail = (self.window_width - 176.0 - ws_pill_w - (pinned_cnt as f32) * 38.0).max(120.0);
+        let pin_div_w = if pinned_cnt > 0 { 12.0 } else { 0.0 };
+        let avail = (self.window_width - 176.0 - ws_pill_w - pin_div_w - (pinned_cnt as f32) * 38.0).max(120.0);
         let per = (avail - (reg_cnt as f32) * 4.0) / (reg_cnt as f32);
         per.clamp(36.0, 200.0)
     }
@@ -1976,7 +1983,8 @@ impl IxoApp {
             .count();
         let pin_start_x = if self.tabs.workspaces.len() > 1 { 114.0 } else { 10.0 };
         let pin_stride = 38.0;
-        let reg_start_x = pin_start_x + (pinned_cnt as f32) * pin_stride;
+        let pin_div_w = if pinned_cnt > 0 { 12.0 } else { 0.0 };
+        let reg_start_x = pin_start_x + (pinned_cnt as f32) * pin_stride + pin_div_w;
         let reg_stride = self.horiz_regular_tab_width() + 4.0;
         (pin_start_x, pin_stride, reg_start_x, reg_stride)
     }
@@ -2011,9 +2019,16 @@ impl IxoApp {
     }
 
     pub(super) fn tab_row_top(&self, tid: u64) -> f32 {
+        let ws = &self.tabs.active_workspace_id;
         let (reg_start_y, _, row_stride, pin_start_y) = self.vertical_tab_metrics();
         let is_compact = self.sidebar_width < 110.0;
-        for (i, t) in self.tabs.tabs.iter().filter(|t| t.is_pinned).enumerate() {
+        for (i, t) in self
+            .tabs
+            .tabs
+            .iter()
+            .filter(|t| t.workspace_id == *ws && t.is_pinned)
+            .enumerate()
+        {
             if t.id == tid {
                 return if is_compact {
                     pin_start_y + (i as f32) * 38.0
@@ -2022,7 +2037,13 @@ impl IxoApp {
                 };
             }
         }
-        for (i, t) in self.tabs.tabs.iter().filter(|t| !t.is_pinned).enumerate() {
+        for (i, t) in self
+            .tabs
+            .tabs
+            .iter()
+            .filter(|t| t.workspace_id == *ws && !t.is_pinned)
+            .enumerate()
+        {
             if t.id == tid {
                 return reg_start_y + (i as f32) * row_stride;
             }

@@ -139,6 +139,26 @@ impl IxoApp {
             tabs_row = tabs_row.push(pill);
         }
 
+        let has_pinned_horiz = self
+            .tabs
+            .tabs
+            .iter()
+            .any(|t| t.workspace_id == active_ws_id && t.is_pinned);
+        if has_pinned_horiz {
+            let v_div = container(Space::new().width(Length::Fixed(2.0)).height(Length::Fixed(18.0)))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(
+                        accent.r, accent.g, accent.b, 0.72,
+                    ))),
+                    border: Border {
+                        radius: 2.0.into(),
+                        ..Border::default()
+                    },
+                    ..container::Style::default()
+                });
+            tabs_row = tabs_row.push(container(v_div).padding([0, 3]));
+        }
+
         for tab in self
             .tabs
             .tabs

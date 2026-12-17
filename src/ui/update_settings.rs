@@ -612,8 +612,18 @@ impl IxoApp {
             }
             Message::SettingAccentColor(hex) => {
                 self.config.appearance.accent_color = hex.clone();
-                self.icons = CachedIcons::new(&hex, self.is_light_theme());
+                let active_ws_id = self.tabs.active_workspace_id.clone();
+                if let Some(ws) = self
+                    .tabs
+                    .workspaces
+                    .iter_mut()
+                    .find(|w| w.id == active_ws_id)
+                {
+                    ws.color_hex = hex.clone();
+                }
+                self.refresh_workspace_icons();
                 let _ = self.config.save();
+                self.save_session();
                 Task::none()
             }
             Message::SettingDensity(d) => {
