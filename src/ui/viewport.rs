@@ -1235,7 +1235,7 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
             Event::Window(window::Event::RedrawRequested(_)) => {
                 crate::engine::pump_cef_burst();
                 if let Some(batch_at) = state.drop_batch_at {
-                    if !state.drop_files.is_empty() && batch_at.elapsed().as_millis() >= 40 {
+                    if !state.drop_files.is_empty() && batch_at.elapsed().as_millis() >= 25 {
                         let files = std::mem::take(&mut state.drop_files);
                         state.drop_hovered.clear();
                         state.drop_batch_at = None;
@@ -1293,8 +1293,7 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                 if !path.as_os_str().is_empty() && !state.drop_files.contains(path) {
                     state.drop_files.push(path.clone());
                 }
-                let expected = state.drop_hovered.len().max(1);
-                if state.drop_files.len() >= expected {
+                if !state.drop_hovered.is_empty() && state.drop_files.len() >= state.drop_hovered.len() {
                     let files = std::mem::take(&mut state.drop_files);
                     state.drop_hovered.clear();
                     state.drop_batch_at = None;
