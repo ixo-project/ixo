@@ -9,17 +9,15 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.3.0</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
+  <strong>Status:</strong> <code>v1.3.1</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
 </p>
 
 ---
 
-## What's New in v1.3.0
+## What's New in v1.3.1
 
-- **Built-in Auto-Updater:** Chrome-style background update checks powered by GitHub Releases (`latest.json` + `SHA256SUMS.txt`), streaming 64 KB downloads with mandatory SHA-256 verification, 0 MB idle RAM, and one-click restart across Windows, Linux, and macOS.
-- **Night Owl Mascot & `ixo://whats-new`:** Native Rust editorial What's New page (0 MB CEF RAM) backed by `docs/WHATS_NEW.toml` that opens once after restarting into a newer release.
-- **Self-Healing GPU & Cross-OS Polish:** Automatic Zero-Copy GPU → Compatibility fallback on hybrid-GPU laptops, Ubuntu 22.04 / Linux Mint (`GLIBC <= 2.35`) compatibility, and fixed Windows maximized video fullscreen without taskbar overlap.
-- **Workspaces, Pinned Tabs & Media:** Persistent per-workspace accent colors, `Ctrl+W`-protected pinned tabs with drag-across-divider pin/unpin, full H.264/AAC/HEVC codecs, Linux Widevine DRM loader, Wayland screen share/drag-and-drop, and 144Hz smooth scrolling.
+- **Settings Default Browser Polish:** When Ixo is already your default browser, the redundant `Make Default` button is replaced with the Night Owl mascot confirmation (`Ixo is your default browser. Good choice.`).
+- **Built-in Auto-Updater & Night Owl `ixo://whats-new`:** Chrome-style SHA-256 verified background updates (`latest.json` + `SHA256SUMS.txt`), 0 MB idle RAM checks, editorial post-update What's New page, Windows maximized fullscreen fix, workspace accent persistence, and drag-across-divider pinned tabs.
 
 > See [GitHub Releases](https://github.com/ryhndastra/ixo/releases) for full version-by-version changelogs.
 

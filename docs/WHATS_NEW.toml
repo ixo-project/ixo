@@ -2,11 +2,15 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Automatic background updates, self-healing GPU rendering, and faster native browsing."
+tagline = "Polished default-browser confirmation, verified in-app auto-updates, and smoother native browsing."
 
 [[new]]
-title = "Built-in Chrome-Style Auto-Updater"
-summary = "Checks official GitHub Releases on a lightweight 0-MB-idle background thread, streams updates with a 64 KB buffer and mandatory FIPS 180-4 SHA-256 verification, and restarts cleanly across Windows, Linux, and macOS."
+title = "In-App Auto-Updater Verified Live"
+summary = "You just updated directly from inside Ixo — streamed with a 64 KB buffer, verified via FIPS 180-4 SHA-256, and relaunched cleanly with all your tabs and workspaces intact."
+
+[[new]]
+title = "Night Owl Default Browser Card"
+summary = "When Ixo is already set as your default browser, Settings now displays a clean Night Owl confirmation instead of a redundant Make Default button."
 
 [[new]]
 title = "Full Proprietary Media Codecs & Linux Widevine DRM"
