@@ -254,14 +254,15 @@ impl IxoApp {
                     .and_then(|t| crate::ui::favicon_cache::extract_host(&t.url))
                 {
                     self.site_prefs.set_permission(&host, kind, state);
-                    if kind == SitePermissionKind::Notifications {
-                        let allowed = state == PermissionState::Allow;
-                        for tab in &self.tabs.tabs {
-                            if let Some(ref wv) = tab.webview {
-                                if crate::filter::extract_host_lower(&tab.url)
-                                    .map(|h| h == host)
-                                    .unwrap_or(false)
-                                {
+                    let allowed = state == PermissionState::Allow;
+                    for tab in &self.tabs.tabs {
+                        if let Some(ref wv) = tab.webview {
+                            if crate::filter::extract_host_lower(&tab.url)
+                                .map(|h| h == host)
+                                .unwrap_or(false)
+                            {
+                                wv.sync_site_permission(&host, kind, state);
+                                if kind == SitePermissionKind::Notifications {
                                     wv.resolve_notification_permission(allowed);
                                 }
                             }

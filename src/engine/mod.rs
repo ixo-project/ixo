@@ -1816,6 +1816,65 @@ wrap_dev_tools_message_observer! {
     impl DevToolsMessageObserver {}
 }
 
+fn send_cdp_permission_sync(
+    host: &BrowserHost,
+    site_host: &str,
+    kind: SitePermissionKind,
+    state: PermissionState,
+) {
+    let origin = format!("https://{site_host}");
+    let setting = match state {
+        PermissionState::Allow => "granted",
+        PermissionState::Block => "denied",
+        PermissionState::Ask => "prompt",
+    };
+    let w3c_names: &[&str] = match kind {
+        SitePermissionKind::Notifications => &["notifications"],
+        SitePermissionKind::Microphone => &["microphone"],
+        SitePermissionKind::Camera => &["camera"],
+        SitePermissionKind::Location => &["geolocation"],
+        SitePermissionKind::Clipboard => &["clipboard-read", "clipboard-write"],
+        SitePermissionKind::ScreenShare => return,
+    };
+    for name in w3c_names {
+        let gid = DEVTOOLS_MSG_ID.fetch_add(1, Ordering::Relaxed);
+        let msg = serde_json::json!({
+            "id": gid,
+            "method": "Browser.setPermission",
+            "params": {
+                "origin": origin,
+                "permission": { "name": name },
+                "setting": setting
+            }
+        })
+        .to_string();
+        host.send_dev_tools_message(Some(msg.as_bytes()));
+    }
+    if state == PermissionState::Allow {
+        let cdp_perm = match kind {
+            SitePermissionKind::Notifications => Some("notifications"),
+            SitePermissionKind::Microphone => Some("audioCapture"),
+            SitePermissionKind::Camera => Some("videoCapture"),
+            SitePermissionKind::Location => Some("geolocation"),
+            SitePermissionKind::Clipboard => Some("clipboardReadWrite"),
+            SitePermissionKind::ScreenShare => None,
+        };
+        if let Some(perm_name) = cdp_perm {
+            let gid = DEVTOOLS_MSG_ID.fetch_add(1, Ordering::Relaxed);
+            let grant_msg = serde_json::json!({
+                "id": gid,
+                "method": "Browser.grantPermissions",
+                "params": {
+                    "origin": origin,
+                    "permissions": [perm_name]
+                }
+            })
+            .to_string();
+            host.send_dev_tools_message(Some(grant_msg.as_bytes()));
+        }
+    }
+}
+
 fn install_early_document_scripts(tab_id: u64, host: &BrowserHost) {
     let mut observer = IxoDevToolsObserver::new();
     let Some(reg) = host.add_dev_tools_message_observer(Some(&mut observer)) else {
@@ -1835,23 +1894,14 @@ fn install_early_document_scripts(tab_id: u64, host: &BrowserHost) {
     })
     .to_string();
     host.send_dev_tools_message(Some(notif_msg.as_bytes()));
-    // Grant Chromium-level notification permission for sites already allowed in SitePrefsStore.
+    // Sync all persisted site permissions (mic, camera, notifications, location, clipboard)
+    // into Chromium's HostContentSettingsMap so navigator.permissions & getUserMedia stay in sync.
     let store = SitePrefsStore::load();
     for (site_host, pref) in &store.sites {
-        if pref.permissions.get(&SitePermissionKind::Notifications)
-            == Some(&PermissionState::Allow)
-        {
-            let gid = DEVTOOLS_MSG_ID.fetch_add(1, Ordering::Relaxed);
-            let grant_msg = serde_json::json!({
-                "id": gid,
-                "method": "Browser.grantPermissions",
-                "params": {
-                    "origin": format!("https://{site_host}"),
-                    "permissions": ["notifications"]
-                }
-            })
-            .to_string();
-            host.send_dev_tools_message(Some(grant_msg.as_bytes()));
+        for (&kind, &state) in &pref.permissions {
+            if state != PermissionState::Ask {
+                send_cdp_permission_sync(host, site_host, kind, state);
+            }
         }
     }
     if crate::filter::is_global_shield_enabled() {
@@ -3645,6 +3695,19 @@ impl CefTabHandle {
         self.with_browser(|b| {
             if let Some(host) = b.host() {
                 host.exit_fullscreen(1);
+            }
+        });
+    }
+
+    pub fn sync_site_permission(
+        &self,
+        site_host: &str,
+        kind: SitePermissionKind,
+        state: PermissionState,
+    ) {
+        self.with_browser(|b| {
+            if let Some(host) = b.host() {
+                send_cdp_permission_sync(&host, site_host, kind, state);
             }
         });
     }
