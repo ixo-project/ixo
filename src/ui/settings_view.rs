@@ -1058,23 +1058,10 @@ impl IxoApp {
             }
         }
 
-        let mascot_badge = container(
-            image(Self::mascot_owl_handle())
-                .width(Length::Fixed(42.0))
-                .height(Length::Fixed(42.0))
-                .content_fit(ContentFit::Cover),
-        )
-        .padding(2)
-        .clip(true)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(Color::from_rgb8(0x0d, 0x0d, 0x11))),
-            border: Border {
-                color: Color::from_rgba(accent.r, accent.g, accent.b, 0.45),
-                width: 1.0,
-                radius: 12.0.into(),
-            },
-            ..container::Style::default()
-        });
+        let mascot_badge = image(Self::mascot_owl_handle())
+            .width(Length::Fixed(40.0))
+            .height(Length::Fixed(40.0))
+            .content_fit(ContentFit::Contain);
 
         let status_banner = container(
             row![

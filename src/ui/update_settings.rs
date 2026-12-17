@@ -70,8 +70,7 @@ impl IxoApp {
                 }
                 if !self.update_status.is_busy() {
                     self.update_status = crate::browser::updater::UpdateStatus::Checking;
-                    self.settings_status_toast =
-                        Some("Checking GitHub Releases for updates...".to_string());
+                    self.settings_status_toast = None;
                     crate::browser::updater::spawn_check_thread(
                         self.config.general.auto_download_updates,
                         std::time::Duration::ZERO,

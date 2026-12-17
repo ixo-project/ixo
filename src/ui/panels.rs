@@ -3668,240 +3668,222 @@ impl IxoApp {
             .into()
     }
 
-    /// Cached handle for the Ixo Night Owl mascot (14 KB embedded, decoded lazily on first view).
+    /// Cached handle for the transparent Night Owl mascot cutout (decoded lazily on first view).
     pub(super) fn mascot_owl_handle() -> image::Handle {
         static HANDLE: std::sync::OnceLock<image::Handle> = std::sync::OnceLock::new();
         HANDLE
             .get_or_init(|| {
-                image::Handle::from_bytes(include_bytes!("../../assets/mascot_owl.jpg").as_slice())
+                image::Handle::from_bytes(include_bytes!("../../assets/mascot_owl.png").as_slice())
             })
             .clone()
     }
 
-    /// Firefox-style post-update "What's New" internal page (`ixo://whats-new`, 0 MB CEF RAM).
+    /// Post-update "What's New" editorial split page (`ixo://whats-new`, 0 MB CEF RAM).
+    /// Left column showcases Ixo + full borderless Night Owl mascot; right column presents
+    /// clean typographic release notes with zero card/badge clutter.
     pub(super) fn view_whats_new_page(&self) -> Element<'_, Message> {
         use crate::browser::updater::{current_release_highlights, ReleaseHighlight, CURRENT_VERSION};
 
         let p = self.palette();
         let accent = self.ui_accent();
         let (tagline, new_features, fixes_perf) = current_release_highlights();
+        let is_narrow = self.window_width < 820.0;
 
-        let mascot_frame = container(
-            image(Self::mascot_owl_handle())
-                .width(Length::Fixed(116.0))
-                .height(Length::Fixed(116.0))
-                .content_fit(iced::ContentFit::Cover),
-        )
-        .padding(4)
-        .clip(true)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(Color::from_rgb8(0x0d, 0x0d, 0x11))),
-            border: Border {
-                color: Color::from_rgba(accent.r, accent.g, accent.b, 0.55),
-                width: 1.5,
-                radius: 24.0.into(),
-            },
-            ..container::Style::default()
-        });
+        let semibold = iced::Font {
+            weight: iced::font::Weight::Semibold,
+            ..iced::Font::DEFAULT
+        };
+        let medium = iced::Font {
+            weight: iced::font::Weight::Medium,
+            ..iced::Font::DEFAULT
+        };
 
-        let start_browsing_msg = Message::UpdaterDismissWhatsNew;
+        let brand_header = row![
+            image(self.logo_tab_handle.clone())
+                .width(Length::Fixed(24.0))
+                .height(Length::Fixed(24.0))
+                .content_fit(iced::ContentFit::Contain),
+            text("Ixo").size(22).font(semibold).color(p.text),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
 
-        let hero_copy = column![
-            row![
-                container(
-                    text(format!("UPDATED TO v{CURRENT_VERSION}"))
-                        .size(10.5)
-                        .color(accent)
-                )
-                .padding([3, 10])
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(Color::from_rgba(
-                        accent.r, accent.g, accent.b, 0.16,
-                    ))),
-                    border: Border {
-                        color: Color::from_rgba(accent.r, accent.g, accent.b, 0.45),
-                        width: 1.0,
-                        radius: 999.0.into(),
+        let mascot_size = if is_narrow {
+            170.0
+        } else {
+            (self.window_width * 0.22).clamp(210.0, 310.0)
+        };
+        let mascot = image(Self::mascot_owl_handle())
+            .width(Length::Fixed(mascot_size))
+            .height(Length::Fixed(mascot_size))
+            .content_fit(iced::ContentFit::Contain);
+
+        let quiet_link = |label: &'static str, msg: Message| -> Element<'_, Message> {
+            button(text(label).size(12.5).color(p.text_muted))
+                .on_press(msg)
+                .padding([6, 10])
+                .style(move |_, status| button::Style {
+                    background: if matches!(status, button::Status::Hovered) {
+                        Some(Background::Color(p.hover_overlay))
+                    } else {
+                        None
                     },
-                    ..container::Style::default()
-                }),
-                container(text("Night Owl Edition").size(10.5).color(p.text_muted))
-                    .padding([3, 10])
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(p.pill_bg)),
-                        border: Border {
-                            color: p.border,
-                            width: 1.0,
-                            radius: 999.0.into(),
-                        },
-                        ..container::Style::default()
-                    }),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-            text(format!("Welcome to Ixo v{CURRENT_VERSION}"))
-                .size(26)
-                .color(p.text),
-            text(tagline).size(13.5).color(p.text_muted),
-            Space::new().height(4),
+                    border: Border {
+                        radius: 8.0.into(),
+                        ..Border::default()
+                    },
+                    ..button::Style::default()
+                })
+                .into()
+        };
+
+        let left_actions = column![
+            button(text("Start Browsing").size(13.5).font(medium).color(Color::BLACK))
+                .on_press(Message::UpdaterDismissWhatsNew)
+                .padding([10, 24])
+                .style(move |_, status| Self::themed_accent_btn_style(accent, status, 9.0)),
             row![
-                button(text("Start Browsing").size(13).color(Color::BLACK))
-                    .on_press(start_browsing_msg)
-                    .padding([9, 18])
-                    .style(move |_, status| Self::themed_accent_btn_style(accent, status, 9.0)),
-                button(text("Release Notes").size(12.5).color(p.text))
-                    .on_press(Message::UpdaterOpenReleaseNotes)
-                    .padding([9, 14])
-                    .style(move |_, status| button::Style {
-                        background: Some(Background::Color(
-                            if matches!(status, button::Status::Hovered) {
-                                p.card_hover
-                            } else {
-                                p.pill_bg
-                            },
-                        )),
-                        border: Border {
-                            color: p.border_strong,
-                            width: 1.0,
-                            radius: 9.0.into(),
-                        },
-                        ..button::Style::default()
-                    }),
-                button(text("Update Settings").size(12.5).color(p.text_muted))
-                    .on_press(Message::OpenInternalPage("ixo://settings".to_string()))
-                    .padding([9, 14])
-                    .style(move |_, status| button::Style {
-                        background: if matches!(status, button::Status::Hovered) {
-                            Some(Background::Color(p.hover_overlay))
-                        } else {
-                            None
-                        },
-                        border: Border {
-                            color: p.border,
-                            width: 1.0,
-                            radius: 9.0.into(),
-                        },
-                        ..button::Style::default()
-                    }),
+                quiet_link("Release Notes", Message::UpdaterOpenReleaseNotes),
+                text("·").size(12).color(p.border_strong),
+                quiet_link(
+                    "Update Settings",
+                    Message::OpenInternalPage("ixo://settings".to_string()),
+                ),
             ]
-            .spacing(10)
+            .spacing(6)
             .align_y(Alignment::Center),
         ]
-        .spacing(8)
-        .width(Length::Fill);
+        .spacing(12)
+        .align_x(Alignment::Center);
 
-        let hero_card = container(
-            row![mascot_frame, hero_copy]
-                .spacing(24)
-                .align_y(Alignment::Center),
+        let left_panel = container(
+            column![
+                brand_header,
+                Space::new().height(if is_narrow {
+                    Length::Fixed(18.0)
+                } else {
+                    Length::Fill
+                }),
+                mascot,
+                Space::new().height(if is_narrow {
+                    Length::Fixed(18.0)
+                } else {
+                    Length::Fill
+                }),
+                left_actions,
+            ]
+            .align_x(Alignment::Center)
+            .width(Length::Fill)
+            .height(if is_narrow {
+                Length::Shrink
+            } else {
+                Length::Fill
+            }),
         )
-        .padding([24, 26])
-        .width(Length::Fill)
+        .padding(if is_narrow { [32, 24] } else { [40, 32] })
+        .width(if is_narrow {
+            Length::Fill
+        } else {
+            Length::FillPortion(5)
+        })
+        .height(if is_narrow {
+            Length::Shrink
+        } else {
+            Length::Fill
+        })
         .style(move |_| container::Style {
-            background: Some(Background::Color(p.card)),
-            border: Border {
-                color: Color::from_rgba(accent.r, accent.g, accent.b, 0.35),
-                width: 1.0,
-                radius: 18.0.into(),
-            },
+            background: Some(Background::Color(p.chrome)),
             ..container::Style::default()
         });
 
-        let build_section =
-            |heading: &'static str, items: &'static [ReleaseHighlight]| -> Element<'_, Message> {
-                let mut cards = column![].spacing(10).width(Length::Fill);
+        let build_prose_section =
+            |heading: &'static str, heading_col: Color, items: &'static [ReleaseHighlight]| -> Element<'_, Message> {
+                let mut col = column![text(heading).size(12.5).font(semibold).color(heading_col)]
+                    .spacing(16)
+                    .width(Length::Fill);
                 for item in items {
-                    let badge_col = match item.badge {
-                        "NEW" => accent,
-                        "PERF" => Color::from_rgb8(0x22, 0xc5, 0x5e),
-                        _ => Color::from_rgb8(0x38, 0xbd, 0xf8),
-                    };
-                    let badge = container(text(item.badge).size(10.0).color(badge_col))
-                        .padding([2, 8])
-                        .style(move |_| container::Style {
-                            background: Some(Background::Color(Color::from_rgba(
-                                badge_col.r,
-                                badge_col.g,
-                                badge_col.b,
-                                0.14,
-                            ))),
-                            border: Border {
-                                color: Color::from_rgba(badge_col.r, badge_col.g, badge_col.b, 0.42),
-                                width: 1.0,
-                                radius: 999.0.into(),
-                            },
-                            ..container::Style::default()
-                        });
-
-                    cards = cards.push(
-                        container(
-                            column![
-                                row![badge, text(item.title).size(14).color(p.text)]
-                                    .spacing(10)
-                                    .align_y(Alignment::Center),
-                                text(item.summary).size(12.5).color(p.text_muted),
-                            ]
-                            .spacing(6),
-                        )
-                        .padding([14, 18])
-                        .width(Length::Fill)
-                        .style(move |_| container::Style {
-                            background: Some(Background::Color(p.card)),
-                            border: Border {
-                                color: p.border,
-                                width: 1.0,
-                                radius: 12.0.into(),
-                            },
-                            ..container::Style::default()
-                        }),
+                    col = col.push(
+                        column![
+                            text(item.title).size(15.5).font(medium).color(p.text),
+                            text(item.summary).size(13.5).color(p.text_muted),
+                        ]
+                        .spacing(5)
+                        .width(Length::Fill),
                     );
                 }
-                column![text(heading).size(16).color(p.text), cards]
-                    .spacing(10)
-                    .width(Length::Fill)
-                    .into()
+                col.into()
             };
 
-        let footer = container(
-            row![
-                text("Ixo checks for updates quietly in the background and verifies every download with SHA-256.")
-                    .size(11.5)
-                    .color(p.text_muted),
-                Space::new().width(Length::Fill),
-                text(format!("v{CURRENT_VERSION}")).size(11.5).color(p.text_muted),
+        let hairline = || {
+            container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(move |_| {
+                container::Style {
+                    background: Some(Background::Color(p.divider)),
+                    ..container::Style::default()
+                }
+            })
+        };
+
+        let right_prose = column![
+            column![
+                text("What's New").size(30).font(semibold).color(p.text),
+                text(format!("Version {CURRENT_VERSION}"))
+                    .size(14.5)
+                    .font(medium)
+                    .color(accent),
             ]
-            .align_y(Alignment::Center),
-        )
-        .padding([8, 4])
-        .width(Length::Fill);
-
-        let content = column![
-            hero_card,
-            build_section("What's New", new_features),
-            build_section("Fixes & Performance", fixes_perf),
-            footer,
+            .spacing(4),
+            text(tagline).size(14).color(p.text_muted),
+            Space::new().height(4),
+            hairline(),
+            Space::new().height(4),
+            build_prose_section("New in this release", accent, new_features),
+            Space::new().height(8),
+            hairline(),
+            Space::new().height(4),
+            build_prose_section("Fixes & Performance", p.text_muted, fixes_perf),
+            Space::new().height(12),
+            text("Ixo checks for updates quietly in the background and verifies every download with SHA-256.")
+                .size(12)
+                .color(p.text_muted),
         ]
-        .spacing(22)
-        .padding([34, 32])
-        .max_width(840)
+        .spacing(16)
+        .max_width(560)
         .width(Length::Fill);
 
-        container(
-            scrollable(
-                container(content)
-                    .width(Length::Fill)
-                    .center_x(Length::Fill),
-            )
-            .direction(Self::slim_scrollbar_dir())
-            .style(Self::slim_scrollbar_style(p.is_light))
-            .height(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(p.page_bg)),
-            ..container::Style::default()
-        })
-        .into()
+        let right_body = container(right_prose)
+            .padding(if is_narrow { [28, 28] } else { [48, 56] })
+            .width(Length::Fill);
+
+        let page: Element<'_, Message> = if is_narrow {
+            scrollable(column![left_panel, hairline(), right_body].width(Length::Fill))
+                .direction(Self::slim_scrollbar_dir())
+                .style(Self::slim_scrollbar_style(p.is_light))
+                .height(Length::Fill)
+                .into()
+        } else {
+            let v_divider = container(Space::new().width(Length::Fixed(1.0)).height(Length::Fill))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(p.divider)),
+                    ..container::Style::default()
+                });
+            let right_scroll = scrollable(right_body)
+                .direction(Self::slim_scrollbar_dir())
+                .style(Self::slim_scrollbar_style(p.is_light))
+                .width(Length::FillPortion(7))
+                .height(Length::Fill);
+            row![left_panel, v_divider, right_scroll]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        };
+
+        container(page)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.page_bg)),
+                ..container::Style::default()
+            })
+            .into()
     }
 }

@@ -3254,9 +3254,11 @@ impl IxoApp {
             match ev {
                 UpdaterEvent::UpToDate { checked_at } => {
                     self.update_status = UpdateStatus::UpToDate { checked_at };
+                    self.settings_status_toast = None;
                 }
                 UpdaterEvent::Available(info) => {
                     self.update_status = UpdateStatus::Available(info);
+                    self.settings_status_toast = None;
                 }
                 UpdaterEvent::Progress {
                     info,
@@ -3268,9 +3270,11 @@ impl IxoApp {
                         downloaded,
                         total,
                     };
+                    self.settings_status_toast = None;
                 }
                 UpdaterEvent::Verifying { version } => {
                     self.update_status = UpdateStatus::Verifying { version };
+                    self.settings_status_toast = None;
                 }
                 UpdaterEvent::Ready(pending) => {
                     let ver = pending.version.clone();

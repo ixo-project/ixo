@@ -22,7 +22,6 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, Clone, Copy)]
 pub struct ReleaseHighlight {
-    pub badge: &'static str,
     pub title: &'static str,
     pub summary: &'static str,
 }
@@ -53,41 +52,35 @@ pub fn should_show_whats_new_on_startup(
 /// Curated highlights for the active release shown on `ixo://whats-new` (0 network, 0 MB CEF RAM).
 pub fn current_release_highlights() -> (&'static str, &'static [ReleaseHighlight], &'static [ReleaseHighlight]) {
     const TAGLINE: &str =
-        "Meet the Ixo Night Owl — automatic background updates, self-healing GPU rendering, and faster native browsing.";
+        "Automatic background updates, self-healing GPU rendering, and faster native browsing.";
 
     const NEW_FEATURES: &[ReleaseHighlight] = &[
         ReleaseHighlight {
-            badge: "NEW",
             title: "Built-in Chrome-Style Auto-Updater",
-            summary: "Checks official GitHub Releases on a lightweight 0-MB-idle background thread, streams updates with 64 KB buffer + mandatory FIPS 180-4 SHA-256 verification, and restarts cleanly across Windows, Linux, and macOS.",
+            summary: "Checks official GitHub Releases on a lightweight 0-MB-idle background thread, streams updates with a 64 KB buffer and mandatory FIPS 180-4 SHA-256 verification, and restarts cleanly across Windows, Linux, and macOS.",
         },
         ReleaseHighlight {
-            badge: "NEW",
             title: "Full Proprietary Media Codecs & Linux Widevine DRM",
-            summary: "Ships H.264, AAC, HEVC, and HLS/MSE playback out of the box across all 3 platforms, plus 1-click SHA-256 verified Widevine CDM setup in Settings on Linux.",
+            summary: "Ships H.264, AAC, HEVC, and HLS/MSE playback out of the box across all three platforms, plus 1-click SHA-256 verified Widevine CDM setup in Settings on Linux.",
         },
         ReleaseHighlight {
-            badge: "NEW",
             title: "Native Wayland Screen Share & Drag-and-Drop",
-            summary: "System monitor & window picker via xdg-desktop-portal + dynamic PipeWire streaming, alongside live drop-zone Wayland file drag-and-drop.",
+            summary: "System monitor and window picker via xdg-desktop-portal with dynamic PipeWire streaming, alongside live drop-zone Wayland file drag-and-drop.",
         },
     ];
 
     const FIXES_AND_PERF: &[ReleaseHighlight] = &[
         ReleaseHighlight {
-            badge: "FIX",
-            title: "Automatic Zero-Copy GPU Fallback (No More Blank Viewports)",
+            title: "Automatic Zero-Copy GPU Fallback",
             summary: "Detects incompatible hybrid-GPU drivers or zero-frame stalls automatically and transitions seamlessly to Compatibility Render Mode, while keeping full 144Hz Zero-Copy on supported GPUs.",
         },
         ReleaseHighlight {
-            badge: "PERF",
             title: "144Hz Smooth Mouse Wheel & 1:1 Touchpad Scrolling",
             summary: "Frame-rate-independent exponential wheel physics, 0ms 1:1 touchpad delta forwarding, GPU-composited nested scrollers, and a 24-slot LRU Linux DMA-BUF ring cache.",
         },
         ReleaseHighlight {
-            badge: "FIX",
-            title: "Ubuntu 22.04 / Linux Mint Compatibility & Windows Taskbar Pinning",
-            summary: "Built against GLIBC <= 2.35 with automatic AppArmor sandbox handling, unified Windows AppUserModelID shortcuts, atomic session/download persistence, and responsive web cursors.",
+            title: "Linux Mint / Ubuntu Compatibility & Windows Fullscreen Polish",
+            summary: "Built against GLIBC <= 2.35 with automatic AppArmor sandbox handling, clean borderless Windows maximized fullscreen without taskbar overlap, atomic session/download persistence, and responsive web cursors.",
         },
     ];
 
