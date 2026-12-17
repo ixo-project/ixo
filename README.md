@@ -16,34 +16,12 @@
 
 ## What's New in v1.3.0
 
-- **Built-in Chrome-Style Auto-Updater (Linux, Windows & macOS):** Zero-hosting-cost updater powered by GitHub Releases (`latest.json` + `SHA256SUMS.txt` fallback), streaming 64 KB downloads with mandatory FIPS 180-4 SHA-256 verification, 0 MB idle RAM background checks, topbar `Update` pill, App Menu `Restart to update` banner, `ixo://settings` Updates card, and silent restart support across Windows Installer/Portable, Linux `.deb`/`.rpm`/`.tar.gz`/AppImage, and macOS `.dmg`.
-- **Ixo Night Owl Mascot & Post-Update `ixo://whats-new` Page:** Clean editorial 2-column native Rust What's New page (0 MB CEF RAM) backed by `docs/WHATS_NEW.toml` that opens once on startup after restarting into a newer version.
-- **Windows Maximized Video Fullscreen & Taskbar Fix:** Fixed borderless maximized windows cropping fullscreen video or leaving the Windows taskbar covered after exiting fullscreen.
-- **Workspace Accent Persistence & Pinned Tab Polish:** Fixed per-workspace accent colors resetting across workspace switches, protected pinned tabs from `Ctrl+W` (right-click → Close Tab only), and added drag-across-divider pin/unpin when at least one pinned tab exists.
+- **Built-in Auto-Updater:** Chrome-style background update checks powered by GitHub Releases (`latest.json` + `SHA256SUMS.txt`), streaming 64 KB downloads with mandatory SHA-256 verification, 0 MB idle RAM, and one-click restart across Windows, Linux, and macOS.
+- **Night Owl Mascot & `ixo://whats-new`:** Native Rust editorial What's New page (0 MB CEF RAM) backed by `docs/WHATS_NEW.toml` that opens once after restarting into a newer release.
+- **Self-Healing GPU & Cross-OS Polish:** Automatic Zero-Copy GPU → Compatibility fallback on hybrid-GPU laptops, Ubuntu 22.04 / Linux Mint (`GLIBC <= 2.35`) compatibility, and fixed Windows maximized video fullscreen without taskbar overlap.
+- **Workspaces, Pinned Tabs & Media:** Persistent per-workspace accent colors, `Ctrl+W`-protected pinned tabs with drag-across-divider pin/unpin, full H.264/AAC/HEVC codecs, Linux Widevine DRM loader, Wayland screen share/drag-and-drop, and 144Hz smooth scrolling.
 
-## What's New in v1.2.2
-
-- **Automatic Zero-Copy GPU Fallback (Hybrid-GPU & Driver Compatibility):** Added 3-layer runtime auto-fallback from Zero-Copy GPU to Compatibility (`on_paint`) mode whenever a GPU driver rejects shared texture import (`DMA-BUF`/`DXGI`/`IOSurface`), CEF falls back to CPU `on_paint`, or 0 frames arrive after page load — eliminating blank/gray viewports on hybrid-GPU laptops while keeping full 144Hz Zero-Copy on supported GPUs.
-
-## What's New in v1.2.1
-
-- **Linux Compatibility (Mint / Debian / Ubuntu 22.04+):** Rebuilt Linux release artifacts on Ubuntu 22.04 (`GLIBC <= 2.35`), added automatic AppArmor `CHROME_DEVEL_SANDBOX` handling, and added automatic Vulkan ICD detection with Compatibility fallback so systems without hardware Vulkan drivers launch cleanly.
-- **Windows Taskbar Shortcut & Clean Exit:** Anchored working directory to the install folder at startup, unified `AppUserModelID: "Ixo"` across installer shortcuts and runtime, added single-instance window focus/unminimize when re-launched with no URL, and ensured `iced::exit()` cleanly releases Chromium locks on exit.
-
-## What's New in v1.2.0
-
-**New features**
-
-- **Full Proprietary Media Codecs (Linux, Windows & macOS):** Bundles SHA-256 verified CEF `158.0.7` built with H.264, AAC, and HEVC support (`proprietary_codecs=true`, `ffmpeg_branding="Chrome"`), enabling web video playback, HLS/MSE streams, and messaging media across all 3 platforms.
-- **Linux DRM / Widevine CDM Loader (`ixo://settings` → Privacy & Security):** Zero-network startup auto-detection of local Widevine CDM installations plus a 1-click SHA-256 verified installer/updater in Settings for protected streaming media on Linux.
-- **Native Linux Wayland Screen Share & Drag-and-Drop:** Built-in `xdg-desktop-portal` ScreenCast monitor/window picker + dynamic PipeWire stream bridge (`getDisplayMedia`), alongside native `wl_data_device` file drag-and-drop with live drop-zone hover previews.
-- **144Hz Smooth Mouse-Wheel & 1:1 Touchpad Scrolling:** Frame-rate-independent exponential smooth-scroll engine for discrete mouse wheels, 0ms 1:1 touchpad pixel forwarding, GPU-composited nested scrollers (`--enable-prefer-compositing-to-lcd-text`), and a 24-slot LRU Linux DMA-BUF ring cache.
-
-**Fixes**
-
-- **Async Native File Picker & Site Permissions:** Moved file dialogs off CEF's UI thread and synced Mic, Camera, Notifications, Location, and Clipboard permissions cleanly to Chromium via per-permission CDP updates.
-- **Session & Download Persistence:** Atomic `session.json` saves on URL changes and OS window close (`Alt+F4`/close button), plus atomic `downloads.json` saves and startup reconciliation so finished downloads never get stuck at 100% on restart.
-- **Web Cursor & Hover Responsiveness:** Wired `DisplayHandler::on_cursor_change` to Iced's mouse interaction and flushed deferred hover coordinates on redraw so pointer/text/grab cursors and hover states react immediately.
+> See [GitHub Releases](https://github.com/ryhndastra/ixo/releases) for full version-by-version changelogs.
 
 ## Highlights
 
