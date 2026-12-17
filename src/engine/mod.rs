@@ -1884,29 +1884,6 @@ fn send_cdp_permission_sync(
             .to_string();
             host.send_dev_tools_message(Some(msg.as_bytes()));
         }
-        if state == PermissionState::Allow {
-            let cdp_perm = match kind {
-                SitePermissionKind::Notifications => Some("notifications"),
-                SitePermissionKind::Microphone => Some("audioCapture"),
-                SitePermissionKind::Camera => Some("videoCapture"),
-                SitePermissionKind::Location => Some("geolocation"),
-                SitePermissionKind::Clipboard => Some("clipboardReadWrite"),
-                SitePermissionKind::ScreenShare => None,
-            };
-            if let Some(perm_name) = cdp_perm {
-                let gid = DEVTOOLS_MSG_ID.fetch_add(1, Ordering::Relaxed);
-                let grant_msg = serde_json::json!({
-                    "id": gid,
-                    "method": "Browser.grantPermissions",
-                    "params": {
-                        "origin": origin,
-                        "permissions": [perm_name]
-                    }
-                })
-                .to_string();
-                host.send_dev_tools_message(Some(grant_msg.as_bytes()));
-            }
-        }
     }
 }
 
@@ -2805,11 +2782,16 @@ wrap_permission_handler! {
                 });
                 return 1;
             }
-            if allowed > 0 {
-                cb.cont(allowed);
-            } else {
-                cb.cancel();
-            }
+            let cb_owned = SendPendingPerm(PendingCefPermission::Media(cb.clone(), allowed));
+            post_to_cef_ui(move || {
+                if let PendingCefPermission::Media(cb, mask) = cb_owned.0 {
+                    if mask > 0 {
+                        cb.cont(mask);
+                    } else {
+                        cb.cancel();
+                    }
+                }
+            });
             1
         }
 
