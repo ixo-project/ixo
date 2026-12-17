@@ -142,6 +142,22 @@ impl IxoApp {
                 self.open_tab_with_url(&url);
                 Task::none()
             }
+            Message::UpdaterDismissWhatsNew => {
+                if self.tabs.tab_count() > 1 {
+                    if let Some(aid) = self.tabs.active_tab_id {
+                        let _ = self.tabs.close_tab(aid);
+                        if let Some(t) = self.tabs.active_tab() {
+                            self.url_input = super::app::format_display_url(&t.url);
+                            self.viewport_focused = !super::app::is_internal_page(&t.url);
+                        }
+                        self.ensure_active_webview();
+                        self.save_session();
+                        return Ok(Task::none());
+                    }
+                }
+                self.navigate_active("ixo://start");
+                Task::none()
+            }
             Message::SettingShowBookmarksBar(v) => {
                 self.config.general.show_bookmarks_bar = v;
                 let _ = self.config.save();

@@ -1024,7 +1024,14 @@ impl IxoApp {
                 ),
             };
 
-        let mut actions_row = row![].spacing(8).align_y(Alignment::Center);
+        let mut actions_row = row![
+            button(text("What's New").size(12).color(p.text_muted))
+                .on_press(Message::OpenInternalPage("ixo://whats-new".to_string()))
+                .padding([7, 12])
+                .style(subtle_btn_style(p, 8.0)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
         if show_notes {
             actions_row = actions_row.push(
                 button(text("Release Notes").size(12).color(p.text_muted))
@@ -1051,8 +1058,27 @@ impl IxoApp {
             }
         }
 
+        let mascot_badge = container(
+            image(Self::mascot_owl_handle())
+                .width(Length::Fixed(42.0))
+                .height(Length::Fixed(42.0))
+                .content_fit(ContentFit::Cover),
+        )
+        .padding(2)
+        .clip(true)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color::from_rgb8(0x0d, 0x0d, 0x11))),
+            border: Border {
+                color: Color::from_rgba(accent.r, accent.g, accent.b, 0.45),
+                width: 1.0,
+                radius: 12.0.into(),
+            },
+            ..container::Style::default()
+        });
+
         let status_banner = container(
             row![
+                mascot_badge,
                 column![
                     text(status_title).size(13.5).color(p.text),
                     text(status_sub).size(11.5).color(status_color),

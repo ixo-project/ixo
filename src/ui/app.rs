@@ -298,6 +298,7 @@ pub enum Message {
     UpdaterDownloadNow,
     UpdaterApplyNow,
     UpdaterOpenReleaseNotes,
+    UpdaterDismissWhatsNew,
     SettingShowBookmarksBar(bool),
     SettingHomepageChanged(String),
     SettingSaveHomepage,
@@ -1306,7 +1307,7 @@ fn fetch_web_search_suggestions(query: &str, use_ddg: bool) -> Vec<String> {
 
 impl IxoApp {
     pub fn boot(initial_cli_url: Option<String>) -> (Self, Task<Message>) {
-        let config = Config::load();
+        let mut config = Config::load();
         crate::filter::set_global_shield_enabled(config.privacy.adblock_enabled);
         crate::filter::set_tracking_level(&config.privacy.tracking_protection);
         crate::filter::set_send_dnt_gpc(config.privacy.send_dnt_gpc);
@@ -1445,6 +1446,34 @@ impl IxoApp {
             tabs.active_tab()
                 .map(|t| t.url.clone())
                 .unwrap_or_else(|| "ixo://start".to_string())
+        };
+
+        // Firefox-style What's New tab: ONLY appears once on startup AFTER restarting into
+        // a newer Ixo version (never pops up mid-session while browsing, and never interrupts
+        // first-run Onboarding on fresh installs).
+        let should_show_whats_new = crate::browser::updater::should_show_whats_new_on_startup(
+            &config.general.last_seen_version,
+            crate::browser::updater::CURRENT_VERSION,
+            config.general.onboarding_completed,
+        );
+        if config.general.last_seen_version != crate::browser::updater::CURRENT_VERSION {
+            config.general.last_seen_version =
+                crate::browser::updater::CURRENT_VERSION.to_string();
+            let _ = config.save();
+        }
+        let start_url = if should_show_whats_new && !had_cli_url {
+            let (wn_id, _) = tabs.create_tab("ixo://whats-new");
+            if let Some(t) = tabs.get_tab_mut(wn_id) {
+                t.title = format!(
+                    "What's New in Ixo v{}",
+                    crate::browser::updater::CURRENT_VERSION
+                );
+            }
+            let _ = tabs.switch_to_tab(wn_id);
+            restored_active_id = Some(wn_id);
+            "ixo://whats-new".to_string()
+        } else {
+            start_url
         };
 
         let mut expanded_bm_folders = HashSet::new();
@@ -2675,7 +2704,17 @@ impl IxoApp {
         if let Some(tab) = self.tabs.get_tab_mut(active_id) {
             tab.url = resolved.clone();
             if is_internal_page(&resolved) {
-                tab.title = "New Tab".to_string();
+                tab.title = match resolved.as_str() {
+                    "ixo://whats-new" => format!(
+                        "What's New in Ixo v{}",
+                        crate::browser::updater::CURRENT_VERSION
+                    ),
+                    "ixo://settings" => "Settings".to_string(),
+                    "ixo://downloads" => "Downloads".to_string(),
+                    "ixo://extensions" => "Extensions".to_string(),
+                    "ixo://history" => "History".to_string(),
+                    _ => "New Tab".to_string(),
+                };
                 tab.is_loading = false;
                 tab.webview = None;
             } else {
@@ -2702,10 +2741,17 @@ impl IxoApp {
             }
         }
         if let Some(t) = self.tabs.get_tab_mut(id) {
-            t.title = if url == "ixo://start" {
-                "New Tab".to_string()
-            } else {
-                url.to_string()
+            t.title = match url {
+                "ixo://start" => "New Tab".to_string(),
+                "ixo://whats-new" => format!(
+                    "What's New in Ixo v{}",
+                    crate::browser::updater::CURRENT_VERSION
+                ),
+                "ixo://settings" => "Settings".to_string(),
+                "ixo://downloads" => "Downloads".to_string(),
+                "ixo://extensions" => "Extensions".to_string(),
+                "ixo://history" => "History".to_string(),
+                _ => url.to_string(),
             };
         }
         let _ = self.tabs.switch_to_tab(id);

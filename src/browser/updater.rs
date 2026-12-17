@@ -19,6 +19,80 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Debug, Clone, Copy)]
+pub struct ReleaseHighlight {
+    pub badge: &'static str,
+    pub title: &'static str,
+    pub summary: &'static str,
+}
+
+/// Determine whether the Firefox-style `ixo://whats-new` tab should automatically open on startup.
+///
+/// Rules:
+/// - Never shown on a brand-new fresh install (onboarding handles first run).
+/// - Never triggered mid-session while browsing; ONLY evaluated once on startup after restarting
+///   into a newer version.
+/// - Shown once when `current > last_seen`, or when an existing user (`onboarding_completed`)
+///   upgrades from a version predating `last_seen_version`.
+pub fn should_show_whats_new_on_startup(
+    last_seen_version: &str,
+    current_version: &str,
+    onboarding_completed: bool,
+) -> bool {
+    let trimmed = last_seen_version.trim();
+    if trimmed.is_empty() {
+        return onboarding_completed;
+    }
+    match (SemVer::parse(trimmed), SemVer::parse(current_version)) {
+        (Some(prev), Some(cur)) => cur > prev,
+        _ => false,
+    }
+}
+
+/// Curated highlights for the active release shown on `ixo://whats-new` (0 network, 0 MB CEF RAM).
+pub fn current_release_highlights() -> (&'static str, &'static [ReleaseHighlight], &'static [ReleaseHighlight]) {
+    const TAGLINE: &str =
+        "Meet the Ixo Night Owl — automatic background updates, self-healing GPU rendering, and faster native browsing.";
+
+    const NEW_FEATURES: &[ReleaseHighlight] = &[
+        ReleaseHighlight {
+            badge: "NEW",
+            title: "Built-in Chrome-Style Auto-Updater",
+            summary: "Checks official GitHub Releases on a lightweight 0-MB-idle background thread, streams updates with 64 KB buffer + mandatory FIPS 180-4 SHA-256 verification, and restarts cleanly across Windows, Linux, and macOS.",
+        },
+        ReleaseHighlight {
+            badge: "NEW",
+            title: "Full Proprietary Media Codecs & Linux Widevine DRM",
+            summary: "Ships H.264, AAC, HEVC, and HLS/MSE playback out of the box across all 3 platforms, plus 1-click SHA-256 verified Widevine CDM setup in Settings on Linux.",
+        },
+        ReleaseHighlight {
+            badge: "NEW",
+            title: "Native Wayland Screen Share & Drag-and-Drop",
+            summary: "System monitor & window picker via xdg-desktop-portal + dynamic PipeWire streaming, alongside live drop-zone Wayland file drag-and-drop.",
+        },
+    ];
+
+    const FIXES_AND_PERF: &[ReleaseHighlight] = &[
+        ReleaseHighlight {
+            badge: "FIX",
+            title: "Automatic Zero-Copy GPU Fallback (No More Blank Viewports)",
+            summary: "Detects incompatible hybrid-GPU drivers or zero-frame stalls automatically and transitions seamlessly to Compatibility Render Mode, while keeping full 144Hz Zero-Copy on supported GPUs.",
+        },
+        ReleaseHighlight {
+            badge: "PERF",
+            title: "144Hz Smooth Mouse Wheel & 1:1 Touchpad Scrolling",
+            summary: "Frame-rate-independent exponential wheel physics, 0ms 1:1 touchpad delta forwarding, GPU-composited nested scrollers, and a 24-slot LRU Linux DMA-BUF ring cache.",
+        },
+        ReleaseHighlight {
+            badge: "FIX",
+            title: "Ubuntu 22.04 / Linux Mint Compatibility & Windows Taskbar Pinning",
+            summary: "Built against GLIBC <= 2.35 with automatic AppArmor sandbox handling, unified Windows AppUserModelID shortcuts, atomic session/download persistence, and responsive web cursors.",
+        },
+    ];
+
+    (TAGLINE, NEW_FEATURES, FIXES_AND_PERF)
+}
 const DEFAULT_MANIFEST_URL: &str =
     "https://github.com/ryhndastra/ixo/releases/latest/download/latest.json";
 const DEFAULT_GITHUB_API_URL: &str = "https://api.github.com/repos/ryhndastra/ixo/releases/latest";
@@ -1515,5 +1589,20 @@ mod tests {
         assert_eq!(sanitize_filename("Ixo-Setup-1.3.0-x64.exe").unwrap(), "Ixo-Setup-1.3.0-x64.exe");
         assert!(sanitize_filename("..").is_err());
         assert!(sanitize_filename(".hidden").is_err());
+    }
+
+    #[test]
+    fn test_should_show_whats_new_on_startup() {
+        // Brand-new user: onboarding handles first run, never show What's New
+        assert!(!should_show_whats_new_on_startup("", "1.3.0", false));
+        // Existing user upgrading from a version before last_seen_version existed
+        assert!(should_show_whats_new_on_startup("", "1.3.0", true));
+        // Normal upgrade after restarting into newer version
+        assert!(should_show_whats_new_on_startup("1.2.2", "1.3.0", true));
+        assert!(should_show_whats_new_on_startup("v1.2.2", "1.2.3", true));
+        // Same version on subsequent restarts: must NOT show again
+        assert!(!should_show_whats_new_on_startup("1.3.0", "1.3.0", true));
+        // Downgrade: do not show
+        assert!(!should_show_whats_new_on_startup("1.4.0", "1.3.0", true));
     }
 }

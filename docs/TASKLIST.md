@@ -343,3 +343,6 @@
 - [x] **25.3 — CI Release Manifest (`latest.json`) & Windows Silent Restart Packaging**
   - [x] Generate `latest.json` alongside `SHA256SUMS.txt` in `.github/workflows/release.yml`
   - [x] Enable `CloseApplications=force` & silent `/relaunch=1` hook in `packaging/windows/ixo.iss` for seamless silent updates
+- [x] **25.4 — Post-Update `ixo://whats-new` Page & Ixo Night Owl Mascot**
+  - [x] Embed lightweight `assets/mascot_owl.jpg` (14 KB, lazily decoded) and build native Rust `ixo://whats-new` highlights page (0 MB CEF RAM)
+  - [x] Track `last_seen_version` in `GeneralConfig` so `ixo://whats-new` opens strictly once on startup AFTER restarting into a newer version (never mid-session while browsing, never interrupting fresh-install Onboarding)

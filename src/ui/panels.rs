@@ -3667,4 +3667,241 @@ impl IxoApp {
             })
             .into()
     }
+
+    /// Cached handle for the Ixo Night Owl mascot (14 KB embedded, decoded lazily on first view).
+    pub(super) fn mascot_owl_handle() -> image::Handle {
+        static HANDLE: std::sync::OnceLock<image::Handle> = std::sync::OnceLock::new();
+        HANDLE
+            .get_or_init(|| {
+                image::Handle::from_bytes(include_bytes!("../../assets/mascot_owl.jpg").as_slice())
+            })
+            .clone()
+    }
+
+    /// Firefox-style post-update "What's New" internal page (`ixo://whats-new`, 0 MB CEF RAM).
+    pub(super) fn view_whats_new_page(&self) -> Element<'_, Message> {
+        use crate::browser::updater::{current_release_highlights, ReleaseHighlight, CURRENT_VERSION};
+
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let (tagline, new_features, fixes_perf) = current_release_highlights();
+
+        let mascot_frame = container(
+            image(Self::mascot_owl_handle())
+                .width(Length::Fixed(116.0))
+                .height(Length::Fixed(116.0))
+                .content_fit(iced::ContentFit::Cover),
+        )
+        .padding(4)
+        .clip(true)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color::from_rgb8(0x0d, 0x0d, 0x11))),
+            border: Border {
+                color: Color::from_rgba(accent.r, accent.g, accent.b, 0.55),
+                width: 1.5,
+                radius: 24.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+        let start_browsing_msg = Message::UpdaterDismissWhatsNew;
+
+        let hero_copy = column![
+            row![
+                container(
+                    text(format!("UPDATED TO v{CURRENT_VERSION}"))
+                        .size(10.5)
+                        .color(accent)
+                )
+                .padding([3, 10])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(
+                        accent.r, accent.g, accent.b, 0.16,
+                    ))),
+                    border: Border {
+                        color: Color::from_rgba(accent.r, accent.g, accent.b, 0.45),
+                        width: 1.0,
+                        radius: 999.0.into(),
+                    },
+                    ..container::Style::default()
+                }),
+                container(text("Night Owl Edition").size(10.5).color(p.text_muted))
+                    .padding([3, 10])
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(p.pill_bg)),
+                        border: Border {
+                            color: p.border,
+                            width: 1.0,
+                            radius: 999.0.into(),
+                        },
+                        ..container::Style::default()
+                    }),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            text(format!("Welcome to Ixo v{CURRENT_VERSION}"))
+                .size(26)
+                .color(p.text),
+            text(tagline).size(13.5).color(p.text_muted),
+            Space::new().height(4),
+            row![
+                button(text("Start Browsing").size(13).color(Color::BLACK))
+                    .on_press(start_browsing_msg)
+                    .padding([9, 18])
+                    .style(move |_, status| Self::themed_accent_btn_style(accent, status, 9.0)),
+                button(text("Release Notes").size(12.5).color(p.text))
+                    .on_press(Message::UpdaterOpenReleaseNotes)
+                    .padding([9, 14])
+                    .style(move |_, status| button::Style {
+                        background: Some(Background::Color(
+                            if matches!(status, button::Status::Hovered) {
+                                p.card_hover
+                            } else {
+                                p.pill_bg
+                            },
+                        )),
+                        border: Border {
+                            color: p.border_strong,
+                            width: 1.0,
+                            radius: 9.0.into(),
+                        },
+                        ..button::Style::default()
+                    }),
+                button(text("Update Settings").size(12.5).color(p.text_muted))
+                    .on_press(Message::OpenInternalPage("ixo://settings".to_string()))
+                    .padding([9, 14])
+                    .style(move |_, status| button::Style {
+                        background: if matches!(status, button::Status::Hovered) {
+                            Some(Background::Color(p.hover_overlay))
+                        } else {
+                            None
+                        },
+                        border: Border {
+                            color: p.border,
+                            width: 1.0,
+                            radius: 9.0.into(),
+                        },
+                        ..button::Style::default()
+                    }),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(8)
+        .width(Length::Fill);
+
+        let hero_card = container(
+            row![mascot_frame, hero_copy]
+                .spacing(24)
+                .align_y(Alignment::Center),
+        )
+        .padding([24, 26])
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.card)),
+            border: Border {
+                color: Color::from_rgba(accent.r, accent.g, accent.b, 0.35),
+                width: 1.0,
+                radius: 18.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+        let build_section =
+            |heading: &'static str, items: &'static [ReleaseHighlight]| -> Element<'_, Message> {
+                let mut cards = column![].spacing(10).width(Length::Fill);
+                for item in items {
+                    let badge_col = match item.badge {
+                        "NEW" => accent,
+                        "PERF" => Color::from_rgb8(0x22, 0xc5, 0x5e),
+                        _ => Color::from_rgb8(0x38, 0xbd, 0xf8),
+                    };
+                    let badge = container(text(item.badge).size(10.0).color(badge_col))
+                        .padding([2, 8])
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(Color::from_rgba(
+                                badge_col.r,
+                                badge_col.g,
+                                badge_col.b,
+                                0.14,
+                            ))),
+                            border: Border {
+                                color: Color::from_rgba(badge_col.r, badge_col.g, badge_col.b, 0.42),
+                                width: 1.0,
+                                radius: 999.0.into(),
+                            },
+                            ..container::Style::default()
+                        });
+
+                    cards = cards.push(
+                        container(
+                            column![
+                                row![badge, text(item.title).size(14).color(p.text)]
+                                    .spacing(10)
+                                    .align_y(Alignment::Center),
+                                text(item.summary).size(12.5).color(p.text_muted),
+                            ]
+                            .spacing(6),
+                        )
+                        .padding([14, 18])
+                        .width(Length::Fill)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(p.card)),
+                            border: Border {
+                                color: p.border,
+                                width: 1.0,
+                                radius: 12.0.into(),
+                            },
+                            ..container::Style::default()
+                        }),
+                    );
+                }
+                column![text(heading).size(16).color(p.text), cards]
+                    .spacing(10)
+                    .width(Length::Fill)
+                    .into()
+            };
+
+        let footer = container(
+            row![
+                text("Ixo checks for updates quietly in the background and verifies every download with SHA-256.")
+                    .size(11.5)
+                    .color(p.text_muted),
+                Space::new().width(Length::Fill),
+                text(format!("v{CURRENT_VERSION}")).size(11.5).color(p.text_muted),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .padding([8, 4])
+        .width(Length::Fill);
+
+        let content = column![
+            hero_card,
+            build_section("What's New", new_features),
+            build_section("Fixes & Performance", fixes_perf),
+            footer,
+        ]
+        .spacing(22)
+        .padding([34, 32])
+        .max_width(840)
+        .width(Length::Fill);
+
+        container(
+            scrollable(
+                container(content)
+                    .width(Length::Fill)
+                    .center_x(Length::Fill),
+            )
+            .direction(Self::slim_scrollbar_dir())
+            .style(Self::slim_scrollbar_style(p.is_light))
+            .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.page_bg)),
+            ..container::Style::default()
+        })
+        .into()
+    }
 }

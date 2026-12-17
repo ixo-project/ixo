@@ -51,6 +51,8 @@ pub struct GeneralConfig {
     pub auto_check_updates: bool,
     #[serde(default = "default_true")]
     pub auto_download_updates: bool,
+    #[serde(default)]
+    pub last_seen_version: String,
 }
 
 fn default_devtools_width() -> f32 {
@@ -90,6 +92,7 @@ impl Default for GeneralConfig {
             onboarding_completed: false,
             auto_check_updates: true,
             auto_download_updates: true,
+            last_seen_version: String::new(),
         }
     }
 }

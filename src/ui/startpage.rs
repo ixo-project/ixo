@@ -497,6 +497,8 @@ impl IxoApp {
             self.view_downloads_page()
         } else if active_url == "ixo://extensions" {
             self.view_extensions_page()
+        } else if active_url == "ixo://whats-new" {
+            self.view_whats_new_page()
         } else if active_url == "ixo://history" {
             self.view_history_page()
         } else if active_url == "ixo://settings" {

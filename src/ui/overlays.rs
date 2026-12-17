@@ -3066,6 +3066,12 @@ impl IxoApp {
                 Message::UpdaterCheckNow,
             ),
             (
+                "What's New in Ixo",
+                "View highlights & fixes for this version",
+                "",
+                Message::OpenInternalPage("ixo://whats-new".to_string()),
+            ),
+            (
                 "Developer Tools",
                 "Inspect active webpage",
                 "F12",
