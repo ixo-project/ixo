@@ -87,9 +87,26 @@ window.__ixoScreenShareReady=function(id,w,h){
         st.width=s.canvas.width;
         st.height=s.canvas.height;
         st.frameRate=24;
+        st.aspectRatio=s.canvas.height>0?(s.canvas.width/s.canvas.height):(16/9);
         st.displaySurface='monitor';
+        st.cursor='always';
+        st.resizeMode='none';
+        st.deviceId='ixo-screen-'+id;
         return st;
       };
+      tr.getCapabilities=function(){
+        return {
+          width:{min:1,max:4096},
+          height:{min:1,max:4096},
+          frameRate:{min:1,max:60},
+          displaySurface:'monitor',
+          cursor:['always'],
+          resizeMode:['none'],
+          deviceId:'ixo-screen-'+id
+        };
+      };
+      tr.applyConstraints=function(){return Promise.resolve();};
+      Object.defineProperty(tr,'label',{configurable:true,get:function(){return 'Screen';}});
     }catch(e){}
   }
   s.resolve(stream);
@@ -140,6 +157,9 @@ var nativeGetDisplayMedia=navigator.mediaDevices.getDisplayMedia
 
 try{
   navigator.mediaDevices.getDisplayMedia=function(_constraints){
+    if(_constraints&&_constraints.controller){
+      try{_constraints.controller.setFocusBehavior=function(){};}catch(e){}
+    }
     return new Promise(function(resolve,reject){
       var id=++seq;
       var canvas=document.createElement('canvas');
@@ -326,18 +346,20 @@ fn run_screen_share_worker(
         return;
     }
 
-    let (ready_w, ready_h) = clamp_dimensions(init_w.max(320) as u32, init_h.max(180) as u32);
+    let src_w = init_w.max(320) as u32;
+    let src_h = init_h.max(180) as u32;
+    let (ready_w, ready_h) = clamp_dimensions(src_w, src_h);
     if super::debug_media_enabled() {
         eprintln!(
-            "[ixo][screenshare] portal granted node_id={node_id} size={init_w}x{init_h} -> stream {ready_w}x{ready_h}"
+            "[ixo][screenshare] portal granted node_id={node_id} size={src_w}x{src_h} -> stream {ready_w}x{ready_h}"
         );
     }
 
     if let Err(err) = run_pipewire_capture(
         node_id,
         pw_fd.into_raw_fd(),
-        ready_w,
-        ready_h,
+        src_w,
+        src_h,
         req_id,
         browser.clone(),
         stop_flag.clone(),
@@ -847,11 +869,26 @@ unsafe fn parse_video_format_pod(pod_ptr: *const c_void) -> Option<(u32, u32, u3
         if body_start + body_words > words.len() {
             break;
         }
-        if key == SPA_FORMAT_VIDEO_FORMAT && val_type == SPA_TYPE_ID && val_size >= 4 {
-            format = words[body_start];
-        } else if key == SPA_FORMAT_VIDEO_SIZE && val_type == SPA_TYPE_RECTANGLE && val_size >= 8 {
-            width = words[body_start];
-            height = words[body_start + 1];
+        if key == SPA_FORMAT_VIDEO_FORMAT {
+            if val_type == SPA_TYPE_ID && val_size >= 4 {
+                format = words[body_start];
+            } else if val_type == SPA_TYPE_CHOICE
+                && val_size >= 20
+                && words[body_start + 3] == SPA_TYPE_ID
+            {
+                format = words[body_start + 4];
+            }
+        } else if key == SPA_FORMAT_VIDEO_SIZE {
+            if val_type == SPA_TYPE_RECTANGLE && val_size >= 8 {
+                width = words[body_start];
+                height = words[body_start + 1];
+            } else if val_type == SPA_TYPE_CHOICE
+                && val_size >= 24
+                && words[body_start + 3] == SPA_TYPE_RECTANGLE
+            {
+                width = words[body_start + 4];
+                height = words[body_start + 5];
+            }
         }
         pos = body_start + body_words;
     }
@@ -927,10 +964,10 @@ unsafe extern "C" fn on_stream_param_changed(
                 ),
             );
         }
-        let buf_pod = build_mem_buffers_pod();
-        let mut ptr = buf_pod.as_ptr();
-        (ctx.lib.pw_stream_update_params)(ctx.stream, &mut ptr, 1);
     }
+    let buf_pod = build_mem_buffers_pod();
+    let mut ptr = buf_pod.as_ptr();
+    (ctx.lib.pw_stream_update_params)(ctx.stream, &mut ptr, 1);
 }
 
 #[cfg(target_os = "linux")]
@@ -963,16 +1000,28 @@ unsafe extern "C" fn on_stream_process(user_data: *mut c_void) {
                     } else {
                         ctx.src_w as usize * bpp
                     };
+                    let mut frame_w = ctx.src_w as usize;
+                    let mut frame_h = ctx.src_h as usize;
+                    if chunk.stride > 0 && (chunk.size as usize) >= stride {
+                        let inferred_h = (chunk.size as usize) / stride;
+                        let inferred_w = stride / bpp;
+                        if inferred_w >= 64 && inferred_h >= 64 && (inferred_w != frame_w || inferred_h != frame_h) {
+                            frame_w = inferred_w;
+                            frame_h = inferred_h;
+                            ctx.src_w = frame_w as u32;
+                            ctx.src_h = frame_h as u32;
+                        }
+                    }
                     let avail = d.maxsize.saturating_sub(chunk.offset) as usize;
-                    let needed = stride.saturating_mul(ctx.src_h as usize);
+                    let needed = stride.saturating_mul(frame_h);
                     if avail >= needed && needed > 0 {
                         let base = (d.data as *const u8).add(chunk.offset as usize);
                         let src = std::slice::from_raw_parts(base, needed);
-                        let (out_w, out_h) = clamp_dimensions(ctx.src_w, ctx.src_h);
+                        let (out_w, out_h) = clamp_dimensions(frame_w as u32, frame_h as u32);
                         convert_and_scale_to_rgb(
                             src,
-                            ctx.src_w as usize,
-                            ctx.src_h as usize,
+                            frame_w,
+                            frame_h,
                             stride,
                             ctx.pix_fmt,
                             out_w as usize,
@@ -1067,8 +1116,8 @@ fn convert_and_scale_to_rgb(
 fn run_pipewire_capture(
     node_id: u32,
     pw_fd: c_int,
-    ready_w: u32,
-    ready_h: u32,
+    init_src_w: u32,
+    init_src_h: u32,
     req_id: u64,
     browser: SendBrowserHandle,
     stop_flag: Arc<AtomicBool>,
@@ -1127,8 +1176,8 @@ fn run_pipewire_capture(
             stop_flag: stop_flag.clone(),
             ready_sent: false,
             pix_fmt: SPA_VIDEO_FORMAT_BGRX,
-            src_w: ready_w,
-            src_h: ready_h,
+            src_w: init_src_w,
+            src_h: init_src_h,
             last_frame_at: Instant::now() - std::time::Duration::from_secs(1),
             rgb_buf: Vec::new(),
             jpeg_buf: Vec::with_capacity(64 * 1024),
