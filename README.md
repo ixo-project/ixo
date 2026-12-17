@@ -9,10 +9,14 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.2.1</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
+  <strong>Status:</strong> <code>v1.2.2</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
 </p>
 
 ---
+
+## What's New in v1.2.2
+
+- **Automatic Zero-Copy GPU Fallback (Hybrid-GPU & Driver Compatibility):** Added 3-layer runtime auto-fallback from Zero-Copy GPU to Compatibility (`on_paint`) mode whenever a GPU driver rejects shared texture import (`DMA-BUF`/`DXGI`/`IOSurface`), CEF falls back to CPU `on_paint`, or 0 frames arrive after page load — eliminating blank/gray viewports on hybrid-GPU laptops while keeping full 144Hz Zero-Copy on supported GPUs.
 
 ## What's New in v1.2.1
 
