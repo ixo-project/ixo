@@ -630,7 +630,10 @@ wrap_app! {
         ) {
             if let Some(cmd) = command_line {
                 let cfg = crate::config::Config::load();
-                cmd.append_switch(Some(&CefString::from("enable-smooth-scrolling")));
+                // Disable Chromium's mouse-wheel-only ScrollAnimator so CEF OSR executes
+                // 1:1 touchpad pixel deltas with 0ms lag and lets CefViewport drive 144Hz
+                // smooth-wheel physics cleanly for discrete mouse wheels.
+                cmd.append_switch(Some(&CefString::from("disable-smooth-scrolling")));
                 if cfg.appearance.theme != "light" {
                     cmd.append_switch(Some(&CefString::from("force-dark-mode")));
                 }
@@ -686,15 +689,14 @@ wrap_app! {
                     );
                 }
                 cmd.append_switch(Some(&CefString::from("process-per-site")));
-                cmd.append_switch(Some(&CefString::from("disable-gpu-shader-disk-cache")));
                 cmd.append_switch(Some(&CefString::from("disable-field-trial-config")));
                 cmd.append_switch_with_value(
                     Some(&CefString::from("renderer-process-limit")),
-                    Some(&CefString::from("2")),
+                    Some(&CefString::from("4")),
                 );
                 cmd.append_switch_with_value(
                     Some(&CefString::from("disk-cache-size")),
-                    Some(&CefString::from("33554432")),
+                    Some(&CefString::from("134217728")),
                 );
                 cmd.append_switch_with_value(
                     Some(&CefString::from("media-cache-size")),
@@ -764,9 +766,6 @@ wrap_app! {
                     cmd.append_switch(Some(&CefString::from("disable-gpu-compositing")));
                 } else {
                     cmd.append_switch(Some(&CefString::from("enable-gpu-rasterization")));
-                }
-                if !cfg.performance.smooth_scrolling {
-                    cmd.append_switch(Some(&CefString::from("disable-smooth-scrolling")));
                 }
                 if !cfg.downloads.open_pdf_internally {
                     cmd.append_switch(Some(&CefString::from("disable-pdf-extension")));
@@ -2545,25 +2544,41 @@ wrap_load_handler! {
                     if (!window.__ixoAudioHooked) {
                         window.__ixoAudioHooked = true;
                         let lastAudio = false;
-                        function checkAudio() {
-                            const media = document.querySelectorAll('audio,video');
+                        const activeMedia = new Set();
+                        function emitAudio() {
                             let playing = false;
-                            for (const m of media) {
-                                if (!m.paused && !m.ended && m.readyState >= 2 && m.volume > 0 && !m.muted) {
+                            for (const m of activeMedia) {
+                                if (!m.isConnected || m.paused || m.ended || m.muted || m.volume === 0) {
+                                    activeMedia.delete(m);
+                                    continue;
+                                }
+                                if (m.readyState >= 2) {
                                     playing = true;
-                                    break;
                                 }
                             }
                             if (playing !== lastAudio) {
                                 lastAudio = playing;
-                                console.log('__IXO_AUDIO__:' + (playing ? '1' : '0'));
+                                (window.__ixoLog || console.log)('__IXO_AUDIO__:' + (playing ? '1' : '0'));
                             }
                         }
-                        for (const ev of ['play', 'playing', 'pause', 'ended', 'emptied', 'volumechange']) {
-                            document.addEventListener(ev, checkAudio, true);
+                        function onMediaEvent(e) {
+                            const t = e && e.target;
+                            if (t && (t.tagName === 'AUDIO' || t.tagName === 'VIDEO')) {
+                                if (!t.paused && !t.ended && !t.muted && t.volume > 0) {
+                                    activeMedia.add(t);
+                                } else {
+                                    activeMedia.delete(t);
+                                }
+                            }
+                            emitAudio();
                         }
-                        setInterval(checkAudio, 1500);
-                        checkAudio();
+                        for (const ev of ['play', 'playing', 'pause', 'ended', 'emptied', 'volumechange']) {
+                            document.addEventListener(ev, onMediaEvent, { capture: true, passive: true });
+                        }
+                        for (const m of document.querySelectorAll('audio,video')) {
+                            if (!m.paused && !m.ended && !m.muted && m.volume > 0) activeMedia.add(m);
+                        }
+                        emitAudio();
                     }
                     if (!window.__ixoGlanceHooked) {
                         window.__ixoGlanceHooked = true;
