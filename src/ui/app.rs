@@ -327,6 +327,8 @@ pub enum Message {
     SettingDoh(String),
     SettingDohCustomChanged(String),
     SettingApplyDohCustom,
+    SettingEnableDrm(bool),
+    SettingInstallWidevine(bool),
     SettingClearCookies,
     SettingClearCache,
     SettingClearDomainChanged(String),
@@ -683,6 +685,7 @@ pub struct IxoApp {
     pub(super) external_proto_always_allow: bool,
     pub(super) allowed_external_protocols: HashSet<(String, String)>,
     pub(super) pending_site_permission: Option<PendingSitePermission>,
+    pub(super) pending_site_permission_queue: std::collections::VecDeque<PendingSitePermission>,
     pub(super) app_menu_open: bool,
     pub(super) zoom_level: f64,
     pub(super) translate_target_lang: String,
@@ -717,6 +720,8 @@ pub struct IxoApp {
     pub(super) settings_disk_usage_text: String,
     pub(super) settings_is_default_browser: bool,
     pub(super) settings_status_toast: Option<String>,
+    pub(super) settings_widevine_status: crate::engine::widevine::WidevineStatus,
+    pub(super) settings_widevine_busy: bool,
     pub(super) wp_preview_bg1: Option<image::Handle>,
     pub(super) wp_preview_bg2: Option<image::Handle>,
     pub(super) wp_custom_previews: HashMap<String, image::Handle>,
@@ -1302,6 +1307,7 @@ impl IxoApp {
         );
         crate::engine::set_min_font_size(config.appearance.min_font_size);
         crate::engine::set_website_color_scheme(&config.appearance.website_color_scheme);
+        crate::ui::viewport::set_smooth_scroll_enabled(config.performance.smooth_scrolling);
 
         let wp_custom_previews = HashMap::new();
         let init_icons = CachedIcons::new(
@@ -1464,6 +1470,10 @@ impl IxoApp {
         // ixo://settings is opened so cold startup stays instant (especially on Windows NTFS).
         let settings_disk_usage_text = "—".to_string();
         let settings_is_default_browser = false;
+        let settings_widevine_status = crate::engine::widevine::inspect_status(
+            &crate::engine::widevine::default_profile_dir(),
+            config.privacy.enable_drm,
+        );
         let init_zoom = config.appearance.default_zoom;
         let mut app = Self {
             config,
@@ -1539,6 +1549,7 @@ impl IxoApp {
             external_proto_always_allow: false,
             allowed_external_protocols: HashSet::new(),
             pending_site_permission: None,
+            pending_site_permission_queue: std::collections::VecDeque::new(),
             app_menu_open: false,
             zoom_level: init_zoom,
             translate_target_lang: "Indonesian".to_string(),
@@ -1573,6 +1584,8 @@ impl IxoApp {
             settings_disk_usage_text,
             settings_is_default_browser,
             settings_status_toast: None,
+            settings_widevine_status,
+            settings_widevine_busy: false,
             wp_preview_bg1,
             wp_preview_bg2,
             wp_custom_previews,
@@ -3052,13 +3065,18 @@ impl IxoApp {
                         }
                     }
                     let mut title = url.clone();
+                    let mut url_changed = false;
                     if let Some(tab) = self.tabs.get_tab_mut(tab_id) {
                         if tab.url != url {
                             tab.url = url.clone();
                             title = tab.title.clone();
+                            url_changed = true;
                         }
                     }
                     self.favicons.get_or_fetch(&url);
+                    if url_changed {
+                        self.save_session();
+                    }
                     if self.config.privacy.history_mode != "never" {
                         let hhmm = chrono::Local::now().format("%H:%M").to_string();
                         let date = chrono::Local::now()
@@ -3131,6 +3149,20 @@ impl IxoApp {
                         Err(e) => format!("Chrome extension install failed: {e}"),
                     });
                 }
+                EngineEvent::WidevineInstalled(res) => {
+                    self.settings_widevine_busy = false;
+                    match res {
+                        Ok(status) => {
+                            let toast = status.summary_text();
+                            self.settings_widevine_status = status;
+                            self.settings_status_toast = Some(toast);
+                        }
+                        Err(e) => {
+                            self.settings_status_toast =
+                                Some(format!("Widevine CDM setup failed: {e}"));
+                        }
+                    }
+                }
                 EngineEvent::OpenUrlInNewTab(url) => {
                     if self.config.tabs.switch_to_new_tab {
                         self.open_tab_with_url(&url);
@@ -3190,13 +3222,31 @@ impl IxoApp {
                     kind,
                     media_mask,
                 } => {
-                    self.pending_site_permission = Some(PendingSitePermission {
+                    if kind != SitePermissionKind::ScreenShare && media_mask == 0 {
+                        match self.site_prefs.permission(&host, kind) {
+                            PermissionState::Allow => {
+                                crate::engine::respond_site_permission(prompt_id, true);
+                                continue;
+                            }
+                            PermissionState::Block => {
+                                crate::engine::respond_site_permission(prompt_id, false);
+                                continue;
+                            }
+                            PermissionState::Ask => {}
+                        }
+                    }
+                    let req = PendingSitePermission {
                         prompt_id,
                         host,
                         kind,
                         media_mask,
-                        remember: true,
-                    });
+                        remember: kind != SitePermissionKind::ScreenShare,
+                    };
+                    if self.pending_site_permission.is_none() {
+                        self.pending_site_permission = Some(req);
+                    } else {
+                        self.pending_site_permission_queue.push_back(req);
+                    }
                 }
                 EngineEvent::AdBlocked { tab_id, .. } => {
                     if self.tabs.active_tab_id == Some(tab_id) {

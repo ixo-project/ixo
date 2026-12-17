@@ -271,6 +271,8 @@ impl IxoApp {
                 }
                 if self.config.downloads.clear_on_exit {
                     self.downloads.clear_completed();
+                } else {
+                    self.downloads.save();
                 }
                 self.save_session();
                 if let Some(wid) = self.window_id {
@@ -1336,6 +1338,8 @@ impl IxoApp {
                 }
                 if self.config.downloads.clear_on_exit {
                     self.downloads.clear_completed();
+                } else {
+                    self.downloads.save();
                 }
                 self.save_session();
                 if let Some(wid) = self.window_id {

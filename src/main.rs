@@ -92,6 +92,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             min_size: Some(Size::new(640.0, 420.0)),
             maximized: init_maximized,
             decorations: false,
+            exit_on_close_request: false,
             icon: load_window_icon(),
             #[cfg(target_os = "linux")]
             platform_specific: window::settings::PlatformSpecific {

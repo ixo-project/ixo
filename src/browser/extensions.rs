@@ -612,7 +612,7 @@ fn localize_manifest_string(raw: &str, manifest: &serde_json::Value, dir: &Path)
         .map(str::to_string)
 }
 
-fn crx_zip_payload(crx: &[u8]) -> Result<&[u8], String> {
+pub(crate) fn crx_zip_payload(crx: &[u8]) -> Result<&[u8], String> {
     let u32_at = |i: usize| crx.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
     if crx.get(..4) != Some(b"Cr24") {
         return Err("Not a CRX package".to_string());
@@ -628,7 +628,7 @@ fn crx_zip_payload(crx: &[u8]) -> Result<&[u8], String> {
         .ok_or_else(|| "Corrupt CRX package".to_string())
 }
 
-fn unzip_into(zip: &[u8], dest: &Path) -> Result<(), String> {
+pub(crate) fn unzip_into(zip: &[u8], dest: &Path) -> Result<(), String> {
     let corrupt = || "Corrupt extension archive".to_string();
     let u16_at = |i: usize| zip.get(i..i + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize);
     let u32_at = |i: usize| zip.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);

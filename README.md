@@ -9,30 +9,31 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.1.1</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
+  <strong>Status:</strong> <code>v1.2.0</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
 </p>
 
 ---
 
-## What's New in v1.1.1
+## What's New in v1.2.0
 
 **New features**
 
-- **Real Chrome extensions (Manifest V3):** Paste a Chrome Web Store link or extension ID in `ixo://extensions` to install it, or load an unpacked MV3 folder. Ixo loads them through Chromium's own extension system, so content scripts, background service workers, `chrome.storage`, and `declarativeNetRequest` work. Verified with uBlock Origin Lite from the Web Store. Restart Ixo after installing, enabling, disabling, or removing a Chrome extension.
-- **Screen sharing:** `getDisplayMedia()` (Google Meet, Discord, Zoom web) now asks "Allow this site to share your screen?" and shares the screen after you allow it.
-- **Native file picker:** `<input type="file">` (WhatsApp Web attachments, upload forms) opens the Windows file dialog, with single, multiple, folder, and save modes plus the site's file-type filter.
-- **Drag and drop files into pages:** Files dragged from Explorer onto a page reach the site's `drop` handler (WhatsApp Web, Google Drive, upload zones).
+- **Full Proprietary Media Codecs (Linux, Windows & macOS):** Bundles SHA-256 verified CEF `158.0.7` built with H.264, AAC, and HEVC support (`proprietary_codecs=true`, `ffmpeg_branding="Chrome"`), enabling web video playback, HLS/MSE streams, and messaging media across all 3 platforms.
+- **Linux DRM / Widevine CDM Loader (`ixo://settings` → Privacy & Security):** Zero-network startup auto-detection of local Widevine CDM installations plus a 1-click SHA-256 verified installer/updater in Settings for protected streaming media on Linux.
+- **Native Linux Wayland Screen Share & Drag-and-Drop:** Built-in `xdg-desktop-portal` ScreenCast monitor/window picker + dynamic PipeWire stream bridge (`getDisplayMedia`), alongside native `wl_data_device` file drag-and-drop with live drop-zone hover previews.
+- **144Hz Smooth Mouse-Wheel & 1:1 Touchpad Scrolling:** Frame-rate-independent exponential smooth-scroll engine for discrete mouse wheels, 0ms 1:1 touchpad pixel forwarding, GPU-composited nested scrollers (`--enable-prefer-compositing-to-lcd-text`), and a 24-slot LRU Linux DMA-BUF ring cache.
 
 **Fixes**
 
-- `Esc` now exits HTML5 video fullscreen.
-- Web Store downloads no longer time out on networks with broken IPv6: the extension downloader prefers IPv4.
+- **Async Native File Picker & Site Permissions:** Moved file dialogs off CEF's UI thread and synced Mic, Camera, Notifications, Location, and Clipboard permissions cleanly to Chromium via per-permission CDP updates.
+- **Session & Download Persistence:** Atomic `session.json` saves on URL changes and OS window close (`Alt+F4`/close button), plus atomic `downloads.json` saves and startup reconciliation so finished downloads never get stuck at 100% on restart.
+- **Web Cursor & Hover Responsiveness:** Wired `DisplayHandler::on_cursor_change` to Iced's mouse interaction and flushed deferred hover coordinates on redraw so pointer/text/grab cursors and hover states react immediately.
 
 ## Highlights
 
 - **Pure-Rust GPU UI (`iced 0.14` + `wgpu 27`):** Every piece of browser chrome (tabs, vertical/horizontal/compact/zen sidebar, URL bar, startpage, popovers, settings, onboarding, Command Palette, and Glance) is rendered natively in Rust.
 - **Cross-Platform True Zero-Copy GPU Rendering (`on_accelerated_paint`):**
-  - **Linux:** Direct Vulkan DMA-BUF import (`ash` + `wgpu-hal` with DRM format modifiers + 12-slot per-tab kernel inode ring cache at ~5–6 µs/frame) and zero-`view()` 144Hz frame pacing.
+  - **Linux:** Direct Vulkan DMA-BUF import (`ash` + `wgpu-hal` with DRM format modifiers + 24-slot LRU per-tab kernel inode ring cache at ~3–6 µs/frame) and zero-`view()` 144Hz frame pacing.
   - **Windows:** Direct DX12 / DXGI shared texture import (`ID3D12Device::OpenSharedHandle`).
   - **macOS:** Direct Metal `IOSurface` texture import.
   - **Built-in Compatibility Kill-Switch:** Experiencing black screens or driver glitches? Toggle **Switch to Compatibility Mode** in `ixo://settings` → *Memory & Performance* (or set `IXO_ZERO_COPY=0`) to switch back to standard CPU-to-GPU `on_paint` (and OpenGL on Windows to save ~60 MB RAM).
@@ -114,7 +115,7 @@ Measured on Windows 11 (RTX 3050 Laptop GPU, 1920×1080 @ 144 Hz, CPU seconds pe
 
 - **Chromium Engine Baseline:** Because Ixo renders webpages with CEF (Chromium 158), a single heavy web app still uses standard Chromium renderer memory. Ixo's RAM advantage comes from its pure-Rust UI, strict renderer caps, `was_hidden` background pausing, and automatic 0 MB tab hibernation across many open tabs.
 - **Zero-Copy Driver Sensitivity:** True zero-copy GPU texture sharing depends on OS/GPU drivers (Vulkan DMA-BUF on Linux, DX12 on Windows, Metal on macOS). If a specific GPU driver exhibits flicker or a blank viewport, switch to **Compatibility Mode** in `ixo://settings` (or launch with `IXO_ZERO_COPY=0`).
-- **Proprietary Video Codecs:** The stock CEF build has no H.264, AAC, or HEVC decoders. YouTube (VP9/AV1 + Opus) plays, but many movie and anime streaming sites that serve H.264/AAC over HLS do not, and neither do some WhatsApp Web videos. Fixing this needs a CEF build with `proprietary_codecs=true`, which is planned.
+- **Media Codecs & DRM:** Official release packages ship with a CEF 158 build compiled with `proprietary_codecs=true` and `ffmpeg_branding="Chrome"` (H.264, AAC, HEVC, MP4, HLS/MSE playback work across web video players and messaging apps). DRM-protected streaming (Widevine CDM) is not bundled in the installer due to third-party licensing restrictions.
 - **Chrome Extension UI:** Extension toolbar icons and popups are not shown yet, and the Web Store "Add to Chrome" button does not work. Install by pasting the Web Store link in `ixo://extensions`.
 - **Unsigned Community Binaries:** Release binaries are not yet signed with paid Windows EV/OV or Apple Developer ID certificates, so Windows SmartScreen or macOS Gatekeeper may show a first-run warning. Every release includes a `SHA256SUMS.txt` checksum file.
 
@@ -164,13 +165,14 @@ Download the latest release for your OS from [GitHub Releases](https://github.co
 
 - **Rust** stable toolchain (`rustup`, Rust 1.88+)
 - **Linux system libraries:** `libxkbcommon-dev`, `libwayland-dev`, `libvulkan-dev`, `libnss3`, `libnspr4`, `libatk1.0-0`, `libatk-bridge2.0-0`, `libcups2`, `libdrm2`, `libgbm1`, `libasound2`
-- **CEF SDK:** Automatically downloaded on build or pointed to via `CEF_PATH` (e.g. `~/.local/share/cef`)
+- **CEF SDK:** Run `python3 scripts/fetch-cef-codecs.py` once to download and verify the SHA-256 pinned CEF 158 SDK with proprietary codecs (H.264/AAC/HEVC) into `.cef-sdk/`, or let `cargo build` auto-download the stock CEF SDK.
 
 ### Build & Test
 
 ```bash
 git clone https://github.com/ryhndastra/ixo.git
 cd ixo
+python3 scripts/fetch-cef-codecs.py
 cargo test --locked
 cargo build --release --locked
 ```
@@ -191,6 +193,8 @@ src/
 ├── tab/               # Tab manager, 9 lazy Spaces, auto-hibernate, audio guard & Glance promotion
 └── ui/                # Iced 0.14 UI modules (chrome, startpage, overlays, Command Palette, Eco Dashboard, viewport)
 vendor/wgpu-hal/       # Minimal wgpu-hal 27 patch enabling Vulkan DMA-BUF DRM modifiers
+vendor/winit/          # Minimal winit 0.30 patch adding native Wayland wl_data_device file drag-and-drop
+scripts/               # Cross-platform SHA-256 verified CEF proprietary-codecs SDK fetcher
 packaging/             # Clean-room Linux (.rpm/.deb/.tar.gz/.AppImage), Windows (Inno Setup), macOS (.dmg)
 ```
 

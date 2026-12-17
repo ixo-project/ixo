@@ -95,6 +95,51 @@ impl UniformBytes {
 }
 
 static WORKSPACE_SLIDE_PX: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static SMOOTH_SCROLL_ENABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+#[inline]
+pub fn set_smooth_scroll_enabled(enabled: bool) {
+    SMOOTH_SCROLL_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[inline]
+fn smooth_scroll_enabled() -> bool {
+    SMOOTH_SCROLL_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+const WHEEL_NOTCH_PX: f32 = 96.0;
+const SMOOTH_SCROLL_TAU_SECS: f32 = 0.068;
+const SMOOTH_SCROLL_MAX_REM: f32 = 1800.0;
+const SMOOTH_SCROLL_SETTLE_PX: f32 = 0.35;
+
+/// Advances a frame-rate-independent exponential smooth-scroll axis by `dt_secs`,
+/// conserving sub-pixel remainders in `frac` so total scrolled pixels match the target.
+fn advance_smooth_axis(rem: &mut f32, frac: &mut f32, dt_secs: f32) -> i32 {
+    if rem.abs() <= SMOOTH_SCROLL_SETTLE_PX {
+        if *rem != 0.0 {
+            *frac += *rem;
+            *rem = 0.0;
+        }
+        let tail = frac.round() as i32;
+        if tail != 0 {
+            *frac = 0.0;
+        }
+        return tail;
+    }
+    let dt = dt_secs.clamp(0.001, 0.033);
+    let alpha = 1.0 - (-dt / SMOOTH_SCROLL_TAU_SECS).exp();
+    let mut step = *rem * alpha;
+    *rem -= step;
+    if rem.abs() <= SMOOTH_SCROLL_SETTLE_PX {
+        step += *rem;
+        *rem = 0.0;
+    }
+    *frac += step;
+    let whole = frac.trunc() as i32;
+    *frac -= whole as f32;
+    whole
+}
 
 #[inline]
 pub fn set_workspace_slide_offset_px(px: f32) {
@@ -437,7 +482,13 @@ impl CefGpuPipeline {
                 if let Some(key) = dmabuf_key_for(&accel, desired_format) {
                     if let Some(existing) = self.tabs.get_mut(&tab_id) {
                         if let Some(hit_idx) = existing.dmabuf_ring.iter().position(|(k, _, _)| *k == key) {
-                            existing.active_dmabuf = Some(hit_idx);
+                            // True LRU: move hit slot to MRU back so active swapchain buffers are never evicted.
+                            let mru_idx = existing.dmabuf_ring.len() - 1;
+                            if hit_idx != mru_idx {
+                                let entry_item = existing.dmabuf_ring.remove(hit_idx);
+                                existing.dmabuf_ring.push(entry_item);
+                            }
+                            existing.active_dmabuf = Some(mru_idx);
                             existing.last_gen = gen;
                             existing.last_used = self.use_counter;
                             let dirty = existing.tex_size != (w, h)
@@ -489,7 +540,8 @@ impl CefGpuPipeline {
                                 });
                                 if existing.tex_size != (w, h) {
                                     existing.dmabuf_ring.clear();
-                                } else if existing.dmabuf_ring.len() >= 12 {
+                                } else if existing.dmabuf_ring.len() >= 24 {
+                                    // Evict least-recently-used buffer at index 0.
                                     existing.dmabuf_ring.remove(0);
                                 }
                                 existing.dmabuf_ring.push((key, tex, bg));
@@ -987,10 +1039,19 @@ fn drop_point(bounds: Rectangle, _cursor: mouse::Cursor) -> Option<(i32, i32)> {
 }
 
 #[cfg(not(windows))]
-fn drop_point(bounds: Rectangle, cursor: mouse::Cursor) -> Option<(i32, i32)> {
-    cursor
-        .position_in(bounds)
-        .map(|p| (p.x.round() as i32, p.y.round() as i32))
+fn drop_point(bounds: Rectangle, cursor: mouse::Cursor, last_pos: (i32, i32)) -> Option<(i32, i32)> {
+    if let Some(p) = cursor.position_in(bounds) {
+        return Some((p.x.round() as i32, p.y.round() as i32));
+    }
+    // Wayland suppresses wl_pointer::motion during external OS drag-and-drop sessions,
+    // so cursor.position_in(bounds) is None. Fall back to last known viewport cursor or center.
+    let bw = bounds.width.round().max(1.0) as i32;
+    let bh = bounds.height.round().max(1.0) as i32;
+    if last_pos.0 > 0 && last_pos.0 < bw && last_pos.1 > 0 && last_pos.1 < bh {
+        Some(last_pos)
+    } else {
+        Some((bw / 2, bh / 2))
+    }
 }
 
 pub struct ViewportState {
@@ -999,15 +1060,27 @@ pub struct ViewportState {
     last_pos: (i32, i32),
     last_move_sent: Option<std::time::Instant>,
     last_sent_pos: (i32, i32),
-    scroll_rem_x: f32,
-    scroll_rem_y: f32,
-    last_wheel_sent: Option<std::time::Instant>,
+    pixel_rem_x: f32,
+    pixel_rem_y: f32,
+    pixel_pos: (i32, i32),
+    last_pixel_flush: Option<std::time::Instant>,
+    smooth_rem_x: f32,
+    smooth_rem_y: f32,
+    smooth_frac_x: f32,
+    smooth_frac_y: f32,
+    smooth_pos: (i32, i32),
+    last_smooth_step: Option<std::time::Instant>,
+    last_wheel_tab_id: u64,
     last_drawn_gen: u64,
     last_gen_at: Option<std::time::Instant>,
     active_until: Option<std::time::Instant>,
-    drop_hovered: usize,
+    dragging_files: bool,
+    drag_enter_sent: bool,
+    last_drag_over_sent: Option<std::time::Instant>,
+    drop_hovered: std::collections::HashSet<std::path::PathBuf>,
     drop_files: Vec<std::path::PathBuf>,
-    pending_drop: Option<(std::time::Instant, i32, i32)>,
+    drop_batch_at: Option<std::time::Instant>,
+    pending_drop: Option<(std::time::Instant, i32, i32, bool)>,
 }
 
 impl Default for ViewportState {
@@ -1018,16 +1091,41 @@ impl Default for ViewportState {
             last_pos: (0, 0),
             last_move_sent: None,
             last_sent_pos: (-1, -1),
-            scroll_rem_x: 0.0,
-            scroll_rem_y: 0.0,
-            last_wheel_sent: None,
+            pixel_rem_x: 0.0,
+            pixel_rem_y: 0.0,
+            pixel_pos: (0, 0),
+            last_pixel_flush: None,
+            smooth_rem_x: 0.0,
+            smooth_rem_y: 0.0,
+            smooth_frac_x: 0.0,
+            smooth_frac_y: 0.0,
+            smooth_pos: (0, 0),
+            last_smooth_step: None,
+            last_wheel_tab_id: 0,
             last_drawn_gen: 0,
             last_gen_at: None,
             active_until: None,
-            drop_hovered: 0,
+            dragging_files: false,
+            drag_enter_sent: false,
+            last_drag_over_sent: None,
+            drop_hovered: std::collections::HashSet::new(),
             drop_files: Vec::new(),
+            drop_batch_at: None,
             pending_drop: None,
         }
+    }
+}
+
+impl ViewportState {
+    fn clear_scroll_state(&mut self) {
+        self.pixel_rem_x = 0.0;
+        self.pixel_rem_y = 0.0;
+        self.last_pixel_flush = None;
+        self.smooth_rem_x = 0.0;
+        self.smooth_rem_y = 0.0;
+        self.smooth_frac_x = 0.0;
+        self.smooth_frac_y = 0.0;
+        self.last_smooth_step = None;
     }
 }
 
@@ -1223,16 +1321,109 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
         match event {
             Event::Window(window::Event::RedrawRequested(_)) => {
                 crate::engine::pump_cef_burst();
-                if let Some((at, x, y)) = state.pending_drop {
-                    if at.elapsed().as_millis() >= 150 {
+                if state.last_wheel_tab_id != self.tab_id {
+                    state.clear_scroll_state();
+                    state.last_wheel_tab_id = self.tab_id;
+                }
+                let now = std::time::Instant::now();
+                // Flush VSync-coalesced 1:1 touchpad pixel deltas so tail movement never stalls.
+                if state.pixel_rem_x.abs() >= 1.0 || state.pixel_rem_y.abs() >= 1.0 {
+                    let dx = state.pixel_rem_x.trunc() as i32;
+                    let dy = state.pixel_rem_y.trunc() as i32;
+                    state.pixel_rem_x -= dx as f32;
+                    state.pixel_rem_y -= dy as f32;
+                    if dx != 0 || dy != 0 {
+                        let (px, py) = state.pixel_pos;
+                        state.last_pixel_flush = Some(now);
+                        if let Some(ref di) = self.direct_input {
+                            di.send_mouse_wheel(px, py, dx, dy, self.cef_modifiers);
+                        } else {
+                            pending.push(ViewportInput::MouseWheel { x: px, y: py, dx, dy });
+                        }
+                        state.active_until = Some(now + std::time::Duration::from_millis(240));
+                        crate::engine::extend_fast_draw_until(220);
+                        request_redraw = true;
+                    }
+                }
+                // Advance frame-rate-independent 144Hz smooth mouse-wheel glide.
+                if state.smooth_rem_x.abs() > 0.0
+                    || state.smooth_rem_y.abs() > 0.0
+                    || state.smooth_frac_x.abs() >= 0.5
+                    || state.smooth_frac_y.abs() >= 0.5
+                {
+                    let dt = state
+                        .last_smooth_step
+                        .map(|prev| now.duration_since(prev).as_secs_f32())
+                        .unwrap_or(1.0 / 120.0);
+                    state.last_smooth_step = Some(now);
+                    let dx = advance_smooth_axis(&mut state.smooth_rem_x, &mut state.smooth_frac_x, dt);
+                    let dy = advance_smooth_axis(&mut state.smooth_rem_y, &mut state.smooth_frac_y, dt);
+                    if dx != 0 || dy != 0 {
+                        let (sx, sy) = state.smooth_pos;
+                        if let Some(ref di) = self.direct_input {
+                            di.send_mouse_wheel(sx, sy, dx, dy, self.cef_modifiers);
+                        } else {
+                            pending.push(ViewportInput::MouseWheel { x: sx, y: sy, dx, dy });
+                        }
+                    }
+                    if state.smooth_rem_x != 0.0 || state.smooth_rem_y != 0.0 {
+                        state.active_until = Some(now + std::time::Duration::from_millis(240));
+                        crate::engine::extend_fast_draw_until(260);
+                        request_redraw = true;
+                    } else {
+                        state.last_smooth_step = None;
+                        state.active_until = Some(now + std::time::Duration::from_millis(140));
+                        crate::engine::extend_fast_draw_until(160);
+                        request_redraw = true;
+                    }
+                }
+                if state.cursor_in && !state.dragging_files && state.last_pos != state.last_sent_pos {
+                    let (x, y) = state.last_pos;
+                    state.last_sent_pos = (x, y);
+                    state.last_move_sent = Some(std::time::Instant::now());
+                    if let Some(ref di) = self.direct_input {
+                        di.send_mouse_move(x, y, self.cef_modifiers, false);
+                    } else {
+                        pending.push(ViewportInput::MouseMove {
+                            x,
+                            y,
+                            leave: false,
+                        });
+                    }
+                }
+                if let Some(batch_at) = state.drop_batch_at {
+                    if !state.drop_files.is_empty() && batch_at.elapsed().as_millis() >= 25 {
+                        let files = std::mem::take(&mut state.drop_files);
+                        state.drop_hovered.clear();
+                        state.drop_batch_at = None;
+                        #[cfg(windows)]
+                        let pt = drop_point(bounds, cursor);
+                        #[cfg(not(windows))]
+                        let pt = drop_point(bounds, cursor, state.last_pos);
+                        if let (Some(di), Some((x, y))) = (&self.direct_input, pt) {
+                            di.drag_files_enter(x, y, &files);
+                            state.pending_drop = Some((std::time::Instant::now(), x, y, false));
+                        }
+                    }
+                    request_redraw = true;
+                }
+                if let Some((at, x, y, ref mut over_sent)) = state.pending_drop {
+                    let elapsed = at.elapsed().as_millis();
+                    if !*over_sent && elapsed >= 60 {
+                        *over_sent = true;
+                        if let Some(ref di) = self.direct_input {
+                            di.drag_files_over(x, y);
+                        }
+                    } else if *over_sent && elapsed >= 130 {
                         state.pending_drop = None;
+                        state.dragging_files = false;
+                        state.drag_enter_sent = false;
                         if let Some(ref di) = self.direct_input {
                             di.drag_files_drop(x, y);
                         }
                     }
                     request_redraw = true;
                 }
-                let now = std::time::Instant::now();
                 let cur_gen = crate::engine::cef_frame_generation();
                 if cur_gen != state.last_drawn_gen {
                     let rapid = state
@@ -1243,7 +1434,7 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                     state.last_gen_at = Some(now);
                     if rapid {
                         state.active_until = Some(now + std::time::Duration::from_millis(220));
-                        crate::engine::extend_fast_draw_until(160);
+                        crate::engine::extend_fast_draw_until(200);
                     }
                 }
                 if state.active_until.is_some_and(|until| now < until) {
@@ -1252,28 +1443,98 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                     state.active_until = None;
                 }
             }
-            Event::Window(window::Event::FileHovered(_)) => {
-                state.drop_hovered += 1;
-            }
-            Event::Window(window::Event::FilesHoveredLeft) => {
-                state.drop_hovered = 0;
-                state.drop_files.clear();
-            }
-            Event::Window(window::Event::FileDropped(path)) => {
-                state.drop_files.push(path.clone());
-                if state.drop_files.len() >= state.drop_hovered {
-                    let files = std::mem::take(&mut state.drop_files);
-                    state.drop_hovered = 0;
-                    if let (Some(di), Some((x, y))) = (&self.direct_input, drop_point(bounds, cursor)) {
-                        di.drag_files_enter(x, y, &files);
-                        state.pending_drop = Some((std::time::Instant::now(), x, y));
+            Event::Window(window::Event::FileHovered(path)) => {
+                state.dragging_files = true;
+                if !path.as_os_str().is_empty() {
+                    state.drop_hovered.insert(path.clone());
+                }
+                if !state.drag_enter_sent {
+                    if let (Some(di), Some(pos)) = (&self.direct_input, cursor.position_in(bounds)) {
+                        let x = pos.x.round() as i32;
+                        let y = pos.y.round() as i32;
+                        state.last_pos = (x, y);
+                        let hovered: Vec<std::path::PathBuf> =
+                            state.drop_hovered.iter().cloned().collect();
+                        di.drag_files_enter(x, y, &hovered);
+                        state.drag_enter_sent = true;
+                        state.last_drag_over_sent = Some(std::time::Instant::now());
                         request_redraw = true;
-                        captured = true;
                     }
                 }
             }
+            Event::Window(window::Event::FilesHoveredLeft) => {
+                if state.drag_enter_sent {
+                    if let Some(ref di) = self.direct_input {
+                        di.drag_files_leave();
+                    }
+                }
+                state.dragging_files = false;
+                state.drag_enter_sent = false;
+                state.last_drag_over_sent = None;
+                state.drop_hovered.clear();
+                state.drop_files.clear();
+                state.drop_batch_at = None;
+                state.pending_drop = None;
+            }
+            Event::Window(window::Event::FileDropped(path)) => {
+                if !path.as_os_str().is_empty() && !state.drop_files.contains(path) {
+                    state.drop_files.push(path.clone());
+                }
+                if !state.drop_hovered.is_empty() && state.drop_files.len() >= state.drop_hovered.len() {
+                    let files = std::mem::take(&mut state.drop_files);
+                    state.drop_hovered.clear();
+                    state.drop_batch_at = None;
+                    #[cfg(windows)]
+                    let pt = drop_point(bounds, cursor);
+                    #[cfg(not(windows))]
+                    let pt = drop_point(bounds, cursor, state.last_pos);
+                    if let (Some(di), Some((x, y))) = (&self.direct_input, pt) {
+                        di.drag_files_enter(x, y, &files);
+                        state.pending_drop = Some((std::time::Instant::now(), x, y, false));
+                        request_redraw = true;
+                        captured = true;
+                    }
+                } else {
+                    state.drop_batch_at = Some(std::time::Instant::now());
+                    request_redraw = true;
+                    captured = true;
+                }
+            }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                if let Some(pos) = cursor.position_in(bounds) {
+                if state.dragging_files {
+                    if let Some(pos) = cursor.position_in(bounds) {
+                        let x = pos.x.round() as i32;
+                        let y = pos.y.round() as i32;
+                        state.last_pos = (x, y);
+                        let now = std::time::Instant::now();
+                        if !state.drag_enter_sent {
+                            if let Some(ref di) = self.direct_input {
+                                let hovered: Vec<std::path::PathBuf> =
+                                    state.drop_hovered.iter().cloned().collect();
+                                di.drag_files_enter(x, y, &hovered);
+                                state.drag_enter_sent = true;
+                                state.last_drag_over_sent = Some(now);
+                                request_redraw = true;
+                            }
+                        } else if state
+                            .last_drag_over_sent
+                            .map(|prev| now.duration_since(prev).as_millis() >= 16)
+                            .unwrap_or(true)
+                        {
+                            if let Some(ref di) = self.direct_input {
+                                di.drag_files_over(x, y);
+                                state.last_drag_over_sent = Some(now);
+                                request_redraw = true;
+                            }
+                        }
+                    } else if state.drag_enter_sent {
+                        if let Some(ref di) = self.direct_input {
+                            di.drag_files_leave();
+                        }
+                        state.drag_enter_sent = false;
+                        state.last_drag_over_sent = None;
+                    }
+                } else if let Some(pos) = cursor.position_in(bounds) {
                     let x = pos.x.round() as i32;
                     let y = pos.y.round() as i32;
                     let skip = if state.cursor_in && state.last_sent_pos == (x, y) {
@@ -1282,6 +1543,7 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                         if let Some(prev) = state.last_move_sent {
                             if std::time::Instant::now().duration_since(prev).as_millis() < 8 {
                                 state.last_pos = (x, y);
+                                request_redraw = true;
                                 true
                             } else {
                                 false
@@ -1310,6 +1572,7 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                 } else if state.cursor_in {
                     state.cursor_in = false;
                     state.last_sent_pos = (-1, -1);
+                    crate::engine::reset_web_cursor();
                     let (x, y) = state.last_pos;
                     if let Some(ref di) = self.direct_input {
                         di.send_mouse_move(x, y, self.cef_modifiers, true);
@@ -1325,6 +1588,8 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
             Event::Mouse(mouse::Event::CursorLeft) => {
                 if state.cursor_in {
                     state.cursor_in = false;
+                    state.last_sent_pos = (-1, -1);
+                    crate::engine::reset_web_cursor();
                     let (x, y) = state.last_pos;
                     if let Some(ref di) = self.direct_input {
                         di.send_mouse_move(x, y, self.cef_modifiers, true);
@@ -1339,6 +1604,7 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
             }
             Event::Mouse(mouse::Event::ButtonPressed(btn)) => {
                 if let Some(pos) = cursor.position_in(bounds) {
+                    state.clear_scroll_state();
                     let x = pos.x.round() as i32;
                     let y = pos.y.round() as i32;
                     captured = true;
@@ -1387,44 +1653,141 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                 if let Some(pos) = cursor.position_in(bounds) {
                     let x = pos.x.round() as i32;
                     let y = pos.y.round() as i32;
-                    let (is_lines, fx, fy) = match *delta {
-                        mouse::ScrollDelta::Lines { x, y } => (true, x * 120.0, y * 120.0),
-                        mouse::ScrollDelta::Pixels { x, y } => (false, x, y),
-                    };
-                    state.scroll_rem_x += fx;
-                    state.scroll_rem_y += fy;
                     let now = std::time::Instant::now();
-                    // Forward discrete mouse-wheel ticks immediately (0ms delay), and coalesce
-                    // high-frequency touchpad pixel-scroll streams at 3ms (< half a 144Hz frame).
-                    let ready = is_lines
-                        || state
-                            .last_wheel_sent
-                            .map(|prev| now.duration_since(prev).as_millis() >= 3)
-                            .unwrap_or(true);
-                    if ready {
-                        let dx = state.scroll_rem_x.trunc() as i32;
-                        let dy = state.scroll_rem_y.trunc() as i32;
-                        state.scroll_rem_x -= dx as f32;
-                        state.scroll_rem_y -= dy as f32;
-                        if dx != 0 || dy != 0 {
-                            state.last_wheel_sent = Some(now);
-                            captured = true;
-                            if !self.ctrl_held {
-                                if let Some(ref di) = self.direct_input {
-                                    di.send_mouse_wheel(x, y, dx, dy, self.cef_modifiers);
-                                    state.active_until =
-                                        Some(now + std::time::Duration::from_millis(450));
-                                    crate::engine::extend_fast_draw_until(360);
-                                    request_redraw = true;
-                                } else {
-                                    pending.push(ViewportInput::MouseWheel { x, y, dx, dy });
-                                }
-                            } else {
-                                pending.push(ViewportInput::MouseWheel { x, y, dx, dy });
+                    if state.last_wheel_tab_id != self.tab_id {
+                        state.clear_scroll_state();
+                        state.last_wheel_tab_id = self.tab_id;
+                    }
+                    captured = true;
+                    if self.ctrl_held {
+                        let (dx, dy) = match *delta {
+                            mouse::ScrollDelta::Lines { x, y } => {
+                                ((x * 120.0).round() as i32, (y * 120.0).round() as i32)
                             }
+                            mouse::ScrollDelta::Pixels { x, y } => {
+                                (x.round() as i32, y.round() as i32)
+                            }
+                        };
+                        if dx != 0 || dy != 0 {
+                            pending.push(ViewportInput::MouseWheel { x, y, dx, dy });
                         }
                     } else {
-                        captured = true;
+                        match *delta {
+                            mouse::ScrollDelta::Lines { x: lx, y: ly } => {
+                                state.pixel_rem_x = 0.0;
+                                state.pixel_rem_y = 0.0;
+                                let fx = lx * WHEEL_NOTCH_PX;
+                                let fy = ly * WHEEL_NOTCH_PX;
+                                if !smooth_scroll_enabled() {
+                                    let dx = fx.round() as i32;
+                                    let dy = fy.round() as i32;
+                                    if dx != 0 || dy != 0 {
+                                        if let Some(ref di) = self.direct_input {
+                                            di.send_mouse_wheel(x, y, dx, dy, self.cef_modifiers);
+                                        } else {
+                                            pending.push(ViewportInput::MouseWheel { x, y, dx, dy });
+                                        }
+                                        state.active_until =
+                                            Some(now + std::time::Duration::from_millis(240));
+                                        crate::engine::extend_fast_draw_until(220);
+                                        request_redraw = true;
+                                    }
+                                } else {
+                                    if fx != 0.0
+                                        && state.smooth_rem_x != 0.0
+                                        && fx.signum() != state.smooth_rem_x.signum()
+                                    {
+                                        state.smooth_rem_x = 0.0;
+                                        state.smooth_frac_x = 0.0;
+                                    }
+                                    if fy != 0.0
+                                        && state.smooth_rem_y != 0.0
+                                        && fy.signum() != state.smooth_rem_y.signum()
+                                    {
+                                        state.smooth_rem_y = 0.0;
+                                        state.smooth_frac_y = 0.0;
+                                    }
+                                    state.smooth_rem_x = (state.smooth_rem_x + fx)
+                                        .clamp(-SMOOTH_SCROLL_MAX_REM, SMOOTH_SCROLL_MAX_REM);
+                                    state.smooth_rem_y = (state.smooth_rem_y + fy)
+                                        .clamp(-SMOOTH_SCROLL_MAX_REM, SMOOTH_SCROLL_MAX_REM);
+                                    state.smooth_pos = (x, y);
+                                    // Emit an immediate first slice when starting from rest for 0ms feel.
+                                    if state.last_smooth_step.is_none() {
+                                        let dx = advance_smooth_axis(
+                                            &mut state.smooth_rem_x,
+                                            &mut state.smooth_frac_x,
+                                            0.010,
+                                        );
+                                        let dy = advance_smooth_axis(
+                                            &mut state.smooth_rem_y,
+                                            &mut state.smooth_frac_y,
+                                            0.010,
+                                        );
+                                        state.last_smooth_step = Some(now);
+                                        if dx != 0 || dy != 0 {
+                                            if let Some(ref di) = self.direct_input {
+                                                di.send_mouse_wheel(
+                                                    x,
+                                                    y,
+                                                    dx,
+                                                    dy,
+                                                    self.cef_modifiers,
+                                                );
+                                            } else {
+                                                pending.push(ViewportInput::MouseWheel {
+                                                    x,
+                                                    y,
+                                                    dx,
+                                                    dy,
+                                                });
+                                            }
+                                        }
+                                    }
+                                    state.active_until =
+                                        Some(now + std::time::Duration::from_millis(360));
+                                    crate::engine::extend_fast_draw_until(340);
+                                    request_redraw = true;
+                                }
+                            }
+                            mouse::ScrollDelta::Pixels { x: px, y: py } => {
+                                state.smooth_rem_x = 0.0;
+                                state.smooth_rem_y = 0.0;
+                                state.smooth_frac_x = 0.0;
+                                state.smooth_frac_y = 0.0;
+                                state.last_smooth_step = None;
+                                state.pixel_rem_x += px;
+                                state.pixel_rem_y += py;
+                                state.pixel_pos = (x, y);
+                                let flush_now = state
+                                    .last_pixel_flush
+                                    .map(|prev| now.duration_since(prev).as_millis() >= 6)
+                                    .unwrap_or(true);
+                                if flush_now {
+                                    let dx = state.pixel_rem_x.trunc() as i32;
+                                    let dy = state.pixel_rem_y.trunc() as i32;
+                                    state.pixel_rem_x -= dx as f32;
+                                    state.pixel_rem_y -= dy as f32;
+                                    if dx != 0 || dy != 0 {
+                                        state.last_pixel_flush = Some(now);
+                                        if let Some(ref di) = self.direct_input {
+                                            di.send_mouse_wheel(x, y, dx, dy, self.cef_modifiers);
+                                        } else {
+                                            pending.push(ViewportInput::MouseWheel {
+                                                x,
+                                                y,
+                                                dx,
+                                                dy,
+                                            });
+                                        }
+                                    }
+                                }
+                                state.active_until =
+                                    Some(now + std::time::Duration::from_millis(240));
+                                crate::engine::extend_fast_draw_until(220);
+                                request_redraw = true;
+                            }
+                        }
                     }
                 }
             }
@@ -1580,7 +1943,7 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
         if cursor.is_over(bounds) {
-            mouse::Interaction::Idle
+            crate::engine::current_web_cursor()
         } else {
             mouse::Interaction::None
         }
@@ -2032,4 +2395,27 @@ fn import_zero_copy_texture(
     _wgpu_format: wgpu::TextureFormat,
 ) -> Result<wgpu::Texture, String> {
     Err("Zero-copy GPU import not implemented on this platform".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_smooth_scroll_conserves_exact_distance_at_144hz_and_60hz() {
+        for dt in [1.0 / 144.0, 1.0 / 60.0] {
+            let mut rem = -WHEEL_NOTCH_PX;
+            let mut frac: f32 = 0.0;
+            let mut total = 0i32;
+            let mut steps = 0usize;
+            while rem != 0.0 || frac.abs() >= 0.5 {
+                let d = advance_smooth_axis(&mut rem, &mut frac, dt);
+                assert!(d <= 0, "scroll must remain monotonic");
+                total += d;
+                steps += 1;
+                assert!(steps < 200, "smooth scroll must settle cleanly");
+            }
+            assert_eq!(total, -(WHEEL_NOTCH_PX as i32));
+        }
+    }
 }

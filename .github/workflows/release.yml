@@ -57,9 +57,18 @@ jobs:
             ~/.cargo/git
             target
             .cef-sdk
-          key: ${{ runner.os }}-ixo-cef-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-ixo-cef-codecs-${{ hashFiles('Cargo.lock', 'scripts/fetch-cef-codecs.py') }}
           restore-keys: |
-            ${{ runner.os }}-ixo-cef-
+            ${{ runner.os }}-ixo-cef-codecs-
+
+      - name: Fetch CEF SDK with proprietary codecs (Linux / macOS)
+        if: runner.os != 'Windows'
+        run: python3 scripts/fetch-cef-codecs.py
+
+      - name: Fetch CEF SDK with proprietary codecs (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: python scripts/fetch-cef-codecs.py
 
       - name: Run cargo check & unit tests
         run: |

@@ -425,8 +425,8 @@ impl IxoApp {
                 SettingsCategory::Search,
             ),
             (
-                "Privacy & Security — Adblocker Shield, Tracking Protection, Cookies, History, DoH",
-                "adblock tracker standard strict dnt gpc https cookies site data cache domain exceptions shield history dns doh cloudflare quad9",
+                "Privacy & Security — Adblocker Shield, Tracking Protection, Cookies, History, DoH, DRM",
+                "adblock tracker standard strict dnt gpc https cookies site data cache domain exceptions shield history dns doh cloudflare quad9 drm widevine cdm protected media",
                 SettingsCategory::PrivacySecurity,
             ),
             (
@@ -1324,9 +1324,96 @@ impl IxoApp {
                 .spacing(10)
                 .into(),
             ),
+            self.settings_card(
+                "Protected Media (DRM / Widevine)",
+                self.view_settings_drm_card(p, accent),
+            ),
         ]
         .spacing(14)
         .into()
+    }
+
+    fn view_settings_drm_card(&self, p: UiPalette, accent: Color) -> Element<'_, Message> {
+        use crate::engine::widevine::WidevineStatus;
+
+        if matches!(
+            self.settings_widevine_status,
+            WidevineStatus::UnsupportedPlatform
+        ) {
+            return column![
+                text("Standard H.264, AAC, and HEVC video playback is built in.")
+                    .size(12.5)
+                    .color(p.text),
+                text(self.settings_widevine_status.summary_text())
+                    .size(12)
+                    .color(p.text_muted),
+            ]
+            .spacing(6)
+            .into();
+        }
+
+        let status_color = match &self.settings_widevine_status {
+            WidevineStatus::Ready {
+                loaded_in_session: true,
+                ..
+            } => accent,
+            _ => p.text_muted,
+        };
+
+        let mut col = column![
+            self.toggle_row(
+                "Play DRM-protected content (Widevine CDM)",
+                "Loads Chromium's Widevine CDM on Linux for encrypted streaming media",
+                self.config.privacy.enable_drm,
+                Message::SettingEnableDrm,
+            ),
+            text(if self.settings_widevine_busy {
+                "Setting up Widevine CDM…".to_string()
+            } else {
+                format!("Status: {}", self.settings_widevine_status.summary_text())
+            })
+            .size(12)
+            .color(status_color),
+        ]
+        .spacing(10);
+
+        if !self.settings_widevine_busy {
+            let actions = match &self.settings_widevine_status {
+                WidevineStatus::Ready { .. } => row![
+                    button(text("Update Widevine CDM").size(12.5).color(p.text))
+                        .on_press(Message::SettingInstallWidevine(true))
+                        .padding([7, 14])
+                        .style(subtle_btn_style(p, 8.0)),
+                ]
+                .spacing(8),
+                WidevineStatus::NotInstalled => row![
+                    button(text("Install Widevine CDM").size(12.5).color(Color::WHITE))
+                        .on_press(Message::SettingInstallWidevine(false))
+                        .padding([7, 14])
+                        .style(move |_, status| button::Style {
+                            background: Some(Background::Color(if matches!(
+                                status,
+                                button::Status::Hovered
+                            ) {
+                                Color::from_rgba(accent.r, accent.g, accent.b, 0.88)
+                            } else {
+                                accent
+                            })),
+                            border: Border {
+                                color: Color::TRANSPARENT,
+                                width: 0.0,
+                                radius: 8.0.into(),
+                            },
+                            ..button::Style::default()
+                        }),
+                ]
+                .spacing(8),
+                WidevineStatus::Disabled | WidevineStatus::UnsupportedPlatform => row![],
+            };
+            col = col.push(actions);
+        }
+
+        col.into()
     }
 
     fn view_settings_passwords(&self) -> Element<'_, Message> {

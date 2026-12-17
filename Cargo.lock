@@ -2483,6 +2483,7 @@ dependencies = [
  "bytemuck",
  "byteorder",
  "color_quant",
+ "jpeg-decoder",
  "num-traits",
  "png 0.17.16",
 ]
@@ -2606,12 +2607,13 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "ixo"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "adblock",
  "aes-gcm",
  "argon2",
  "ash",
+ "ashpd",
  "base64 0.22.1",
  "cef",
  "chrono",
@@ -2623,6 +2625,7 @@ dependencies = [
  "metal",
  "objc",
  "percent-encoding",
+ "pollster",
  "resvg 0.42.0",
  "rfd",
  "rusqlite",
@@ -6551,8 +6554,6 @@ checksum = "d6bbff5f0aada427a1e5a6da5f1f98158182f26556f345ac9e04d36d0ebed650"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d"
 dependencies = [
  "ahash",
  "android-activity",

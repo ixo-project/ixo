@@ -345,6 +345,8 @@ pub struct PrivacyConfig {
     pub never_save_origins: Vec<String>,
     #[serde(default)]
     pub primary_password_hash: String,
+    #[serde(default = "default_true")]
+    pub enable_drm: bool,
 }
 
 impl Default for PrivacyConfig {
@@ -362,6 +364,7 @@ impl Default for PrivacyConfig {
             autofill_passwords: true,
             never_save_origins: Vec::new(),
             primary_password_hash: String::new(),
+            enable_drm: true,
         }
     }
 }
