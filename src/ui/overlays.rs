@@ -2886,6 +2886,33 @@ impl IxoApp {
                 },
                 ..button::Style::default()
             }),
+            button(
+                row![
+                    text("Task Manager · See All Usages")
+                        .size(12.0)
+                        .color(p.text),
+                    Space::new().width(Length::Fill),
+                    text("Shift+Esc").size(10.5).color(p.text_muted),
+                ]
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+            )
+            .on_press(Message::OpenTaskManager)
+            .padding([8, 12])
+            .width(Length::Fill)
+            .style(move |_, status| button::Style {
+                background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                    p.surface_hover
+                } else {
+                    p.surface
+                })),
+                border: Border {
+                    color: p.border,
+                    width: 1.0,
+                    radius: 9.0.into(),
+                },
+                ..button::Style::default()
+            }),
         ]
         .spacing(10)
         .padding(14);
@@ -2991,6 +3018,12 @@ impl IxoApp {
                 "Hibernate idle tabs & trim memory",
                 "",
                 Message::FreeRamNow,
+            ),
+            (
+                "Task Manager",
+                "Inspect real tabs, subframes, workers & OS processes",
+                "Shift+Esc",
+                Message::OpenTaskManager,
             ),
             (
                 "Toggle Eco Mode",

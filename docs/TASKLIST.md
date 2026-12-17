@@ -317,6 +317,10 @@
   - [x] Display active vs. sleeping tab counts and live Ixo total process memory (PSS/Working Set) in a compact Eco pill / dashboard
 - [x] **23.2 — One-Click "Free RAM Now" Action**
   - [x] Add a 1-click **"Hibernate Idle Tabs & Free RAM"** button that sleeps all eligible background tabs, trims allocator heap, and shows a toast of how much RAM was reclaimed
+- [x] **23.3 — Built-in Ixo Task Manager (Real Process & Tab Usage Monitor)**
+  - [x] Add **"Task Manager · See All Usages"** button below "Free RAM Now" in the Memory & Eco popover (plus `Shift+Esc` shortcut & `Ctrl+K` action)
+  - [x] Build real cross-platform OS process telemetry (PID, PSS/Working Set RAM, delta CPU%, process role classification, safe child-process termination) + live CDP target enumeration (pages, OOPIF iframes, workers, service workers)
+  - [x] Build centered Windows-Task-Manager-style modal showing current tab, all tabs/panels with expandable sub-processes/targets, expandable OS process tree, sortable columns, and interactive right-click context menus on every row
 
 ---
 

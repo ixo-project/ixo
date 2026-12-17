@@ -2,23 +2,23 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Polished default-browser confirmation, verified in-app auto-updates, and smoother native browsing."
+tagline = "Built-in real-time Task Manager, polished default-browser confirmation, verified in-app auto-updates, and cleaner Windows fullscreen."
+
+[[new]]
+title = "Built-in Ixo Task Manager (Shift+Esc)"
+summary = "Open from Memory & Eco or press Shift+Esc to inspect every real OS process (PID, CPU%, PSS/Working Set RAM) and every tab's expandable documents, subframes, and workers — with right-click controls to switch, hibernate, reload, or end processes."
 
 [[new]]
 title = "In-App Auto-Updater Verified Live"
-summary = "You just updated directly from inside Ixo — streamed with a 64 KB buffer, verified via FIPS 180-4 SHA-256, and relaunched cleanly with all your tabs and workspaces intact."
+summary = "Stream updates directly inside Ixo with a 64 KB buffer, mandatory FIPS 180-4 SHA-256 verification, and clean restart with all your tabs and workspaces intact."
 
 [[new]]
 title = "Night Owl Default Browser Card"
 summary = "When Ixo is already set as your default browser, Settings now displays a clean Night Owl confirmation instead of a redundant Make Default button."
 
-[[new]]
-title = "Full Proprietary Media Codecs & Linux Widevine DRM"
-summary = "Ships H.264, AAC, HEVC, and HLS/MSE playback out of the box across all three platforms, plus 1-click SHA-256 verified Widevine CDM setup in Settings on Linux."
-
-[[new]]
-title = "Native Wayland Screen Share & Drag-and-Drop"
-summary = "System monitor and window picker via xdg-desktop-portal with dynamic PipeWire streaming, alongside live drop-zone Wayland file drag-and-drop."
+[[fixes]]
+title = "Windows Maximized Video Fullscreen & Taskbar Fix"
+summary = "Fixed exiting fullscreen video from a maximized borderless window leaving a dark bar behind the translucent Windows 11 taskbar, while keeping video uncropped."
 
 [[fixes]]
 title = "Automatic Zero-Copy GPU Fallback"

@@ -651,11 +651,25 @@ impl IxoApp {
                         key,
                         iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape)
                     ) {
+                        if modifiers.shift() && !modifiers.control() && !modifiers.alt() {
+                            if self.task_mgr_open {
+                                return self.update(Message::CloseTaskManager);
+                            } else {
+                                return self.update(Message::OpenTaskManager);
+                            }
+                        }
                         if self.web_fullscreen {
                             if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
                                 wv.exit_fullscreen();
                             }
                             return Task::none();
+                        }
+                        if self.task_mgr_ctx_menu.is_some() {
+                            self.task_mgr_ctx_menu = None;
+                            return Task::none();
+                        }
+                        if self.task_mgr_open {
+                            return self.update(Message::CloseTaskManager);
                         }
                         if self.find_bar_open {
                             return self.update(Message::CloseFindBar);

@@ -70,6 +70,52 @@ pub enum ChromeContextMenu {
     NewTabBtn,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskMgrSort {
+    Memory,
+    Cpu,
+    Name,
+    Pid,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskMgrRowId {
+    BrowserGroup,
+    Tab(u64),
+    WebPanel(usize),
+    OsProc(u32),
+    CdpTarget(String),
+}
+
+#[derive(Debug, Clone)]
+pub enum TaskMgrContextTarget {
+    Tab {
+        tab_id: u64,
+        title: String,
+        url: String,
+        is_sleeping: bool,
+        is_active: bool,
+    },
+    WebPanel {
+        idx: usize,
+        title: String,
+        url: String,
+        is_live: bool,
+    },
+    OsProcess {
+        pid: u32,
+        name: String,
+        can_kill: bool,
+    },
+    CdpTarget {
+        target_id: String,
+        kind: String,
+        title: String,
+        url: String,
+        parent_tab_id: Option<u64>,
+    },
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct PendingPasswordOffer {
     pub(super) origin: String,
@@ -193,6 +239,24 @@ pub enum Message {
     ToggleReaderMode,
     ToggleEcoPopover,
     FreeRamNow,
+    OpenTaskManager,
+    CloseTaskManager,
+    RefreshTaskManager,
+    TaskMgrToggleExpand(String),
+    TaskMgrSelect(TaskMgrRowId),
+    TaskMgrSetSort(TaskMgrSort),
+    TaskMgrOpenCtxMenu(TaskMgrContextTarget),
+    TaskMgrCloseCtxMenu,
+    TaskMgrEndSelected,
+    TaskMgrEndProcess(u32),
+    TaskMgrCloseCdpTarget(String),
+    TaskMgrFocusTab(u64),
+    TaskMgrSleepTab(u64),
+    TaskMgrWakeTab(u64),
+    TaskMgrReloadTab(u64),
+    TaskMgrCloseTab(u64),
+    TaskMgrOpenPanel(usize),
+    TaskMgrSleepPanel(usize),
     OpenCommandPalette,
     CloseCommandPalette,
     CommandPaletteQueryChanged(String),
@@ -813,6 +877,19 @@ pub struct IxoApp {
     pub(super) eco_popover_open: bool,
     pub(super) cached_process_ram_bytes: u64,
     pub(super) free_ram_toast: Option<(Instant, String)>,
+    pub(super) task_mgr_open: bool,
+    pub(super) task_mgr_snapshot: Option<crate::engine::TaskManagerSnapshot>,
+    pub(super) task_mgr_tx: mpsc::Sender<crate::engine::TaskManagerSnapshot>,
+    pub(super) task_mgr_rx: mpsc::Receiver<crate::engine::TaskManagerSnapshot>,
+    pub(super) task_mgr_in_flight: Arc<AtomicBool>,
+    pub(super) task_mgr_last_poll: Instant,
+    pub(super) task_mgr_poll_count: u32,
+    pub(super) task_mgr_expanded: HashSet<String>,
+    pub(super) task_mgr_selected: Option<TaskMgrRowId>,
+    pub(super) task_mgr_sort: TaskMgrSort,
+    pub(super) task_mgr_sort_desc: bool,
+    pub(super) task_mgr_ctx_menu: Option<(TaskMgrContextTarget, f32, f32)>,
+    pub(super) task_mgr_status: Option<(Instant, String)>,
     pub(super) cmd_palette_open: bool,
     pub(super) cmd_palette_query: String,
     pub(super) cmd_palette_selected: usize,
@@ -1516,6 +1593,9 @@ impl IxoApp {
             config.privacy.enable_drm,
         );
         let (updater_tx, updater_rx) = mpsc::channel();
+        let (task_mgr_tx, task_mgr_rx) = mpsc::channel();
+        let mut task_mgr_expanded = HashSet::new();
+        task_mgr_expanded.insert("group:os".to_string());
         let initial_update_status = if let Some(ready) =
             crate::browser::updater::load_cached_ready_update()
         {
@@ -1732,6 +1812,19 @@ impl IxoApp {
             eco_popover_open: false,
             cached_process_ram_bytes: crate::engine::process_tree_memory_bytes(),
             free_ram_toast: None,
+            task_mgr_open: false,
+            task_mgr_snapshot: None,
+            task_mgr_tx,
+            task_mgr_rx,
+            task_mgr_in_flight: Arc::new(AtomicBool::new(false)),
+            task_mgr_last_poll: Instant::now(),
+            task_mgr_poll_count: 0,
+            task_mgr_expanded,
+            task_mgr_selected: None,
+            task_mgr_sort: TaskMgrSort::Memory,
+            task_mgr_sort_desc: true,
+            task_mgr_ctx_menu: None,
+            task_mgr_status: None,
             cmd_palette_open: false,
             cmd_palette_query: String::new(),
             cmd_palette_selected: 0,
@@ -3313,6 +3406,24 @@ impl IxoApp {
                 }
             }
         }
+        while let Ok(snap) = self.task_mgr_rx.try_recv() {
+            self.cached_process_ram_bytes = snap.total_mem_bytes;
+            for tab in self.tabs.tabs.iter_mut() {
+                if tab.is_sleeping() {
+                    tab.mem_bytes = 0;
+                } else {
+                    tab.mem_bytes = crate::engine::tab_js_heap(&tab.url);
+                }
+            }
+            self.task_mgr_poll_count = self.task_mgr_poll_count.saturating_add(1);
+            self.task_mgr_snapshot = Some(snap);
+        }
+        if self.task_mgr_open {
+            let interval_ms = if self.task_mgr_poll_count <= 1 { 650 } else { 1500 };
+            if self.task_mgr_last_poll.elapsed().as_millis() >= interval_ms {
+                self.spawn_task_manager_refresh();
+            }
+        }
         while let Ok(ev) = self.engine_rx.try_recv() {
             match ev {
                 EngineEvent::TitleChanged { tab_id, title } => {
@@ -3868,6 +3979,9 @@ impl IxoApp {
         }
         if let Some(eco_pop) = self.view_eco_dashboard_overlay() {
             layers = layers.push(eco_pop);
+        }
+        if let Some(task_mgr) = self.view_task_manager_overlay() {
+            layers = layers.push(task_mgr);
         }
         if let Some(cmd_pal) = self.view_command_palette_overlay() {
             layers = layers.push(cmd_pal);

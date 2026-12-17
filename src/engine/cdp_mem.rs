@@ -8,8 +8,19 @@ use base64::Engine as _;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const IO_TIMEOUT: Duration = Duration::from_millis(1500);
+const FAST_IO_TIMEOUT: Duration = Duration::from_millis(400);
 const MAX_FRAME_BYTES: u64 = 1 << 20;
 const MAX_MESSAGES_PER_CALL: usize = 24;
+
+#[derive(Debug, Clone)]
+pub struct CdpTargetInfo {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub url: String,
+    pub parent_id: Option<String>,
+    pub js_heap_bytes: u64,
+}
 
 static HEAP_BY_URL: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
 
@@ -17,12 +28,16 @@ fn heap_map() -> &'static Mutex<HashMap<String, u64>> {
     HEAP_BY_URL.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn normalize(url: &str) -> String {
+pub fn normalize_target_url(url: &str) -> String {
     url.split('#')
         .next()
         .unwrap_or(url)
         .trim_end_matches('/')
         .to_string()
+}
+
+fn normalize(url: &str) -> String {
+    normalize_target_url(url)
 }
 
 pub fn js_heap_bytes(url: &str) -> u64 {
@@ -43,16 +58,16 @@ fn entropy() -> [u8; 16] {
     out
 }
 
-fn connect(port: u16) -> io::Result<TcpStream> {
+fn connect_with_timeout(port: u16, timeout: Duration) -> io::Result<TcpStream> {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    let stream = TcpStream::connect_timeout(&addr, IO_TIMEOUT)?;
-    stream.set_read_timeout(Some(IO_TIMEOUT))?;
-    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+    let stream = TcpStream::connect_timeout(&addr, timeout)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
     Ok(stream)
 }
 
-fn http_get(port: u16, path: &str) -> io::Result<String> {
-    let mut stream = connect(port)?;
+fn http_get_with_timeout(port: u16, path: &str, timeout: Duration) -> io::Result<String> {
+    let mut stream = connect_with_timeout(port, timeout)?;
     write!(
         stream,
         "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
@@ -65,8 +80,12 @@ fn http_get(port: u16, path: &str) -> io::Result<String> {
         .unwrap_or(raw))
 }
 
-fn ws_open(port: u16, path: &str) -> io::Result<TcpStream> {
-    let mut stream = connect(port)?;
+fn http_get(port: u16, path: &str) -> io::Result<String> {
+    http_get_with_timeout(port, path, IO_TIMEOUT)
+}
+
+fn ws_open_with_timeout(port: u16, path: &str, timeout: Duration) -> io::Result<TcpStream> {
+    let mut stream = connect_with_timeout(port, timeout)?;
     let key = base64::engine::general_purpose::STANDARD.encode(entropy());
     write!(
         stream,
@@ -84,6 +103,10 @@ fn ws_open(port: u16, path: &str) -> io::Result<TcpStream> {
         return Err(io::ErrorKind::ConnectionRefused.into());
     }
     Ok(stream)
+}
+
+fn ws_open(port: u16, path: &str) -> io::Result<TcpStream> {
+    ws_open_with_timeout(port, path, IO_TIMEOUT)
 }
 
 fn ws_send(stream: &mut TcpStream, text: &str) -> io::Result<()> {
@@ -209,6 +232,172 @@ fn poll_once(port: u16) -> io::Result<HashMap<String, u64>> {
         }
     }
     Ok(totals)
+}
+
+fn ws_path_from_url(ws_url: &str) -> Option<&str> {
+    ws_url
+        .split_once("://")
+        .and_then(|(_, rest)| rest.find('/').map(|i| &rest[i..]))
+}
+
+fn page_heap_bytes_with_timeout(port: u16, ws_path: &str, timeout: Duration) -> io::Result<u64> {
+    let mut stream = ws_open_with_timeout(port, ws_path, timeout)?;
+    call(&mut stream, 1, "Performance.enable")?;
+    let reply = call(&mut stream, 2, "Performance.getMetrics")?;
+    let metrics = reply
+        .pointer("/result/metrics")
+        .and_then(|m| m.as_array())
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+    let used = metrics
+        .iter()
+        .find(|m| m.get("name").and_then(|n| n.as_str()) == Some("JSHeapUsedSize"))
+        .and_then(|m| m.get("value"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    Ok(used as u64)
+}
+
+fn query_cdp_process_roles(port: u16) -> HashMap<u32, String> {
+    let mut out = HashMap::new();
+    let Ok(ver_json) = http_get_with_timeout(port, "/json/version", FAST_IO_TIMEOUT) else {
+        return out;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&ver_json) else {
+        return out;
+    };
+    let Some(ws_url) = val.get("webSocketDebuggerUrl").and_then(|v| v.as_str()) else {
+        return out;
+    };
+    let Some(ws_path) = ws_path_from_url(ws_url) else {
+        return out;
+    };
+    let Ok(mut stream) = ws_open_with_timeout(port, ws_path, FAST_IO_TIMEOUT) else {
+        return out;
+    };
+    let Ok(reply) = call(&mut stream, 1, "SystemInfo.getProcessInfo") else {
+        return out;
+    };
+    if let Some(arr) = reply.pointer("/result/processInfo").and_then(|v| v.as_array()) {
+        for item in arr {
+            let Some(pid) = item.get("id").and_then(|v| v.as_u64()).map(|n| n as u32) else {
+                continue;
+            };
+            let process_type = item
+                .get("type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("other")
+                .to_string();
+            out.insert(pid, process_type);
+        }
+    }
+    out
+}
+
+/// Fetches all live Chromium CDP targets (pages, OOPIF iframes, workers, service workers)
+/// and real process role metadata on demand for the Task Manager.
+pub fn fetch_task_manager_cdp(port: u16) -> (Vec<CdpTargetInfo>, HashMap<u32, String>) {
+    if port == 0 {
+        return (Vec::new(), HashMap::new());
+    }
+    let roles = query_cdp_process_roles(port);
+    let mut targets_out = Vec::new();
+    let Ok(listing) = http_get_with_timeout(port, "/json", FAST_IO_TIMEOUT) else {
+        return (targets_out, roles);
+    };
+    let Ok(targets) = serde_json::from_str::<serde_json::Value>(&listing) else {
+        return (targets_out, roles);
+    };
+
+    let mut fresh_queries = 0usize;
+    let mut updated_heaps: Vec<(String, u64)> = Vec::new();
+
+    for target in targets.as_array().into_iter().flatten() {
+        let id = target
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let kind = target
+            .get("type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("other")
+            .to_string();
+        let title = target
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let url = target
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if url.starts_with("devtools://") || url.contains("chrome-devtools-frontend") {
+            continue;
+        }
+        let parent_id = target
+            .get("parentId")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+
+        let norm = normalize_target_url(&url);
+        let mut heap = js_heap_bytes(&url);
+        if heap == 0
+            && (kind == "page" || kind == "iframe")
+            && (url.starts_with("http://") || url.starts_with("https://"))
+            && fresh_queries < 6
+        {
+            if let Some(ws_path) = target
+                .get("webSocketDebuggerUrl")
+                .and_then(|v| v.as_str())
+                .and_then(ws_path_from_url)
+            {
+                fresh_queries += 1;
+                if let Ok(bytes) = page_heap_bytes_with_timeout(port, ws_path, FAST_IO_TIMEOUT) {
+                    heap = bytes;
+                    if kind == "page" && bytes > 0 {
+                        updated_heaps.push((norm, bytes));
+                    }
+                }
+            }
+        }
+
+        targets_out.push(CdpTargetInfo {
+            id,
+            kind,
+            title,
+            url,
+            parent_id,
+            js_heap_bytes: heap,
+        });
+    }
+
+    if !updated_heaps.is_empty() {
+        if let Ok(mut map) = heap_map().lock() {
+            for (k, v) in updated_heaps {
+                map.insert(k, v);
+            }
+        }
+    }
+
+    (targets_out, roles)
+}
+
+pub fn close_cdp_target(port: u16, target_id: &str) -> Result<(), String> {
+    if port == 0 {
+        return Err("CDP debugging port unavailable.".to_string());
+    }
+    if target_id.is_empty()
+        || !target_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("Invalid CDP target identifier.".to_string());
+    }
+    let path = format!("/json/close/{target_id}");
+    http_get_with_timeout(port, &path, FAST_IO_TIMEOUT)
+        .map(|_| ())
+        .map_err(|e| format!("Failed to close target: {e}"))
 }
 
 pub fn start_poller(port: u16) {

@@ -9,6 +9,7 @@ pub mod overlays;
 pub mod panels;
 pub mod settings_view;
 pub mod startpage;
+pub mod task_manager;
 pub mod theme;
 pub mod update_events;
 pub mod update_overlays;

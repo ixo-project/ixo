@@ -7,8 +7,8 @@ use crate::storage::{
     generate_strong_password, verify_primary_password, PermissionState, SitePermissionKind,
 };
 use crate::ui::app::{
-    is_internal_page, last_cursor_pos, ActiveDrawer, ChromeContextMenu, Message, SettingsCategory,
-    IxoApp, SuggestAction,
+    is_internal_page, last_cursor_pos, ActiveDrawer, ChromeContextMenu, IxoApp, Message,
+    SettingsCategory, SuggestAction, TaskMgrContextTarget, TaskMgrRowId,
 };
 
 impl IxoApp {
@@ -798,7 +798,232 @@ impl IxoApp {
                 } else {
                     "Already optimal · All idle tabs sleeping".to_string()
                 };
+                let msg_clone = msg.clone();
                 self.free_ram_toast = Some((Instant::now(), msg));
+                if self.task_mgr_open {
+                    self.task_mgr_status = Some((Instant::now(), msg_clone));
+                    self.spawn_task_manager_refresh_delayed(180);
+                }
+                Task::none()
+            }
+            Message::OpenTaskManager => {
+                self.eco_popover_open = false;
+                self.app_menu_open = false;
+                self.workspace_popover_open = false;
+                self.workspace_menu_open = false;
+                self.cmd_palette_open = false;
+                self.tab_menu_id = None;
+                self.web_ctx_menu = None;
+                self.chrome_ctx_menu = None;
+                self.task_mgr_ctx_menu = None;
+                self.task_mgr_open = true;
+                self.task_mgr_poll_count = 0;
+                self.task_mgr_expanded.insert("group:os".to_string());
+                if let Some(aid) = self.tabs.active_tab_id {
+                    self.task_mgr_expanded.insert(format!("tab:{aid}"));
+                    self.task_mgr_selected = Some(TaskMgrRowId::Tab(aid));
+                }
+                self.spawn_task_manager_refresh();
+                Task::none()
+            }
+            Message::CloseTaskManager => {
+                self.task_mgr_open = false;
+                self.task_mgr_ctx_menu = None;
+                Task::none()
+            }
+            Message::RefreshTaskManager => {
+                self.task_mgr_ctx_menu = None;
+                self.spawn_task_manager_refresh();
+                Task::none()
+            }
+            Message::TaskMgrToggleExpand(key) => {
+                self.task_mgr_ctx_menu = None;
+                if !self.task_mgr_expanded.remove(&key) {
+                    self.task_mgr_expanded.insert(key);
+                }
+                Task::none()
+            }
+            Message::TaskMgrSelect(row_id) => {
+                self.task_mgr_ctx_menu = None;
+                self.task_mgr_selected = Some(row_id);
+                Task::none()
+            }
+            Message::TaskMgrSetSort(col) => {
+                self.task_mgr_ctx_menu = None;
+                if self.task_mgr_sort == col {
+                    self.task_mgr_sort_desc = !self.task_mgr_sort_desc;
+                } else {
+                    self.task_mgr_sort = col;
+                    self.task_mgr_sort_desc = matches!(
+                        col,
+                        crate::ui::app::TaskMgrSort::Memory | crate::ui::app::TaskMgrSort::Cpu
+                    );
+                }
+                Task::none()
+            }
+            Message::TaskMgrOpenCtxMenu(target) => {
+                self.cursor_pos = last_cursor_pos();
+                let (cx, cy) = self.cursor_pos;
+                self.task_mgr_selected = Some(match &target {
+                    TaskMgrContextTarget::Tab { tab_id, .. } => TaskMgrRowId::Tab(*tab_id),
+                    TaskMgrContextTarget::WebPanel { idx, .. } => TaskMgrRowId::WebPanel(*idx),
+                    TaskMgrContextTarget::OsProcess { pid, .. } => TaskMgrRowId::OsProc(*pid),
+                    TaskMgrContextTarget::CdpTarget { target_id, .. } => {
+                        TaskMgrRowId::CdpTarget(target_id.clone())
+                    }
+                });
+                self.task_mgr_ctx_menu = Some((target, cx, cy));
+                Task::none()
+            }
+            Message::TaskMgrCloseCtxMenu => {
+                self.task_mgr_ctx_menu = None;
+                Task::none()
+            }
+            Message::TaskMgrEndSelected => {
+                self.task_mgr_ctx_menu = None;
+                match self.task_mgr_selected.clone() {
+                    Some(TaskMgrRowId::OsProc(pid)) => {
+                        return Ok(self.update(Message::TaskMgrEndProcess(pid)));
+                    }
+                    Some(TaskMgrRowId::Tab(tid)) => {
+                        return Ok(self.update(Message::TaskMgrCloseTab(tid)));
+                    }
+                    Some(TaskMgrRowId::WebPanel(idx)) => {
+                        return Ok(self.update(Message::TaskMgrSleepPanel(idx)));
+                    }
+                    Some(TaskMgrRowId::CdpTarget(target_id)) => {
+                        return Ok(self.update(Message::TaskMgrCloseCdpTarget(target_id)));
+                    }
+                    _ => Task::none(),
+                }
+            }
+            Message::TaskMgrEndProcess(pid) => {
+                self.task_mgr_ctx_menu = None;
+                let proc_name = self
+                    .task_mgr_snapshot
+                    .as_ref()
+                    .and_then(|s| s.processes.iter().find(|p| p.pid == pid))
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| "Process".to_string());
+                match crate::engine::terminate_child_process(pid) {
+                    Ok(()) => {
+                        self.task_mgr_status = Some((
+                            Instant::now(),
+                            format!("Terminated {proc_name} (PID {pid})"),
+                        ));
+                        self.spawn_task_manager_refresh_delayed(220);
+                    }
+                    Err(e) => {
+                        self.task_mgr_status = Some((Instant::now(), e));
+                    }
+                }
+                Task::none()
+            }
+            Message::TaskMgrCloseCdpTarget(target_id) => {
+                self.task_mgr_ctx_menu = None;
+                let port = crate::engine::cdp_port();
+                match crate::engine::close_cdp_target(port, &target_id) {
+                    Ok(()) => {
+                        self.task_mgr_status =
+                            Some((Instant::now(), "Closed Chromium target".to_string()));
+                        self.spawn_task_manager_refresh_delayed(220);
+                    }
+                    Err(e) => {
+                        self.task_mgr_status = Some((Instant::now(), e));
+                    }
+                }
+                Task::none()
+            }
+            Message::TaskMgrFocusTab(tid) => {
+                self.task_mgr_ctx_menu = None;
+                self.task_mgr_open = false;
+                if let Some(ws_id) = self.tabs.get_tab(tid).map(|t| t.workspace_id.clone()) {
+                    if ws_id != self.tabs.active_workspace_id {
+                        let _ = self.update(Message::SwitchWorkspace(ws_id));
+                    }
+                }
+                return Ok(self.update(Message::SwitchTab(tid)));
+            }
+            Message::TaskMgrSleepTab(tid) => {
+                self.task_mgr_ctx_menu = None;
+                if self.tabs.active_tab_id == Some(tid) || self.split_tab_id == Some(tid) {
+                    self.task_mgr_status = Some((
+                        Instant::now(),
+                        "Cannot hibernate the active visible tab — close or switch tabs first."
+                            .to_string(),
+                    ));
+                    return Ok(Task::none());
+                }
+                let title = self
+                    .tabs
+                    .get_tab(tid)
+                    .map(|t| t.title.clone())
+                    .unwrap_or_else(|| "Tab".to_string());
+                let _ = self.update(Message::SleepTab(tid));
+                self.hover_thumbs.remove(&tid);
+                crate::ui::app::trim_process_heap();
+                self.task_mgr_status = Some((
+                    Instant::now(),
+                    format!("Hibernated '{title}' · 0 MB"),
+                ));
+                self.spawn_task_manager_refresh_delayed(200);
+                Task::none()
+            }
+            Message::TaskMgrWakeTab(tid) => {
+                self.task_mgr_ctx_menu = None;
+                if let Some(t) = self.tabs.get_tab(tid) {
+                    if t.is_sleeping() {
+                        let sz = self.viewport_size;
+                        self.ensure_tab_webview(tid, sz);
+                        self.sync_tab_visibility();
+                        self.task_mgr_status =
+                            Some((Instant::now(), "Woke tab into background".to_string()));
+                        self.spawn_task_manager_refresh_delayed(350);
+                    }
+                }
+                Task::none()
+            }
+            Message::TaskMgrReloadTab(tid) => {
+                self.task_mgr_ctx_menu = None;
+                let _ = self.update(Message::ReloadTab(tid));
+                self.task_mgr_status = Some((Instant::now(), "Reloading tab…".to_string()));
+                self.spawn_task_manager_refresh_delayed(350);
+                Task::none()
+            }
+            Message::TaskMgrCloseTab(tid) => {
+                self.task_mgr_ctx_menu = None;
+                let title = self
+                    .tabs
+                    .get_tab(tid)
+                    .map(|t| t.title.clone())
+                    .unwrap_or_else(|| "Tab".to_string());
+                let _ = self.update(Message::CloseTab(tid));
+                if self.task_mgr_selected == Some(TaskMgrRowId::Tab(tid)) {
+                    self.task_mgr_selected = self.tabs.active_tab_id.map(TaskMgrRowId::Tab);
+                }
+                self.task_mgr_status = Some((Instant::now(), format!("Closed tab '{title}'")));
+                self.spawn_task_manager_refresh_delayed(220);
+                Task::none()
+            }
+            Message::TaskMgrOpenPanel(idx) => {
+                self.task_mgr_ctx_menu = None;
+                self.task_mgr_open = false;
+                return Ok(self.update(Message::ToggleWebPanel(idx)));
+            }
+            Message::TaskMgrSleepPanel(idx) => {
+                self.task_mgr_ctx_menu = None;
+                let title = self
+                    .config
+                    .web_panels
+                    .get(idx)
+                    .map(|p| p.title.clone())
+                    .unwrap_or_else(|| "Side Panel".to_string());
+                self.sleep_web_panel(idx);
+                self.task_mgr_status = Some((
+                    Instant::now(),
+                    format!("Slept Side Panel '{title}' · 0 MB"),
+                ));
+                self.spawn_task_manager_refresh_delayed(200);
                 Task::none()
             }
             Message::OpenCommandPalette => {

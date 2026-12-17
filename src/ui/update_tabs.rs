@@ -262,6 +262,11 @@ impl IxoApp {
             Message::CopyText(s) => {
                 self.web_ctx_menu = None;
                 self.download_menu_id = None;
+                if self.task_mgr_ctx_menu.take().is_some() {
+                    self.task_mgr_status =
+                        Some((Instant::now(), "Copied to clipboard".to_string()));
+                }
+                crate::engine::write_os_clipboard_text(&s);
                 clipboard::write(s)
             }
             Message::ConfirmQuitNow => {
@@ -721,6 +726,8 @@ impl IxoApp {
                 self.workspace_popover_open = false;
                 self.workspace_menu_open = false;
                 self.eco_popover_open = false;
+                self.task_mgr_open = false;
+                self.task_mgr_ctx_menu = None;
                 self.cmd_palette_open = false;
                 self.workspace_all_modal_open = false;
                 if let Some(sid) = self.split_tab_id {
@@ -797,6 +804,8 @@ impl IxoApp {
                 self.workspace_popover_open = false;
                 self.workspace_menu_open = false;
                 self.eco_popover_open = false;
+                self.task_mgr_open = false;
+                self.task_mgr_ctx_menu = None;
                 self.cmd_palette_open = false;
                 let target_id = edit_id.unwrap_or_else(|| self.tabs.active_workspace_id.clone());
                 if let Some(ws) = self.tabs.workspaces.iter().find(|w| w.id == target_id) {
@@ -832,6 +841,8 @@ impl IxoApp {
                 self.workspace_popover_open = false;
                 self.workspace_menu_open = false;
                 self.eco_popover_open = false;
+                self.task_mgr_open = false;
+                self.task_mgr_ctx_menu = None;
                 self.cmd_palette_open = false;
                 self.workspace_modal_open = false;
                 self.workspace_all_modal_open = true;
@@ -845,6 +856,8 @@ impl IxoApp {
                 self.workspace_popover_open = false;
                 self.workspace_menu_open = false;
                 self.eco_popover_open = false;
+                self.task_mgr_open = false;
+                self.task_mgr_ctx_menu = None;
                 self.cmd_palette_open = false;
                 let active_ws = self.tabs.active_workspace_id.clone();
                 let keep_audio = self.config.performance.keep_audio_awake;
@@ -974,6 +987,8 @@ impl IxoApp {
                 self.workspace_popover_open = false;
                 self.workspace_menu_open = false;
                 self.eco_popover_open = false;
+                self.task_mgr_open = false;
+                self.task_mgr_ctx_menu = None;
                 self.cmd_palette_open = false;
                 self.engine_picker_open = false;
                 self.site_shield_open = false;

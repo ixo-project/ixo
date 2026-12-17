@@ -226,7 +226,791 @@ pub fn process_tree_memory_bytes() -> u64 {
     total
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(target_os = "macos")]
+pub fn process_tree_memory_bytes() -> u64 {
+    let empty = std::collections::HashMap::new();
+    let (_, total_mem, _) = snapshot_os_processes(&empty);
+    total_mem
+}
+
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 pub fn process_tree_memory_bytes() -> u64 {
     0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessRole {
+    BrowserMain,
+    Gpu,
+    NetworkService,
+    AudioService,
+    StorageService,
+    Utility,
+    Renderer,
+    Zygote,
+    Subprocess,
+}
+
+#[derive(Debug, Clone)]
+pub struct OsProcessInfo {
+    pub pid: u32,
+    pub ppid: u32,
+    pub role: ProcessRole,
+    pub name: String,
+    pub detail: String,
+    pub mem_bytes: u64,
+    pub cpu_percent: f32,
+    pub can_kill: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct TaskManagerSnapshot {
+    pub processes: Vec<OsProcessInfo>,
+    pub cdp_targets: Vec<crate::engine::cdp_mem::CdpTargetInfo>,
+    pub total_mem_bytes: u64,
+    pub total_cpu_percent: f32,
+    pub captured_at: std::time::Instant,
+}
+
+fn logical_cpu_count() -> f64 {
+    std::thread::available_parallelism()
+        .map(|n| n.get() as f64)
+        .unwrap_or(1.0)
+        .max(1.0)
+}
+
+pub(crate) fn classify_chromium_process(
+    pid: u32,
+    root_pid: u32,
+    args: &[String],
+    cdp_role: Option<&str>,
+    exe_fallback: &str,
+) -> (ProcessRole, String, String) {
+    if pid == root_pid {
+        return (
+            ProcessRole::BrowserMain,
+            "Ixo Browser Core".to_string(),
+            "Main UI, Tabs & CEF Controller".to_string(),
+        );
+    }
+
+    let mut proc_type: Option<&str> = None;
+    let mut utility_sub: Option<&str> = None;
+    let mut is_extension = false;
+    for arg in args {
+        if let Some(v) = arg.strip_prefix("--type=") {
+            proc_type = Some(v);
+        } else if let Some(v) = arg.strip_prefix("--utility-sub-type=") {
+            utility_sub = Some(v);
+        } else if arg == "--extension-process" {
+            is_extension = true;
+        }
+    }
+
+    if let Some(ty) = proc_type {
+        match ty {
+            "gpu-process" => {
+                return (
+                    ProcessRole::Gpu,
+                    "GPU Process".to_string(),
+                    "Graphics, Compositor & Video Decode".to_string(),
+                );
+            }
+            "renderer" => {
+                if is_extension {
+                    return (
+                        ProcessRole::Renderer,
+                        "Extension Process".to_string(),
+                        "Sandboxed Extension Renderer".to_string(),
+                    );
+                }
+                return (
+                    ProcessRole::Renderer,
+                    "Renderer Process".to_string(),
+                    "Web Content (Blink / V8)".to_string(),
+                );
+            }
+            "utility" => {
+                if let Some(sub) = utility_sub {
+                    if sub.contains("NetworkService") {
+                        return (
+                            ProcessRole::NetworkService,
+                            "Network Service".to_string(),
+                            "HTTP, TLS, DNS & Content Shield".to_string(),
+                        );
+                    }
+                    if sub.contains("AudioService") {
+                        return (
+                            ProcessRole::AudioService,
+                            "Audio Service".to_string(),
+                            "Web Audio & Media Output".to_string(),
+                        );
+                    }
+                    if sub.contains("StorageService") {
+                        return (
+                            ProcessRole::StorageService,
+                            "Storage Service".to_string(),
+                            "IndexedDB, Cache & Site Storage".to_string(),
+                        );
+                    }
+                    if sub.contains("VideoCapture") {
+                        return (
+                            ProcessRole::Utility,
+                            "Video Capture Service".to_string(),
+                            "Camera & Screen Capture".to_string(),
+                        );
+                    }
+                    if sub.contains("CdmService") || sub.contains("MediaFoundation") {
+                        return (
+                            ProcessRole::Utility,
+                            "Media / DRM Service".to_string(),
+                            "Content Decryption Module".to_string(),
+                        );
+                    }
+                    if sub.contains("DataDecoder") {
+                        return (
+                            ProcessRole::Utility,
+                            "Data Decoder Service".to_string(),
+                            "Sandboxed Image & JSON Decoder".to_string(),
+                        );
+                    }
+                    let short = sub.rsplit('.').next().unwrap_or(sub);
+                    return (
+                        ProcessRole::Utility,
+                        format!("Utility · {short}"),
+                        sub.to_string(),
+                    );
+                }
+                return (
+                    ProcessRole::Utility,
+                    "Utility Service".to_string(),
+                    "Sandboxed Chromium Service".to_string(),
+                );
+            }
+            "zygote" => {
+                return (
+                    ProcessRole::Zygote,
+                    "Chromium Zygote".to_string(),
+                    "Sandboxed Process Spawner".to_string(),
+                );
+            }
+            "broker" | "ppapi" => {
+                return (
+                    ProcessRole::Utility,
+                    "Broker / Helper Process".to_string(),
+                    format!("Chromium {ty}"),
+                );
+            }
+            other => {
+                return (
+                    ProcessRole::Subprocess,
+                    format!("Chromium ({other})"),
+                    other.to_string(),
+                );
+            }
+        }
+    }
+
+    if let Some(role) = cdp_role {
+        match role.to_ascii_lowercase().as_str() {
+            "browser" => {
+                return (
+                    ProcessRole::BrowserMain,
+                    "Ixo Browser Core".to_string(),
+                    "Main UI, Tabs & CEF Controller".to_string(),
+                );
+            }
+            "gpu" | "gpu-process" => {
+                return (
+                    ProcessRole::Gpu,
+                    "GPU Process".to_string(),
+                    "Graphics, Compositor & Video Decode".to_string(),
+                );
+            }
+            "renderer" => {
+                return (
+                    ProcessRole::Renderer,
+                    "Renderer Process".to_string(),
+                    "Web Content (Blink / V8)".to_string(),
+                );
+            }
+            "utility" => {
+                return (
+                    ProcessRole::Utility,
+                    "Utility Service".to_string(),
+                    "Network / Audio / Storage Service".to_string(),
+                );
+            }
+            "zygote" => {
+                return (
+                    ProcessRole::Zygote,
+                    "Chromium Zygote".to_string(),
+                    "Sandboxed Process Spawner".to_string(),
+                );
+            }
+            other if !other.is_empty() => {
+                return (
+                    ProcessRole::Subprocess,
+                    format!("Chromium ({other})"),
+                    exe_fallback.to_string(),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    let detail = if exe_fallback.is_empty() {
+        "Child Subprocess".to_string()
+    } else {
+        exe_fallback.to_string()
+    };
+    (ProcessRole::Subprocess, "Chromium Subprocess".to_string(), detail)
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn cpu_samples_map(
+) -> &'static std::sync::Mutex<std::collections::HashMap<u32, (u64, std::time::Instant)>> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    static PREV_SAMPLES: OnceLock<Mutex<HashMap<u32, (u64, std::time::Instant)>>> = OnceLock::new();
+    PREV_SAMPLES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn update_cpu_percent(pid: u32, cur_ticks: u64, ticks_per_sec: f64, now: std::time::Instant) -> f32 {
+    let Ok(mut guard) = cpu_samples_map().lock() else {
+        return 0.0;
+    };
+    let prev = guard.insert(pid, (cur_ticks, now));
+    let Some((prev_ticks, prev_at)) = prev else {
+        return 0.0;
+    };
+    let dt = now.duration_since(prev_at).as_secs_f64();
+    if dt < 0.05 || ticks_per_sec <= 0.0 {
+        return 0.0;
+    }
+    let cpu_secs = cur_ticks.saturating_sub(prev_ticks) as f64 / ticks_per_sec;
+    ((cpu_secs / dt) / logical_cpu_count() * 100.0).clamp(0.0, 100.0) as f32
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn prune_cpu_samples(alive: &std::collections::HashSet<u32>) {
+    if let Ok(mut guard) = cpu_samples_map().lock() {
+        guard.retain(|pid, _| alive.contains(pid));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_descendant_tree() -> (Vec<(u32, u32, u64)>, std::collections::HashSet<u32>) {
+    use std::collections::{HashMap, HashSet};
+    use std::fs;
+
+    let root = std::process::id();
+    let mut children_map: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut stat_info: HashMap<u32, (u32, u64)> = HashMap::new();
+
+    if let Ok(entries) = fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|s| s.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let stat_path = entry.path().join("stat");
+            if let Ok(stat) = fs::read_to_string(stat_path) {
+                if let Some(rparen) = stat.rfind(')') {
+                    let after = &stat[rparen + 2..];
+                    let fields: Vec<&str> = after.split_whitespace().collect();
+                    // Fields after ') ': state(0), ppid(1), ..., utime(11), stime(12)
+                    if let Some(ppid) = fields.get(1).and_then(|s| s.parse::<u32>().ok()) {
+                        let utime = fields.get(11).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+                        let stime = fields.get(12).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+                        children_map.entry(ppid).or_default().push(pid);
+                        stat_info.insert(pid, (ppid, utime.saturating_add(stime)));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut pids = vec![root];
+    let mut seen = HashSet::new();
+    seen.insert(root);
+    let mut i = 0;
+    while i < pids.len() {
+        let p = pids[i];
+        if let Some(kids) = children_map.get(&p) {
+            for &k in kids {
+                if k != p && seen.insert(k) {
+                    pids.push(k);
+                }
+            }
+        }
+        i += 1;
+    }
+
+    let list = pids
+        .into_iter()
+        .map(|pid| {
+            let (ppid, ticks) = stat_info.get(&pid).copied().unwrap_or((0, 0));
+            (pid, ppid, ticks)
+        })
+        .collect();
+    (list, seen)
+}
+
+#[cfg(target_os = "linux")]
+fn read_linux_pid_mem_bytes(pid: u32) -> u64 {
+    use std::fs;
+    let smaps = format!("/proc/{pid}/smaps_rollup");
+    if let Ok(txt) = fs::read_to_string(&smaps) {
+        if let Some(kb) = txt.lines().find_map(|l| {
+            l.strip_prefix("Pss:")
+                .and_then(|v| v.split_whitespace().next())
+                .and_then(|n| n.parse::<u64>().ok())
+        }) {
+            return kb.saturating_mul(1024);
+        }
+    }
+    let status = format!("/proc/{pid}/status");
+    if let Ok(txt) = fs::read_to_string(&status) {
+        if let Some(kb) = txt.lines().find_map(|l| {
+            l.strip_prefix("VmRSS:")
+                .and_then(|v| v.split_whitespace().next())
+                .and_then(|n| n.parse::<u64>().ok())
+        }) {
+            return kb.saturating_mul(1024);
+        }
+    }
+    0
+}
+
+#[cfg(target_os = "linux")]
+fn snapshot_os_processes(
+    cdp_roles: &std::collections::HashMap<u32, String>,
+) -> (Vec<OsProcessInfo>, u64, f32) {
+    use std::fs;
+
+    let root = std::process::id();
+    let now = std::time::Instant::now();
+    let clk_tck = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
+    let (tree, alive) = linux_descendant_tree();
+    prune_cpu_samples(&alive);
+
+    let mut out = Vec::with_capacity(tree.len());
+    let mut total_mem: u64 = 0;
+    let mut total_cpu: f32 = 0.0;
+
+    for (pid, ppid, ticks) in tree {
+        let mem_bytes = read_linux_pid_mem_bytes(pid);
+        let cpu_percent = update_cpu_percent(pid, ticks, clk_tck, now);
+        let args: Vec<String> = fs::read(format!("/proc/{pid}/cmdline"))
+            .map(|bytes| {
+                bytes
+                    .split(|&b| b == 0)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| String::from_utf8_lossy(s).into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let exe_fallback = args
+            .first()
+            .and_then(|p| std::path::Path::new(p).file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("ixo");
+        let cdp_ty = cdp_roles.get(&pid).map(|s| s.as_str());
+        let (role, name, detail) =
+            classify_chromium_process(pid, root, &args, cdp_ty, exe_fallback);
+
+        total_mem = total_mem.saturating_add(mem_bytes);
+        total_cpu += cpu_percent;
+        out.push(OsProcessInfo {
+            pid,
+            ppid,
+            role,
+            name,
+            detail,
+            mem_bytes,
+            cpu_percent,
+            can_kill: pid != root,
+        });
+    }
+
+    (out, total_mem, total_cpu.clamp(0.0, 100.0))
+}
+
+#[cfg(windows)]
+fn windows_descendant_tree() -> (Vec<(u32, u32, String)>, std::collections::HashSet<u32>) {
+    use std::collections::HashSet;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let root = std::process::id();
+    let mut entries: Vec<(u32, u32, String)> = Vec::new();
+    unsafe {
+        if let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
+            let mut entry = PROCESSENTRY32W {
+                dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
+            if Process32FirstW(snap, &mut entry).is_ok() {
+                loop {
+                    let nul = entry
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.szExeFile.len());
+                    let exe = String::from_utf16_lossy(&entry.szExeFile[..nul]);
+                    entries.push((entry.th32ProcessID, entry.th32ParentProcessID, exe));
+                    if Process32NextW(snap, &mut entry).is_err() {
+                        break;
+                    }
+                }
+            }
+            let _ = CloseHandle(snap);
+        }
+    }
+
+    let root_exe = entries
+        .iter()
+        .find(|e| e.0 == root)
+        .map(|e| e.2.clone())
+        .unwrap_or_else(|| "ixo.exe".to_string());
+    let root_ppid = entries.iter().find(|e| e.0 == root).map(|e| e.1).unwrap_or(0);
+
+    let mut list = vec![(root, root_ppid, root_exe)];
+    let mut seen = HashSet::new();
+    seen.insert(root);
+    let mut i = 0;
+    while i < list.len() {
+        let parent = list[i].0;
+        for (pid, ppid, exe) in &entries {
+            if *ppid == parent && *pid != parent && seen.insert(*pid) {
+                list.push((*pid, *ppid, exe.clone()));
+            }
+        }
+        i += 1;
+    }
+    (list, seen)
+}
+
+#[cfg(windows)]
+fn snapshot_os_processes(
+    cdp_roles: &std::collections::HashMap<u32, String>,
+) -> (Vec<OsProcessInfo>, u64, f32) {
+    use windows::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    let root = std::process::id();
+    let now = std::time::Instant::now();
+    let (tree, alive) = windows_descendant_tree();
+    prune_cpu_samples(&alive);
+    let mut out = Vec::with_capacity(tree.len());
+    let mut total_mem: u64 = 0;
+    let mut total_cpu: f32 = 0.0;
+
+    let ft_to_u64 = |ft: FILETIME| -> u64 {
+        ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
+    };
+
+    for (pid, ppid, exe) in tree {
+        let mut mem_bytes: u64 = 0;
+        let mut cpu_percent: f32 = 0.0;
+        unsafe {
+            if let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                let mut pmc = PROCESS_MEMORY_COUNTERS::default();
+                if K32GetProcessMemoryInfo(
+                    handle,
+                    &mut pmc,
+                    std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+                )
+                .as_bool()
+                {
+                    mem_bytes = pmc.WorkingSetSize as u64;
+                }
+                let mut creation = FILETIME::default();
+                let mut exit = FILETIME::default();
+                let mut kernel = FILETIME::default();
+                let mut user = FILETIME::default();
+                if GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user).is_ok()
+                {
+                    let ticks_100ns = ft_to_u64(kernel).saturating_add(ft_to_u64(user));
+                    cpu_percent = update_cpu_percent(pid, ticks_100ns, 10_000_000.0, now);
+                }
+                let _ = CloseHandle(handle);
+            }
+        }
+        let cdp_ty = cdp_roles.get(&pid).map(|s| s.as_str());
+        let (role, name, detail) = classify_chromium_process(pid, root, &[], cdp_ty, &exe);
+        total_mem = total_mem.saturating_add(mem_bytes);
+        total_cpu += cpu_percent;
+        out.push(OsProcessInfo {
+            pid,
+            ppid,
+            role,
+            name,
+            detail,
+            mem_bytes,
+            cpu_percent,
+            can_kill: pid != root,
+        });
+    }
+
+    (out, total_mem, total_cpu.clamp(0.0, 100.0))
+}
+
+#[cfg(target_os = "macos")]
+fn macos_descendant_tree() -> (
+    Vec<(u32, u32, f32, u64, Vec<String>)>,
+    std::collections::HashSet<u32>,
+) {
+    use std::collections::{HashMap, HashSet};
+    use std::process::Command;
+
+    let root = std::process::id();
+    let Ok(output) = Command::new("ps")
+        .args(["-axo", "pid=,ppid=,pcpu=,rss=,args="])
+        .output()
+    else {
+        return (Vec::new(), HashSet::new());
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut rows: HashMap<u32, (u32, f32, u64, Vec<String>)> = HashMap::new();
+
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(pid) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Some(ppid) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        let pcpu = parts.next().and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
+        let rss_kb = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+        let args: Vec<String> = parts.map(|s| s.to_string()).collect();
+        children.entry(ppid).or_default().push(pid);
+        rows.insert(pid, (ppid, pcpu, rss_kb.saturating_mul(1024), args));
+    }
+
+    let mut pids = vec![root];
+    let mut seen = HashSet::new();
+    seen.insert(root);
+    let mut i = 0;
+    while i < pids.len() {
+        let p = pids[i];
+        if let Some(kids) = children.get(&p) {
+            for &k in kids {
+                if k != p && seen.insert(k) {
+                    pids.push(k);
+                }
+            }
+        }
+        i += 1;
+    }
+
+    let list = pids
+        .into_iter()
+        .filter_map(|pid| {
+            rows.remove(&pid)
+                .map(|(ppid, pcpu, mem, args)| (pid, ppid, pcpu, mem, args))
+        })
+        .collect();
+    (list, seen)
+}
+
+#[cfg(target_os = "macos")]
+fn snapshot_os_processes(
+    cdp_roles: &std::collections::HashMap<u32, String>,
+) -> (Vec<OsProcessInfo>, u64, f32) {
+    let root = std::process::id();
+    let cores = logical_cpu_count() as f32;
+    let (tree, _) = macos_descendant_tree();
+    let mut out = Vec::with_capacity(tree.len());
+    let mut total_mem: u64 = 0;
+    let mut total_cpu: f32 = 0.0;
+
+    for (pid, ppid, pcpu, mem_bytes, args) in tree {
+        let cpu_percent = (pcpu / cores).clamp(0.0, 100.0);
+        let exe_fallback = args
+            .first()
+            .and_then(|p| std::path::Path::new(p).file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("ixo");
+        let cdp_ty = cdp_roles.get(&pid).map(|s| s.as_str());
+        let (role, name, detail) =
+            classify_chromium_process(pid, root, &args, cdp_ty, exe_fallback);
+        total_mem = total_mem.saturating_add(mem_bytes);
+        total_cpu += cpu_percent;
+        out.push(OsProcessInfo {
+            pid,
+            ppid,
+            role,
+            name,
+            detail,
+            mem_bytes,
+            cpu_percent,
+            can_kill: pid != root,
+        });
+    }
+
+    (out, total_mem, total_cpu.clamp(0.0, 100.0))
+}
+
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+fn snapshot_os_processes(
+    _cdp_roles: &std::collections::HashMap<u32, String>,
+) -> (Vec<OsProcessInfo>, u64, f32) {
+    (Vec::new(), 0, 0.0)
+}
+
+/// Captures a 100% real snapshot of all OS processes in Ixo's process tree and all live
+/// Chromium CDP targets (pages, subframes, workers, service workers).
+pub fn snapshot_task_manager(cdp_port: u16) -> TaskManagerSnapshot {
+    let (cdp_targets, cdp_roles) = crate::engine::cdp_mem::fetch_task_manager_cdp(cdp_port);
+    let (processes, total_mem_bytes, total_cpu_percent) = snapshot_os_processes(&cdp_roles);
+    TaskManagerSnapshot {
+        processes,
+        cdp_targets,
+        total_mem_bytes,
+        total_cpu_percent,
+        captured_at: std::time::Instant::now(),
+    }
+}
+
+/// Safely terminates a real child OS process belonging to this Ixo instance.
+/// Strictly refuses to terminate the main browser process or any PID outside Ixo's process tree.
+pub fn terminate_child_process(pid: u32) -> Result<(), String> {
+    let root = std::process::id();
+    if pid == 0 || pid == root {
+        return Err("Cannot terminate the main Ixo browser process.".to_string());
+    }
+
+    #[cfg(target_os = "linux")]
+    let is_descendant = linux_descendant_tree().1.contains(&pid);
+    #[cfg(windows)]
+    let is_descendant = windows_descendant_tree().1.contains(&pid);
+    #[cfg(target_os = "macos")]
+    let is_descendant = macos_descendant_tree().1.contains(&pid);
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+    let is_descendant = false;
+
+    if !is_descendant {
+        return Err(format!("PID {pid} is not an active Ixo child process."));
+    }
+
+    #[cfg(unix)]
+    {
+        let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(format!(
+                "Failed to terminate PID {pid}: {}",
+                std::io::Error::last_os_error()
+            ))
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+        unsafe {
+            let handle = OpenProcess(PROCESS_TERMINATE, false, pid)
+                .map_err(|e| format!("Failed to open PID {pid}: {e}"))?;
+            let res = TerminateProcess(handle, 1)
+                .map_err(|e| format!("Failed to terminate PID {pid}: {e}"));
+            let _ = CloseHandle(handle);
+            res
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        Err("Process termination unsupported on this platform.".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_chromium_cmdline_identifies_roles() {
+        let (role, name, _) = classify_chromium_process(
+            200,
+            100,
+            &["ixo".into(), "--type=gpu-process".into()],
+            None,
+            "ixo",
+        );
+        assert_eq!(role, ProcessRole::Gpu);
+        assert_eq!(name, "GPU Process");
+
+        let (role, name, _) = classify_chromium_process(
+            201,
+            100,
+            &[
+                "ixo".into(),
+                "--type=utility".into(),
+                "--utility-sub-type=network.mojom.NetworkService".into(),
+            ],
+            None,
+            "ixo",
+        );
+        assert_eq!(role, ProcessRole::NetworkService);
+        assert_eq!(name, "Network Service");
+
+        let (role, name, _) = classify_chromium_process(
+            202,
+            100,
+            &["ixo".into(), "--type=renderer".into()],
+            None,
+            "ixo",
+        );
+        assert_eq!(role, ProcessRole::Renderer);
+        assert_eq!(name, "Renderer Process");
+
+        let (role, name, _) = classify_chromium_process(100, 100, &[], None, "ixo");
+        assert_eq!(role, ProcessRole::BrowserMain);
+        assert_eq!(name, "Ixo Browser Core");
+
+        // Windows/CDP fallback when cmdline args are empty
+        let (role, name, _) =
+            classify_chromium_process(300, 100, &[], Some("GPU"), "ixo.exe");
+        assert_eq!(role, ProcessRole::Gpu);
+        assert_eq!(name, "GPU Process");
+    }
+
+    #[test]
+    fn terminate_child_process_refuses_self_and_non_descendant() {
+        let self_pid = std::process::id();
+        assert!(terminate_child_process(self_pid).is_err());
+        assert!(terminate_child_process(0).is_err());
+        assert!(terminate_child_process(1).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_snapshot_includes_current_process_with_real_memory() {
+        let snap = snapshot_task_manager(0);
+        let self_pid = std::process::id();
+        let main = snap.processes.iter().find(|p| p.pid == self_pid);
+        assert!(main.is_some(), "snapshot must include current process");
+        let main = main.unwrap();
+        assert_eq!(main.role, ProcessRole::BrowserMain);
+        assert!(!main.can_kill);
+        assert!(main.mem_bytes > 0, "real memory should be non-zero");
+        assert!(snap.total_mem_bytes >= main.mem_bytes);
+    }
 }

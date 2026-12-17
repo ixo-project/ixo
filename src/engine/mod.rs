@@ -3,7 +3,11 @@ mod efficiency;
 mod page_icon;
 mod screen_share;
 pub mod widevine;
-pub use efficiency::{process_tree_memory_bytes, set_efficiency_mode};
+pub use cdp_mem::{close_cdp_target, normalize_target_url, CdpTargetInfo};
+pub use efficiency::{
+    process_tree_memory_bytes, set_efficiency_mode, snapshot_task_manager,
+    terminate_child_process, OsProcessInfo, ProcessRole, TaskManagerSnapshot,
+};
 #[cfg(windows)]
 mod win_toast;
 

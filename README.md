@@ -16,8 +16,10 @@
 
 ## What's New in v1.3.1
 
+- **Built-in Ixo Task Manager (`Shift+Esc`):** Launch from the Memory & Eco popover (**Task Manager · See All Usages**) or `Ctrl+K` to inspect 100% real kernel OS processes (PID, live CPU%, Linux PSS / Windows Working Set / macOS RSS) alongside every open tab and live Web Panel with expandable subframes & workers and interactive right-click controls (*Switch*, *Hibernate*, *Reload*, *End Tab*, *End Process*).
+- **Windows Fullscreen Taskbar Fix:** Fixed exiting fullscreen video from a maximized borderless window leaving a dark bar behind the Windows 11 translucent taskbar.
 - **Settings Default Browser Polish:** When Ixo is already your default browser, the redundant `Make Default` button is replaced with the Night Owl mascot confirmation (`Ixo is your default browser. Good choice.`).
-- **Built-in Auto-Updater & Night Owl `ixo://whats-new`:** Chrome-style SHA-256 verified background updates (`latest.json` + `SHA256SUMS.txt`), 0 MB idle RAM checks, editorial post-update What's New page, Windows maximized fullscreen fix, workspace accent persistence, and drag-across-divider pinned tabs.
+- **Built-in Auto-Updater & Night Owl `ixo://whats-new`:** Chrome-style SHA-256 verified background updates (`latest.json` + `SHA256SUMS.txt`), 0 MB idle RAM checks, editorial post-update What's New page, workspace accent persistence, and drag-across-divider pinned tabs.
 
 > See [GitHub Releases](https://github.com/ryhndastra/ixo/releases) for full version-by-version changelogs.
 
@@ -33,8 +35,8 @@
   - 9 lazy Spaces ready out of the box (0 MB RAM until opened) with **Hyprland-style GPU slide transitions**, automatic hibernation of inactive Space tabs, 9 unique Space icons, per-Space accent color / theme / Startpage wallpaper overrides, exact last-Space session restore, a left-click Space info & quick-jump popover, and a right-click **View All Workspaces** manager.
 - **Supercharged Command Palette (`Ctrl+K`):**
   - Instant keyboard-first fuzzy search across built-in browser actions, all 9 Spaces, open tabs across Spaces, Web Panels, bookmarks, and history with `↑`/`↓`/`Enter`/`Esc` navigation.
-- **Live Memory & Eco Dashboard ("Free RAM Now"):**
-  - Click the topbar Eco bolt icon for real-time process-tree RAM telemetry (Linux PSS / Windows Working Set), awake vs. sleeping tab counts, Eco Mode toggle, and a 1-click **"Free RAM Now"** button that hibernates idle tabs & inactive Web Panels, trims allocator heap, and reports reclaimed RAM.
+- **Live Memory, Eco Dashboard & Task Manager (`Shift+Esc`):**
+  - Click the topbar Eco bolt icon for real-time process-tree RAM telemetry (Linux PSS / Windows Working Set / macOS RSS), awake vs. sleeping tab counts, Eco Mode toggle, 1-click **"Free RAM Now"**, and the centered **Ixo Task Manager** showing every real OS process (PID, CPU%, RAM) and expandable tab subframes/workers with right-click termination & hibernation controls.
 - **Multi-Segment Parallel Downloader:**
   - Pure-Rust IDM-style multi-connection downloader (`up to 8× streams`) with pause/resume, live speed/ETA, per-segment progress bars, and automatic single-stream fallback.
 - **Web Panels (Slide-Over Side Apps):**
@@ -68,6 +70,7 @@
 | Shortcut | Action |
 | :--- | :--- |
 | `Ctrl + K` | Open Command Palette (fuzzy search tabs, Spaces, bookmarks, history & actions) |
+| `Shift + Esc` | Open Ixo Task Manager (real OS processes, CPU%, RAM & tab subframes/workers) |
 | `Ctrl + 1..9` | Switch Workspace / Space (1–9) with auto-hibernate & slide animation |
 | `Alt + 1..9` | Switch Tab (1–9) within the active Space |
 | `Ctrl + T` / `Ctrl + W` | New Tab / Close Active Tab |
