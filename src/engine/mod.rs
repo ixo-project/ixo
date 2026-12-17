@@ -1,6 +1,7 @@
 mod cdp_mem;
 mod efficiency;
 mod page_icon;
+mod screen_share;
 pub use efficiency::{process_tree_memory_bytes, set_efficiency_mode};
 #[cfg(windows)]
 mod win_toast;
@@ -1449,7 +1450,7 @@ wrap_display_handler! {
 
         fn on_console_message(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             _level: LogSeverity,
             message: Option<&CefString>,
             _source: Option<&CefString>,
@@ -1457,6 +1458,18 @@ wrap_display_handler! {
         ) -> c_int {
             let Some(msg) = message else { return 0; };
             let text = msg.to_string();
+            if let Some(req_raw) = text.strip_prefix("__IXO_SCREENSHARE_START__:") {
+                if let (Ok(req_id), Some(b)) = (req_raw.trim().parse::<u64>(), browser) {
+                    screen_share::start_screen_share(self.tab_id, req_id, b.clone());
+                }
+                return 1;
+            }
+            if let Some(req_raw) = text.strip_prefix("__IXO_SCREENSHARE_STOP__:") {
+                if let Ok(req_id) = req_raw.trim().parse::<u64>() {
+                    screen_share::stop_screen_share(self.tab_id, req_id);
+                }
+                return 1;
+            }
             if let Some(audio_flag) = text.strip_prefix("__IXO_AUDIO__:") {
                 let playing = audio_flag.trim() == "1";
                 let _ = self.tx.send(EngineEvent::AudioState {
@@ -1910,6 +1923,18 @@ fn install_early_document_scripts(tab_id: u64, host: &BrowserHost) {
     })
     .to_string();
     host.send_dev_tools_message(Some(notif_msg.as_bytes()));
+    if screen_share::is_native_wayland_screen_share_available() {
+        let ss_msg = serde_json::json!({
+            "id": 2,
+            "method": "Page.addScriptToEvaluateOnNewDocument",
+            "params": {
+                "source": screen_share::build_screen_share_boot_js(),
+                "runImmediately": true
+            }
+        })
+        .to_string();
+        host.send_dev_tools_message(Some(ss_msg.as_bytes()));
+    }
     // Sync all persisted site permissions (mic, camera, notifications, location, clipboard)
     // into Chromium's HostContentSettingsMap so navigator.permissions & getUserMedia stay in sync.
     let store = SitePrefsStore::load();
@@ -2265,6 +2290,7 @@ wrap_life_span_handler! {
         }
 
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
+            screen_share::stop_tab_screen_shares(self.tab_id);
             if let Ok(mut slot) = self.browser_slot.lock() {
                 *slot = None;
             }
@@ -2336,6 +2362,7 @@ wrap_load_handler! {
         ) {
             if let Some(f) = frame {
                 if f.is_main() != 0 {
+                    screen_share::stop_tab_screen_shares(self.tab_id);
                     self.main_loading.store(true, Ordering::Relaxed);
                     let can_back = browser.as_ref().map(|b| b.can_go_back() != 0).unwrap_or(false);
                     let can_fwd = browser.as_ref().map(|b| b.can_go_forward() != 0).unwrap_or(false);

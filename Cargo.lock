@@ -2483,6 +2483,7 @@ dependencies = [
  "bytemuck",
  "byteorder",
  "color_quant",
+ "jpeg-decoder",
  "num-traits",
  "png 0.17.16",
 ]
@@ -2612,6 +2613,7 @@ dependencies = [
  "aes-gcm",
  "argon2",
  "ash",
+ "ashpd",
  "base64 0.22.1",
  "cef",
  "chrono",
@@ -2623,6 +2625,7 @@ dependencies = [
  "metal",
  "objc",
  "percent-encoding",
+ "pollster",
  "resvg 0.42.0",
  "rfd",
  "rusqlite",

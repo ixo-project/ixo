@@ -8,7 +8,7 @@ description = "Ultra-lightweight, cross-platform, GPU-accelerated native Rust br
 [dependencies]
 iced = { version = "0.14", features = ["wgpu", "image", "svg", "canvas", "advanced", "tokio"] }
 resvg = "0.42"
-image = { version = "0.24", default-features = false, features = ["png", "webp"] }
+image = { version = "0.24", default-features = false, features = ["png", "webp", "jpeg"] }
 rfd = "0.15"
 chrono = "0.4"
 cef = "158.1"
@@ -37,6 +37,8 @@ codegen-units = 1
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ash = "0.38"
+ashpd = { version = "0.11", default-features = false, features = ["async-std"] }
+pollster = "0.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 metal = "0.32"
