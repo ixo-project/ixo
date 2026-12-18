@@ -407,8 +407,9 @@ fn call_with_params(
 }
 
 /// Triggers Chromium's non-destructive `moderate` memory pressure signal across the browser,
-/// GPU, and renderer processes, plus V8 JS heap compaction on live background pages.
-/// Strictly keeps tabs awake, WebSockets connected, and notifications working in real time.
+/// GPU, and renderer processes, plus safe V8 garbage collection (`HeapProfiler.collectGarbage`)
+/// on live background pages. NEVER uses `Memory.forciblyPurgeJavaScriptMemory` (which destroys
+/// `WindowProxy` / JS execution contexts and breaks click handlers & WebSockets).
 pub fn reclaim_browser_memory(port: u16, exclude_urls: &[String], include_foreground_gc: bool) {
     if port == 0 {
         return;
@@ -443,9 +444,9 @@ pub fn reclaim_browser_memory(port: u16, exclude_urls: &[String], include_foregr
         .map(|u| normalize_target_url(u))
         .collect();
 
-    let mut purged = 0usize;
+    let mut collected = 0usize;
     for target in targets.as_array().into_iter().flatten() {
-        if purged >= 8 {
+        if collected >= 8 {
             break;
         }
         if target.get("type").and_then(|v| v.as_str()) != Some("page") {
@@ -466,8 +467,8 @@ pub fn reclaim_browser_memory(port: u16, exclude_urls: &[String], include_foregr
             continue;
         };
         if let Ok(mut stream) = ws_open_with_timeout(port, ws_path, FAST_IO_TIMEOUT) {
-            let _ = call(&mut stream, 1, "Memory.forciblyPurgeJavaScriptMemory");
-            purged += 1;
+            let _ = call(&mut stream, 1, "HeapProfiler.collectGarbage");
+            collected += 1;
         }
     }
 }
