@@ -770,7 +770,7 @@ impl Config {
     /// Keeps a copy of a config file that no longer parses (e.g. truncated by a crash on an
     /// older build) before defaults are used and later saved over it, so the user's settings
     /// can still be recovered by hand. Only one copy per distinct content is kept.
-    fn preserve_unreadable_config(path: &PathBuf, content: &str) {
+    fn preserve_unreadable_config(path: &std::path::Path, content: &str) {
         if content.trim().is_empty() {
             return;
         }

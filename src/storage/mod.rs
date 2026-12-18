@@ -48,6 +48,18 @@ pub fn atomic_write(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()>
     result
 }
 
+/// Read a directory from an environment variable, ignoring it when it is empty or
+/// relative. The XDG spec says such values must be ignored; using them made Chromium
+/// fall back to an in-memory profile, so cookies and logins were lost on exit.
+pub fn env_abs_dir(name: &str) -> Option<PathBuf> {
+    let v = std::env::var_os(name)?;
+    if v.is_empty() {
+        return None;
+    }
+    let p = PathBuf::from(v);
+    p.is_absolute().then_some(p)
+}
+
 pub fn data_dir() -> PathBuf {
     #[cfg(target_os = "windows")]
     let base = std::env::var_os("LOCALAPPDATA")
@@ -62,9 +74,8 @@ pub fn data_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."));
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+    let base = env_abs_dir("XDG_DATA_HOME")
+        .or_else(|| env_abs_dir("HOME").map(|h| h.join(".local/share")))
         .unwrap_or_else(|| PathBuf::from("."));
 
     let dir = base.join("ixo");
@@ -444,5 +455,22 @@ mod tests {
         store.delete_folder(&renamed);
         assert!(!store.is_bookmarked("https://docs.rs"));
         assert!(!store.is_bookmarked("https://crates.io"));
+    }
+}
+
+#[cfg(test)]
+mod env_dir_tests {
+    use super::env_abs_dir;
+
+    #[test]
+    fn empty_and_relative_env_dirs_are_ignored() {
+        std::env::set_var("IXO_TEST_ENV_DIR_EMPTY", "");
+        std::env::set_var("IXO_TEST_ENV_DIR_REL", "relative/dir");
+        assert_eq!(env_abs_dir("IXO_TEST_ENV_DIR_EMPTY"), None);
+        assert_eq!(env_abs_dir("IXO_TEST_ENV_DIR_REL"), None);
+        assert_eq!(env_abs_dir("IXO_TEST_ENV_DIR_UNSET_XYZ"), None);
+        let abs = std::env::temp_dir();
+        std::env::set_var("IXO_TEST_ENV_DIR_ABS", &abs);
+        assert_eq!(env_abs_dir("IXO_TEST_ENV_DIR_ABS"), Some(abs));
     }
 }
