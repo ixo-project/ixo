@@ -1118,6 +1118,7 @@ pub struct ViewportState {
     drop_files: Vec<std::path::PathBuf>,
     drop_batch_at: Option<std::time::Instant>,
     pending_drop: Option<(std::time::Instant, i32, i32, bool)>,
+    local_buttons_mask: u32,
 }
 
 impl Default for ViewportState {
@@ -1149,6 +1150,7 @@ impl Default for ViewportState {
             drop_files: Vec::new(),
             drop_batch_at: None,
             pending_drop: None,
+            local_buttons_mask: 0,
         }
     }
 }
@@ -1418,8 +1420,9 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                     let (x, y) = state.last_pos;
                     state.last_sent_pos = (x, y);
                     state.last_move_sent = Some(std::time::Instant::now());
+                    let effective_mods = self.cef_modifiers | state.local_buttons_mask;
                     if let Some(ref di) = self.direct_input {
-                        di.send_mouse_move(x, y, self.cef_modifiers, false);
+                        di.send_mouse_move(x, y, effective_mods, false);
                     } else {
                         pending.push(ViewportInput::MouseMove {
                             x,
@@ -1480,7 +1483,20 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                     state.active_until = None;
                 }
             }
+            Event::Window(window::Event::Unfocused) => {
+                state.local_buttons_mask = 0;
+                if let Some(ref di) = self.direct_input {
+                    if di.is_web_dragging() {
+                        di.cancel_web_drag();
+                    }
+                }
+            }
             Event::Window(window::Event::FileHovered(path)) => {
+                if let Some(ref di) = self.direct_input {
+                    if di.is_web_dragging() {
+                        di.cancel_web_drag();
+                    }
+                }
                 state.dragging_files = true;
                 if !path.as_os_str().is_empty() {
                     state.drop_hovered.insert(path.clone());
@@ -1595,9 +1611,17 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                         state.cursor_in = true;
                         state.last_pos = (x, y);
                         state.last_sent_pos = (x, y);
-                        state.last_move_sent = Some(std::time::Instant::now());
+                        let now = std::time::Instant::now();
+                        state.last_move_sent = Some(now);
+                        let effective_mods = self.cef_modifiers | state.local_buttons_mask;
                         if let Some(ref di) = self.direct_input {
-                            di.send_mouse_move(x, y, self.cef_modifiers, false);
+                            di.send_mouse_move(x, y, effective_mods, false);
+                            if di.is_web_dragging() {
+                                state.active_until =
+                                    Some(now + std::time::Duration::from_millis(160));
+                                crate::engine::extend_fast_draw_until(160);
+                                request_redraw = true;
+                            }
                         } else {
                             pending.push(ViewportInput::MouseMove {
                                 x,
@@ -1611,8 +1635,9 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                     state.last_sent_pos = (-1, -1);
                     crate::engine::reset_web_cursor();
                     let (x, y) = state.last_pos;
+                    let effective_mods = self.cef_modifiers | state.local_buttons_mask;
                     if let Some(ref di) = self.direct_input {
-                        di.send_mouse_move(x, y, self.cef_modifiers, true);
+                        di.send_mouse_move(x, y, effective_mods, true);
                     } else {
                         pending.push(ViewportInput::MouseMove {
                             x,
@@ -1628,8 +1653,9 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                     state.last_sent_pos = (-1, -1);
                     crate::engine::reset_web_cursor();
                     let (x, y) = state.last_pos;
+                    let effective_mods = self.cef_modifiers | state.local_buttons_mask;
                     if let Some(ref di) = self.direct_input {
-                        di.send_mouse_move(x, y, self.cef_modifiers, true);
+                        di.send_mouse_move(x, y, effective_mods, true);
                     } else {
                         pending.push(ViewportInput::MouseMove {
                             x,
@@ -1644,6 +1670,7 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                     state.clear_scroll_state();
                     let x = pos.x.round() as i32;
                     let y = pos.y.round() as i32;
+                    state.last_pos = (x, y);
                     captured = true;
                     match btn {
                         mouse::Button::Back => {
@@ -1653,11 +1680,12 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                             pending.push(ViewportInput::NavigateForward);
                         }
                         _ => {
-                            let code = match btn {
-                                mouse::Button::Middle => 2,
-                                mouse::Button::Right => 3,
-                                _ => 1,
+                            let (code, bit) = match btn {
+                                mouse::Button::Middle => (2, 1 << 5),
+                                mouse::Button::Right => (3, 1 << 6),
+                                _ => (1, 1 << 4),
                             };
+                            state.local_buttons_mask |= bit;
                             pending.push(ViewportInput::MouseButton {
                                 x,
                                 y,
@@ -1669,15 +1697,45 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                 }
             }
             Event::Mouse(mouse::Event::ButtonReleased(btn)) => {
-                if let Some(pos) = cursor.position_in(bounds) {
+                let (code, bit) = match btn {
+                    mouse::Button::Middle => (2, 1 << 5),
+                    mouse::Button::Right => (3, 1 << 6),
+                    _ => (1, 1 << 4),
+                };
+                let was_held = (state.local_buttons_mask & bit) != 0;
+                state.local_buttons_mask &= !bit;
+                if *btn == mouse::Button::Left
+                    && self
+                        .direct_input
+                        .as_ref()
+                        .is_some_and(|di| di.is_web_dragging())
+                {
+                    let drop_pos = cursor
+                        .position_in(bounds)
+                        .map(|pos| (pos.x.round() as i32, pos.y.round() as i32));
+                    if let Some(ref di) = self.direct_input {
+                        di.end_web_drag(
+                            drop_pos,
+                            (self.cef_modifiers | state.local_buttons_mask) & !(1 << 4),
+                        );
+                    }
+                    state.active_until =
+                        Some(std::time::Instant::now() + std::time::Duration::from_millis(200));
+                    crate::engine::extend_fast_draw_until(200);
+                    request_redraw = true;
+                    captured = true;
+                } else if let Some(pos) = cursor.position_in(bounds) {
                     let x = pos.x.round() as i32;
                     let y = pos.y.round() as i32;
                     captured = true;
-                    let code = match btn {
-                        mouse::Button::Middle => 2,
-                        mouse::Button::Right => 3,
-                        _ => 1,
-                    };
+                    pending.push(ViewportInput::MouseButton {
+                        x,
+                        y,
+                        button: code,
+                        pressed: false,
+                    });
+                } else if was_held {
+                    let (x, y) = state.last_pos;
                     pending.push(ViewportInput::MouseButton {
                         x,
                         y,
@@ -1835,6 +1893,19 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                 text,
                 ..
             }) if self.focused => {
+                if matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape))
+                    && self
+                        .direct_input
+                        .as_ref()
+                        .is_some_and(|di| di.is_web_dragging())
+                {
+                    if let Some(ref di) = self.direct_input {
+                        di.cancel_web_drag();
+                    }
+                    state.local_buttons_mask &= !(1 << 4);
+                    request_redraw = true;
+                    captured = true;
+                } else {
                 // Never swallow browser-level shortcuts (F12, F5, Alt+1..9/Left/Right, Ctrl+1..9/Shift+*/T/W/L/B/H/J/D/R/F/Q)
                 let is_digit_phys = matches!(
                     physical_key,
@@ -1920,6 +1991,7 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                             }
                         }
                     }
+                }
                 }
             }
             Event::Keyboard(keyboard::Event::KeyReleased { key, .. }) if self.focused => {

@@ -17,6 +17,7 @@
 ## What's New in v1.3.3
 
 - **Background Web App Interactivity & Notification Hotfix:** Replaced destructive `Memory.forciblyPurgeJavaScriptMemory` during idle memory reclaim with safe `HeapProfiler.collectGarbage`, ensuring background messaging apps and SPAs keep their JS contexts, click handlers, WebSockets, and live notifications intact when switching back.
+- **HTML5 In-Page Drag-and-Drop Fix:** Implemented CEF OSR `start_dragging` / `update_drag_cursor` and full `drag_target_*` → `drag_source_*` lifecycle with Escape/blur cancellation and outside-bounds mouse release handling (0 MB extra RAM) so sortable lists, Kanban boards, and in-page draggable items reorder reliably.
 - **Includes all `v1.3.2` memory & Task Manager improvements:** 35–40% lower RAM across Linux, Windows & macOS, Linux glibc 128 KB mmap tuning, V8 `--optimize-for-size`, accurate Windows `PrivateWorkingSetSize`, and built-in Ixo Task Manager (`Shift+Esc`).
 
 > See [GitHub Releases](https://github.com/ryhndastra/ixo/releases) for full version-by-version changelogs.

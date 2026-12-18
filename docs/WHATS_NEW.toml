@@ -17,6 +17,10 @@ title = "Built-in Ixo Task Manager (Shift+Esc)"
 summary = "Open from Memory & Eco or press Shift+Esc to inspect every real OS process (PID, CPU%, Linux PSS / Windows Private Working Set) and every tab's expandable documents, subframes, and workers."
 
 [[fixes]]
+title = "HTML5 In-Page Drag-and-Drop Reordering"
+summary = "Implemented native CEF OSR start_dragging and update_drag_cursor lifecycle (drag enter, over, leave, drop, and source end) with zero extra RAM so draggable cards, sortable lists, and text/link drags work cleanly across all web apps."
+
+[[fixes]]
 title = "Accurate Windows Private Working Set & Linux Process Labels"
 summary = "Windows now measures true Private Working Set without double-counting shared DLLs, and Linux forked processes display accurate GPU Process, Renderer Process, and Storage Service roles."
 

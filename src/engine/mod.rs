@@ -28,7 +28,7 @@ use cef::{
     wrap_request_handler, wrap_resource_request_handler, wrap_task, AcceleratedPaintInfo, App,
     BeforeDownloadCallback, Browser,
     BrowserSettings, Callback, CefString, CefStringList, Client, CommandLine, ContextMenuHandler,
-    ContextMenuParams, CursorInfo, CursorType, DialogHandler, DisplayHandler, DragOperationsMask, DownloadHandler, DownloadItem, DownloadItemCallback, Frame,
+    ContextMenuParams, CursorInfo, CursorType, DialogHandler, DisplayHandler, DragData, DragOperationsMask, DownloadHandler, DownloadItem, DownloadItemCallback, Frame,
     FileDialogCallback, FileDialogMode, ImplApp, ImplBeforeDownloadCallback, ImplBrowser, ImplBrowserHost, ImplClient, ImplCommandLine,
     ImplContextMenuHandler, ImplContextMenuParams, ImplCookieManager, ImplDialogHandler,
     ImplDisplayHandler, ImplDragData, ImplFileDialogCallback,
@@ -2194,11 +2194,205 @@ fn install_early_document_scripts(tab_id: u64, host: &BrowserHost) {
     }
 }
 
+struct SendDragData(DragData);
+unsafe impl Send for SendDragData {}
+
+struct WebDragSession {
+    drag_data: SendDragData,
+    allowed_ops: cef::sys::cef_drag_operations_mask_t,
+    current_op: cef::sys::cef_drag_operations_mask_t,
+    entered: bool,
+    last_x: i32,
+    last_y: i32,
+}
+
+#[derive(Default)]
+struct WebDragState {
+    active: AtomicBool,
+    inner: Mutex<Option<WebDragSession>>,
+}
+
+#[inline]
+fn drag_op_to_cursor_code(op: cef::sys::cef_drag_operations_mask_t) -> u8 {
+    use cef::sys::cef_drag_operations_mask_t as D;
+    if op == D::DRAG_OPERATION_NONE {
+        10 // NoDrop
+    } else if (op & D::DRAG_OPERATION_COPY) != D::DRAG_OPERATION_NONE {
+        15 // Copy
+    } else if (op & D::DRAG_OPERATION_LINK) != D::DRAG_OPERATION_NONE {
+        14 // Alias
+    } else {
+        5 // Grabbing (Move / Generic / Private)
+    }
+}
+
+#[inline]
+fn should_drop_web_drag(
+    drop_in_bounds: bool,
+    entered: bool,
+    current_op: cef::sys::cef_drag_operations_mask_t,
+) -> bool {
+    drop_in_bounds
+        && entered
+        && current_op != cef::sys::cef_drag_operations_mask_t::DRAG_OPERATION_NONE
+}
+
+fn drive_web_drag_move(
+    browser: &Arc<Mutex<Option<SendBrowser>>>,
+    web_drag: &Arc<WebDragState>,
+    x: i32,
+    y: i32,
+    modifiers: u32,
+    leave: bool,
+) {
+    let Ok(guard) = browser.lock() else {
+        return;
+    };
+    let Some(host) = guard.as_ref().and_then(|sb| sb.0.host()) else {
+        return;
+    };
+    let send_host = SendBrowserHost(host);
+    let wd = web_drag.clone();
+    post_to_cef_ui(move || {
+        if leave {
+            let was_entered = wd
+                .inner
+                .lock()
+                .ok()
+                .and_then(|mut g| {
+                    let sess = g.as_mut()?;
+                    let prev = sess.entered;
+                    sess.entered = false;
+                    sess.current_op = cef::sys::cef_drag_operations_mask_t::DRAG_OPERATION_NONE;
+                    Some(prev)
+                })
+                .unwrap_or(false);
+            if was_entered {
+                send_host.0.drag_target_drag_leave();
+            }
+            if WEB_CURSOR_KIND.swap(10, Ordering::Relaxed) != 10 {
+                FRAME_READY.store(true, Ordering::Release);
+                FRAME_WAKER.wake();
+            }
+            return;
+        }
+        let step = wd.inner.lock().ok().and_then(|mut g| {
+            let sess = g.as_mut()?;
+            sess.last_x = x;
+            sess.last_y = y;
+            let allowed = sess.allowed_ops;
+            let enter_data = if !sess.entered {
+                sess.entered = true;
+                let d = ImplDragData::clone(&sess.drag_data.0)?;
+                d.reset_file_contents();
+                Some(d)
+            } else {
+                None
+            };
+            Some((enter_data, allowed))
+        });
+        if let Some((enter_data, allowed)) = step {
+            let me = MouseEvent {
+                x,
+                y,
+                modifiers: modifiers | (1 << 4),
+            };
+            let ops = DragOperationsMask::from(allowed);
+            if let Some(mut data) = enter_data {
+                send_host
+                    .0
+                    .drag_target_drag_enter(Some(&mut data), Some(&me), ops);
+            }
+            send_host.0.drag_target_drag_over(Some(&me), ops);
+        }
+    });
+    #[cfg(target_os = "macos")]
+    pump_cef_once();
+}
+
+fn finish_web_drag(
+    browser: &Arc<Mutex<Option<SendBrowser>>>,
+    web_drag: &Arc<WebDragState>,
+    drop_pos: Option<(i32, i32)>,
+    modifiers: u32,
+) {
+    if !web_drag.active.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    if WEB_CURSOR_KIND.swap(0, Ordering::Relaxed) != 0 {
+        FRAME_READY.store(true, Ordering::Release);
+        FRAME_WAKER.wake();
+    }
+    let host_opt = browser
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().and_then(|sb| sb.0.host()));
+    let Some(host) = host_opt else {
+        if let Ok(mut g) = web_drag.inner.lock() {
+            *g = None;
+        }
+        return;
+    };
+    let send_host = SendBrowserHost(host);
+    let wd = web_drag.clone();
+    post_to_cef_ui(move || {
+        let Some(sess) = wd.inner.lock().ok().and_then(|mut g| g.take()) else {
+            return;
+        };
+        let (x, y) = drop_pos.unwrap_or((sess.last_x, sess.last_y));
+        if should_drop_web_drag(drop_pos.is_some(), sess.entered, sess.current_op) {
+            let me = MouseEvent {
+                x,
+                y,
+                modifiers: modifiers & !(1 << 4),
+            };
+            if (x, y) != (sess.last_x, sess.last_y) {
+                send_host.0.drag_target_drag_over(
+                    Some(&me),
+                    DragOperationsMask::from(sess.allowed_ops),
+                );
+            }
+            if debug_media_enabled() {
+                eprintln!(
+                    "[ixo][dnd] web drag drop ({x},{y}) op={:?}",
+                    sess.current_op
+                );
+            }
+            send_host.0.drag_target_drop(Some(&me));
+            send_host
+                .0
+                .drag_source_ended_at(x, y, DragOperationsMask::from(sess.current_op));
+            send_host.0.drag_source_system_drag_ended();
+        } else {
+            if debug_media_enabled() {
+                eprintln!(
+                    "[ixo][dnd] web drag cancel ({x},{y}) entered={} op={:?}",
+                    sess.entered, sess.current_op
+                );
+            }
+            if sess.entered {
+                send_host.0.drag_target_drag_leave();
+            }
+            send_host.0.drag_source_ended_at(
+                x,
+                y,
+                DragOperationsMask::from(
+                    cef::sys::cef_drag_operations_mask_t::DRAG_OPERATION_NONE,
+                ),
+            );
+            send_host.0.drag_source_system_drag_ended();
+        }
+    });
+    #[cfg(target_os = "macos")]
+    pump_cef_once();
+}
+
 wrap_render_handler! {
     struct IxoRenderHandler {
         size_slot: Arc<Mutex<(i32, i32)>>,
         frame: Arc<Mutex<FrameBuffer>>,
         frame_gen: Arc<AtomicU64>,
+        web_drag: Arc<WebDragState>,
     }
 
     impl RenderHandler {
@@ -2406,6 +2600,93 @@ wrap_render_handler! {
                     "CEF emitted invalid or empty Zero-Copy GPU texture handle",
                     true,
                 );
+            }
+        }
+
+        fn start_dragging(
+            &self,
+            browser: Option<&mut Browser>,
+            drag_data: Option<&mut DragData>,
+            allowed_ops: DragOperationsMask,
+            x: c_int,
+            y: c_int,
+        ) -> c_int {
+            let Some(dd) = drag_data else {
+                return 0;
+            };
+            let Some(cloned) = ImplDragData::clone(dd) else {
+                return 0;
+            };
+            cloned.reset_file_contents();
+            let allowed = *allowed_ops.as_ref();
+            if debug_media_enabled() {
+                eprintln!("[ixo][dnd] start_dragging ({x},{y}) allowed_ops={allowed:?}");
+            }
+            if let Ok(mut guard) = self.web_drag.inner.lock() {
+                *guard = Some(WebDragSession {
+                    drag_data: SendDragData(cloned),
+                    allowed_ops: allowed,
+                    current_op: cef::sys::cef_drag_operations_mask_t::DRAG_OPERATION_NONE,
+                    entered: false,
+                    last_x: x,
+                    last_y: y,
+                });
+            } else {
+                return 0;
+            }
+            self.web_drag.active.store(true, Ordering::Release);
+            if WEB_CURSOR_KIND.swap(5, Ordering::Relaxed) != 5 {
+                FRAME_READY.store(true, Ordering::Release);
+                FRAME_WAKER.wake();
+            }
+            if let Some(host) = browser.and_then(|b| b.host()) {
+                let send_host = SendBrowserHost(host);
+                let wd = self.web_drag.clone();
+                post_to_cef_ui(move || {
+                    let enter_info = wd.inner.lock().ok().and_then(|mut guard| {
+                        let sess = guard.as_mut()?;
+                        if sess.entered {
+                            return None;
+                        }
+                        let data = ImplDragData::clone(&sess.drag_data.0)?;
+                        data.reset_file_contents();
+                        sess.entered = true;
+                        Some((data, sess.last_x, sess.last_y, sess.allowed_ops))
+                    });
+                    if let Some((mut data, lx, ly, allowed)) = enter_info {
+                        let me = MouseEvent {
+                            x: lx,
+                            y: ly,
+                            modifiers: 1 << 4,
+                        };
+                        let ops = DragOperationsMask::from(allowed);
+                        send_host
+                            .0
+                            .drag_target_drag_enter(Some(&mut data), Some(&me), ops);
+                        send_host.0.drag_target_drag_over(Some(&me), ops);
+                    }
+                });
+            }
+            1
+        }
+
+        fn update_drag_cursor(
+            &self,
+            _browser: Option<&mut Browser>,
+            operation: DragOperationsMask,
+        ) {
+            let op = *operation.as_ref();
+            if let Ok(mut guard) = self.web_drag.inner.lock() {
+                if let Some(ref mut sess) = *guard {
+                    sess.current_op = op;
+                }
+            }
+            if self.web_drag.active.load(Ordering::Relaxed) {
+                let code = drag_op_to_cursor_code(op);
+                if WEB_CURSOR_KIND.swap(code, Ordering::Relaxed) != code {
+                    FRAME_READY.store(true, Ordering::Release);
+                    FRAME_WAKER.wake();
+                }
             }
         }
     }
@@ -3652,10 +3933,28 @@ fn build_notification_bridge_js(host: &str) -> String {
 #[derive(Clone)]
 pub struct DirectInputHandle {
     browser: Arc<Mutex<Option<SendBrowser>>>,
+    web_drag: Arc<WebDragState>,
 }
 
 impl DirectInputHandle {
+    #[inline]
+    pub fn is_web_dragging(&self) -> bool {
+        self.web_drag.active.load(Ordering::Acquire)
+    }
+
+    pub fn end_web_drag(&self, drop_pos: Option<(i32, i32)>, modifiers: u32) {
+        finish_web_drag(&self.browser, &self.web_drag, drop_pos, modifiers);
+    }
+
+    pub fn cancel_web_drag(&self) {
+        finish_web_drag(&self.browser, &self.web_drag, None, 0);
+    }
+
     pub fn send_mouse_move(&self, x: i32, y: i32, modifiers: u32, leave: bool) {
+        if self.web_drag.active.load(Ordering::Acquire) {
+            drive_web_drag_move(&self.browser, &self.web_drag, x, y, modifiers, leave);
+            return;
+        }
         if let Ok(guard) = self.browser.lock() {
             if let Some(ref sb) = *guard {
                 if let Some(host) = sb.0.host() {
@@ -3757,6 +4056,7 @@ pub struct CefTabHandle {
     size_slot: Arc<Mutex<(i32, i32)>>,
     frame: Arc<Mutex<FrameBuffer>>,
     frame_gen: Arc<AtomicU64>,
+    web_drag: Arc<WebDragState>,
 }
 
 impl CefTabHandle {
@@ -3776,6 +4076,7 @@ impl CefTabHandle {
         let size_slot = Arc::new(Mutex::new((init_w.max(320), init_h.max(240))));
         let frame = Arc::new(Mutex::new(FrameBuffer::default()));
         let frame_gen = Arc::new(AtomicU64::new(0));
+        let web_drag = Arc::new(WebDragState::default());
 
         #[cfg(target_os = "windows")]
         let mut window_info =
@@ -3787,8 +4088,12 @@ impl CefTabHandle {
         if is_zero_copy_gpu_enabled() {
             window_info.shared_texture_enabled = 1;
         }
-        let render_handler =
-            IxoRenderHandler::new(size_slot.clone(), frame.clone(), frame_gen.clone());
+        let render_handler = IxoRenderHandler::new(
+            size_slot.clone(),
+            frame.clone(),
+            frame_gen.clone(),
+            web_drag.clone(),
+        );
         let context_menu_handler = IxoContextMenuHandler::new(tab_id, tx.clone());
         let resource_handler = IxoResourceRequestHandler::new(tab_id, tx.clone());
         let request_handler = IxoRequestHandler::new(tab_id, resource_handler, tx.clone());
@@ -3826,6 +4131,7 @@ impl CefTabHandle {
             size_slot,
             frame,
             frame_gen,
+            web_drag,
         })
     }
 
@@ -3846,6 +4152,7 @@ impl CefTabHandle {
     pub fn direct_input(&self) -> DirectInputHandle {
         DirectInputHandle {
             browser: self.browser.clone(),
+            web_drag: self.web_drag.clone(),
         }
     }
 
@@ -3874,6 +4181,10 @@ impl CefTabHandle {
     }
 
     pub fn send_mouse_move(&self, x: i32, y: i32, modifiers: u32, leave: bool) {
+        if self.web_drag.active.load(Ordering::Acquire) {
+            drive_web_drag_move(&self.browser, &self.web_drag, x, y, modifiers, leave);
+            return;
+        }
         self.with_browser(|b| {
             if let Some(host) = b.host() {
                 let me = MouseEvent { x, y, modifiers };
@@ -3891,6 +4202,10 @@ impl CefTabHandle {
         clicks: i32,
         modifiers: u32,
     ) {
+        if mouse_up && button == 1 && self.web_drag.active.load(Ordering::Acquire) {
+            finish_web_drag(&self.browser, &self.web_drag, Some((x, y)), modifiers);
+            return;
+        }
         self.with_browser(|b| {
             if let Some(host) = b.host() {
                 if !mouse_up {
@@ -4100,6 +4415,9 @@ impl CefTabHandle {
     }
 
     pub fn set_hidden(&self, hidden: bool) {
+        if hidden && self.web_drag.active.load(Ordering::Acquire) {
+            finish_web_drag(&self.browser, &self.web_drag, None, 0);
+        }
         self.with_browser(|b| {
             if let Some(host) = b.host() {
                 host.was_hidden(if hidden { 1 } else { 0 });
@@ -4200,6 +4518,10 @@ impl CefTabHandle {
     }
 
     pub fn close_now(&self) {
+        self.web_drag.active.store(false, Ordering::Release);
+        if let Ok(mut g) = self.web_drag.inner.lock() {
+            *g = None;
+        }
         let browser = self
             .browser
             .lock()
@@ -4246,5 +4568,22 @@ mod zero_copy_fallback_tests {
         // Subsequent triggers after fallback are no-ops and do not re-queue pending state.
         trigger_zero_copy_fallback("second error", true);
         assert!(take_zero_copy_fallback_pending().is_none());
+    }
+
+    #[test]
+    fn web_drag_cursor_and_drop_rules_match_cef_ops() {
+        use cef::sys::cef_drag_operations_mask_t as D;
+
+        assert_eq!(drag_op_to_cursor_code(D::DRAG_OPERATION_NONE), 10);
+        assert_eq!(drag_op_to_cursor_code(D::DRAG_OPERATION_COPY), 15);
+        assert_eq!(drag_op_to_cursor_code(D::DRAG_OPERATION_LINK), 14);
+        assert_eq!(drag_op_to_cursor_code(D::DRAG_OPERATION_MOVE), 5);
+        assert_eq!(drag_op_to_cursor_code(D::DRAG_OPERATION_GENERIC), 5);
+
+        assert!(should_drop_web_drag(true, true, D::DRAG_OPERATION_MOVE));
+        assert!(should_drop_web_drag(true, true, D::DRAG_OPERATION_COPY));
+        assert!(!should_drop_web_drag(true, true, D::DRAG_OPERATION_NONE));
+        assert!(!should_drop_web_drag(false, true, D::DRAG_OPERATION_MOVE));
+        assert!(!should_drop_web_drag(true, false, D::DRAG_OPERATION_MOVE));
     }
 }
