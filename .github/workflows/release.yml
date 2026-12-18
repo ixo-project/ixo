@@ -360,7 +360,7 @@ jobs:
       - name: Publish to Windows WinGet Community Repository
         if: ${{ env.HAS_WINGET_TOKEN == 'true' }}
         continue-on-error: true
-        uses: vedantmgoyal9/winget-releaser@v4
+        uses: vedantmgoyal9/winget-releaser@v2
         with:
           identifier: Ixo.Browser
           installers-regex: '^Ixo-Setup-.*-x64\.exe$'
@@ -458,6 +458,8 @@ jobs:
 
       - name: Setup GitHub Pages
         uses: actions/configure-pages@v5
+        with:
+          enablement: true
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
