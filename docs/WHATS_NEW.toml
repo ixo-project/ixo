@@ -2,44 +2,20 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Smooth HTML5 in-page drag-and-drop with lifted card previews, official package manager repos across all 3 OSes, and safe idle reclaim."
+tagline = "Steadier video fullscreen, Ixo's own name in media controls, and fewer background wake-ups for always-on web apps."
 
 [[new]]
-title = "HTML5 In-Page Drag-and-Drop & Lifted Card Preview"
-summary = "Implemented full CEF OSR drag-and-drop (start_dragging, update_drag_cursor, drag target/source lifecycle) with a crisp translucent lifted preview under your cursor (0 bytes idle RAM) so sortable grids, Kanban boards, and draggable items reorder smoothly."
+title = "Ixo Identity in Media Controls"
+summary = "Linux media widgets (KDE, GNOME, Hyprland/MPRIS) now show Ixo's name and icon for YouTube, Spotify and other playback instead of Chromium."
 
 [[new]]
-title = "Official Multi-OS Package Manager Support"
-summary = "Automated release distribution for APT (Ubuntu/Debian/Mint), DNF (Fedora/RHEL), Nix/NixOS Flake, Arch AUR (ixo-bin), Windows Scoop & WinGet, and macOS Homebrew Cask."
-
-[[new]]
-title = "Safe Idle Memory Reclaim (Notification & Click Fix)"
-summary = "Replaced aggressive V8 frame memory purging with safe HeapProfiler garbage collection so background web apps keep their JS contexts, click handlers, WebSockets, and live notifications working when you switch back."
-
-[[new]]
-title = "Cross-Platform RAM Optimization"
-summary = "Slashed Ixo Browser Core, GPU, and heavy SPA renderer memory via NetworkOnly adblock rules, Linux glibc 128 KB mmap tuning, V8 optimize-for-size, and GPU texture eviction while keeping 3 active tabs smooth."
-
-[[new]]
-title = "Built-in Ixo Task Manager (Shift+Esc)"
-summary = "Open from Memory & Eco or press Shift+Esc to inspect every real OS process (PID, CPU%, Linux PSS / Windows Private Working Set) and every tab's expandable documents, subframes, and workers."
+title = "Lighter Background Web Apps"
+summary = "Per-tab memory readings for hidden tabs refresh every 60 seconds instead of every 15, so always-on apps like WhatsApp Web and Discord are no longer woken up just to be measured."
 
 [[fixes]]
-title = "Accurate Windows Private Working Set & Linux Process Labels"
-summary = "Windows now measures true Private Working Set without double-counting shared DLLs, and Linux forked processes display accurate GPU Process, Renderer Process, and Storage Service roles."
+title = "Topbar & Sidebar Return After Leaving Fullscreen"
+summary = "Switching tabs with Alt+1..9 (or any other way) while a video is fullscreen now exits that video's fullscreen and brings the topbar and sidebar back, instead of leaving the browser chrome hidden."
 
 [[fixes]]
-title = "Silent 15-Minute Auto-Update Checks & Windows Fullscreen Polish"
-summary = "Added zero-idle-RAM periodic update checks alongside startup checks, plus fixed exiting video fullscreen from maximized Windows borderless windows."
-
-[[fixes]]
-title = "Automatic Zero-Copy GPU Fallback"
-summary = "Detects incompatible hybrid-GPU drivers or zero-frame stalls automatically and transitions seamlessly to Compatibility Render Mode, while keeping full 144Hz Zero-Copy on supported GPUs."
-
-[[fixes]]
-title = "144Hz Smooth Mouse Wheel & 1:1 Touchpad Scrolling"
-summary = "Frame-rate-independent exponential wheel physics, 0ms 1:1 touchpad delta forwarding, GPU-composited nested scrollers, and a 24-slot LRU Linux DMA-BUF ring cache."
-
-[[fixes]]
-title = "Linux Mint / Ubuntu Compatibility & Windows Fullscreen Polish"
-summary = "Built against GLIBC <= 2.35 with automatic AppArmor sandbox handling, clean borderless Windows maximized fullscreen without taskbar overlap, atomic session/download persistence, and responsive web cursors."
+title = "Includes all v1.3.4 Improvements"
+summary = "HTML5 drag-and-drop with lifted card previews, official package manager repos on all 3 OSes, safe idle memory reclaim, and the built-in Ixo Task Manager (Shift+Esc)."

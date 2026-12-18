@@ -40,6 +40,30 @@ fn normalize(url: &str) -> String {
     normalize_target_url(url)
 }
 
+static FOREGROUND_URLS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+static POLL_CYCLE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Hidden pages are re-measured only every Nth poll (4 × 15 s = 60 s). Each measurement
+/// opens a DevTools session and runs three CDP commands on the page's main thread, which
+/// used to wake every throttled background tab (e.g. WhatsApp Web) every 15 seconds.
+const HIDDEN_POLL_EVERY: u32 = 4;
+
+/// Called by the UI whenever the visible tab(s) change, so the heap poller keeps the
+/// visible page fresh while backing off on hidden ones.
+pub fn set_foreground_urls(urls: &[String]) {
+    let normalized: Vec<String> = urls.iter().map(|u| normalize(u)).collect();
+    if let Ok(mut guard) = FOREGROUND_URLS.get_or_init(|| Mutex::new(Vec::new())).lock() {
+        *guard = normalized;
+    }
+}
+
+fn is_foreground_url(normalized_url: &str) -> bool {
+    FOREGROUND_URLS
+        .get()
+        .and_then(|m| m.lock().ok())
+        .map(|g| g.iter().any(|u| u == normalized_url))
+        .unwrap_or(true)
+}
+
 pub fn js_heap_bytes(url: &str) -> u64 {
     heap_map()
         .lock()
@@ -211,6 +235,14 @@ fn poll_once(port: u16) -> io::Result<HashMap<String, u64>> {
     let targets: serde_json::Value =
         serde_json::from_str(&listing).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
     let mut totals: HashMap<String, u64> = HashMap::new();
+    let cycle = POLL_CYCLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let full_cycle = cycle % HIDDEN_POLL_EVERY == 0;
+    let previous: HashMap<String, u64> = if full_cycle {
+        HashMap::new()
+    } else {
+        heap_map().lock().map(|m| m.clone()).unwrap_or_default()
+    };
+    let mut carried: std::collections::HashSet<String> = std::collections::HashSet::new();
     for target in targets.as_array().into_iter().flatten() {
         if target.get("type").and_then(|v| v.as_str()) != Some("page") {
             continue;
@@ -218,6 +250,16 @@ fn poll_once(port: u16) -> io::Result<HashMap<String, u64>> {
         let url = target.get("url").and_then(|v| v.as_str()).unwrap_or("");
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             continue;
+        }
+        let key = normalize(url);
+        if !full_cycle && !is_foreground_url(&key) {
+            if let Some(&prev) = previous.get(&key) {
+                // Reuse the last reading once per URL (duplicate tabs were summed into it).
+                if carried.insert(key.clone()) {
+                    *totals.entry(key).or_insert(0) += prev;
+                }
+                continue;
+            }
         }
         let Some(ws_url) = target.get("webSocketDebuggerUrl").and_then(|v| v.as_str()) else {
             continue;
