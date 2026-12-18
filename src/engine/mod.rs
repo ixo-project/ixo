@@ -808,7 +808,7 @@ wrap_app! {
                     cmd.append_switch_with_value(
                         Some(&CefString::from("disable-features")),
                         Some(&CefString::from(
-                            "VaapiVideoDecoder,VaapiVideoEncoder,VaapiIgnoreDriverChecks,BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations,FedCm,LiveCaption,LiveCaptionMultiLanguage,GlobalMediaControls,LensOverlay,TabOrganization,HistoryEmbeddings,ReadingList,ShoppingList",
+                            "VaapiVideoDecoder,VaapiVideoEncoder,VaapiIgnoreDriverChecks,BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations,FedCm,LiveCaption,LiveCaptionMultiLanguage,GlobalMediaControls,LensOverlay,TabOrganization,HistoryEmbeddings,ReadingList,ShoppingList,BrowsingTopics,Fledge,InterestGroupStorage,AttributionReportingCrossAppWeb,ConversionMeasurement,SharedStorageAPI,PrivateAggregationApi,PrivacySandboxAdsAPIsOverride",
                         )),
                     );
                 }
@@ -817,7 +817,7 @@ wrap_app! {
                     cmd.append_switch_with_value(
                         Some(&CefString::from("disable-features")),
                         Some(&CefString::from(
-                            "BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations,FedCm,LiveCaption,LiveCaptionMultiLanguage,GlobalMediaControls,LensOverlay,TabOrganization,HistoryEmbeddings,ReadingList,ShoppingList",
+                            "BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations,FedCm,LiveCaption,LiveCaptionMultiLanguage,GlobalMediaControls,LensOverlay,TabOrganization,HistoryEmbeddings,ReadingList,ShoppingList,BrowsingTopics,Fledge,InterestGroupStorage,AttributionReportingCrossAppWeb,ConversionMeasurement,SharedStorageAPI,PrivateAggregationApi,PrivacySandboxAdsAPIsOverride",
                         )),
                     );
                 }
@@ -1157,43 +1157,51 @@ pub fn apply_doh_preference_live(doh_mode: &str, custom_url: &str) {
         let _ = std::fs::write(local_state_path, serialized);
     }
 
-    if let Some(mgr) = cef::preference_manager_get_global() {
-        if let Some(mut v_async) = cef::value_create() {
-            v_async.set_bool(if mode != "off" { 1 } else { 0 });
-            let mut err = CefString::default();
-            let _ = mgr.set_preference(
-                Some(&CefString::from("async_dns.enabled")),
-                Some(&mut v_async),
-                Some(&mut err),
-            );
-        }
-        if let Some(mut v_tmpl) = cef::value_create() {
-            v_tmpl.set_string(Some(&CefString::from(templates)));
-            let mut err = CefString::default();
-            let _ = mgr.set_preference(
-                Some(&CefString::from("dns_over_https.templates")),
-                Some(&mut v_tmpl),
-                Some(&mut err),
-            );
-        }
-        if let Some(mut v_mode) = cef::value_create() {
-            v_mode.set_string(Some(&CefString::from(mode)));
-            let mut err = CefString::default();
-            let ok = mgr.set_preference(
-                Some(&CefString::from("dns_over_https.mode")),
-                Some(&mut v_mode),
-                Some(&mut err),
-            );
-            if ok != 0 {
-                println!("[DoH] Active: {} -> {}", mode, templates);
-            } else {
-                let err_str = err.to_string();
-                if !err_str.is_empty() {
-                    eprintln!("[DoH] set_preference error: {}", err_str);
+    // Chromium preferences may only be changed on the CEF UI thread, which on Windows
+    // and Linux is CEF's own thread rather than the iced thread.
+    let mode = mode.to_string();
+    let templates = templates.to_string();
+    post_to_cef_ui(move || {
+        let mode = mode.as_str();
+        let templates = templates.as_str();
+        if let Some(mgr) = cef::preference_manager_get_global() {
+            if let Some(mut v_async) = cef::value_create() {
+                v_async.set_bool(if mode != "off" { 1 } else { 0 });
+                let mut err = pref_error_out();
+                let _ = mgr.set_preference(
+                    Some(&CefString::from("async_dns.enabled")),
+                    Some(&mut v_async),
+                    Some(&mut err),
+                );
+            }
+            if let Some(mut v_tmpl) = cef::value_create() {
+                v_tmpl.set_string(Some(&CefString::from(templates)));
+                let mut err = pref_error_out();
+                let _ = mgr.set_preference(
+                    Some(&CefString::from("dns_over_https.templates")),
+                    Some(&mut v_tmpl),
+                    Some(&mut err),
+                );
+            }
+            if let Some(mut v_mode) = cef::value_create() {
+                v_mode.set_string(Some(&CefString::from(mode)));
+                let mut err = pref_error_out();
+                let ok = mgr.set_preference(
+                    Some(&CefString::from("dns_over_https.mode")),
+                    Some(&mut v_mode),
+                    Some(&mut err),
+                );
+                if ok != 0 {
+                    println!("[DoH] Active: {} -> {}", mode, templates);
+                } else {
+                    let err_str = err.to_string().trim().to_string();
+                    if !err_str.is_empty() {
+                        eprintln!("[DoH] set_preference error: {}", err_str);
+                    }
                 }
             }
         }
-    }
+    });
 }
 
 fn sync_chromium_doh_local_state(profile_dir: &std::path::Path) {
@@ -2106,6 +2114,13 @@ wrap_task! {
             }
         }
     }
+}
+
+/// Out-parameter for `set_preference` errors. CEF rejects the call outright when this
+/// pointer is null, and `CefString::default()` is null, so every preference change
+/// (DoH included) used to fail silently. Start with a non-empty buffer.
+fn pref_error_out() -> CefString {
+    CefString::from(" ")
 }
 
 fn post_to_cef_ui(f: impl FnOnce() + Send + 'static) {
