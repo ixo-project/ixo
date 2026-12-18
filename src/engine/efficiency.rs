@@ -165,60 +165,78 @@ pub fn process_tree_memory_bytes() -> u64 {
 }
 
 #[cfg(windows)]
-pub fn process_tree_memory_bytes() -> u64 {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
-        TH32CS_SNAPPROCESS,
-    };
-    use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
-    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+#[repr(C)]
+#[derive(Default)]
+struct ProcessMemoryCountersEx2 {
+    cb: u32,
+    page_fault_count: u32,
+    peak_working_set_size: usize,
+    working_set_size: usize,
+    quota_peak_paged_pool_usage: usize,
+    quota_paged_pool_usage: usize,
+    quota_peak_non_paged_pool_usage: usize,
+    quota_non_paged_pool_usage: usize,
+    pagefile_usage: usize,
+    peak_pagefile_usage: usize,
+    private_usage: usize,
+    private_working_set_size: usize,
+    shared_commit_usage: u64,
+}
 
-    let root = std::process::id();
-    let mut pids = vec![root];
-    unsafe {
-        if let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
-            let mut entries = Vec::new();
-            let mut entry = PROCESSENTRY32W {
-                dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-                ..Default::default()
-            };
-            if Process32FirstW(snap, &mut entry).is_ok() {
-                loop {
-                    entries.push((entry.th32ProcessID, entry.th32ParentProcessID));
-                    if Process32NextW(snap, &mut entry).is_err() {
-                        break;
-                    }
-                }
-            }
-            let _ = CloseHandle(snap);
-            let mut i = 0;
-            while i < pids.len() {
-                let parent = pids[i];
-                for &(pid, ppid) in &entries {
-                    if ppid == parent && pid != parent && !pids.contains(&pid) {
-                        pids.push(pid);
-                    }
-                }
-                i += 1;
-            }
-        }
+/// Reads true Private Working Set (matching Windows Task Manager's Memory column without
+/// double-counting shared `libcef.dll` across subprocesses), falling back cleanly on
+/// older Windows builds that predate `PROCESS_MEMORY_COUNTERS_EX2`.
+#[cfg(windows)]
+unsafe fn read_windows_pid_private_ws(handle: windows::Win32::Foundation::HANDLE) -> u64 {
+    use windows::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    };
+
+    let mut pmc2 = ProcessMemoryCountersEx2 {
+        cb: std::mem::size_of::<ProcessMemoryCountersEx2>() as u32,
+        ..Default::default()
+    };
+    if K32GetProcessMemoryInfo(
+        handle,
+        &mut pmc2 as *mut ProcessMemoryCountersEx2 as *mut PROCESS_MEMORY_COUNTERS,
+        std::mem::size_of::<ProcessMemoryCountersEx2>() as u32,
+    )
+    .as_bool()
+        && pmc2.private_working_set_size > 0
+    {
+        return pmc2.private_working_set_size as u64;
     }
 
+    let mut pmcx = PROCESS_MEMORY_COUNTERS_EX {
+        cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+        ..Default::default()
+    };
+    if K32GetProcessMemoryInfo(
+        handle,
+        &mut pmcx as *mut PROCESS_MEMORY_COUNTERS_EX as *mut PROCESS_MEMORY_COUNTERS,
+        std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+    )
+    .as_bool()
+    {
+        if pmcx.PrivateUsage > 0 && pmcx.WorkingSetSize > 0 {
+            return pmcx.PrivateUsage.min(pmcx.WorkingSetSize) as u64;
+        }
+        return pmcx.WorkingSetSize as u64;
+    }
+    0
+}
+
+#[cfg(windows)]
+pub fn process_tree_memory_bytes() -> u64 {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    let (tree, _) = windows_descendant_tree();
     let mut total: u64 = 0;
-    for pid in pids {
+    for (pid, _, _) in tree {
         unsafe {
             if let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
-                let mut pmc = PROCESS_MEMORY_COUNTERS::default();
-                if K32GetProcessMemoryInfo(
-                    handle,
-                    &mut pmc,
-                    std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
-                )
-                .as_bool()
-                {
-                    total = total.saturating_add(pmc.WorkingSetSize as u64);
-                }
+                total = total.saturating_add(read_windows_pid_private_ws(handle));
                 let _ = CloseHandle(handle);
             }
         }
@@ -740,7 +758,6 @@ fn snapshot_os_processes(
     cdp_roles: &std::collections::HashMap<u32, String>,
 ) -> (Vec<OsProcessInfo>, u64, f32) {
     use windows::Win32::Foundation::{CloseHandle, FILETIME};
-    use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
     use windows::Win32::System::Threading::{
         GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
@@ -762,16 +779,7 @@ fn snapshot_os_processes(
         let mut cpu_percent: f32 = 0.0;
         unsafe {
             if let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
-                let mut pmc = PROCESS_MEMORY_COUNTERS::default();
-                if K32GetProcessMemoryInfo(
-                    handle,
-                    &mut pmc,
-                    std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
-                )
-                .as_bool()
-                {
-                    mem_bytes = pmc.WorkingSetSize as u64;
-                }
+                mem_bytes = read_windows_pid_private_ws(handle);
                 let mut creation = FILETIME::default();
                 let mut exit = FILETIME::default();
                 let mut kernel = FILETIME::default();
