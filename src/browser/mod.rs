@@ -1,4 +1,5 @@
 pub mod extensions;
+pub mod external_open;
 pub mod navigation;
 pub mod reader;
 pub mod turbo_download;

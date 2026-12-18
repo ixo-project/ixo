@@ -1858,6 +1858,15 @@ impl IxoApp {
                 self.url_input.clear();
                 iced::widget::operation::focus(self.url_input_id.clone())
             }
+            Message::OpenInExternalBrowser => {
+                self.chrome_ctx_menu = None;
+                if let Some(url) = self.tabs.active_tab().map(|t| t.url.clone()) {
+                    if let Err(e) = crate::browser::external_open::open_in_external_browser(&url) {
+                        eprintln!("[ixo] open in external browser failed: {e}");
+                    }
+                }
+                Task::none()
+            }
             Message::UrlBarSelectAll => {
                 self.chrome_ctx_menu = None;
                 self.url_focused = true;

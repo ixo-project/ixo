@@ -337,6 +337,7 @@ pub enum Message {
     UrlBarClipboardPasteAndGo(Option<String>),
     UrlBarDelete,
     UrlBarSelectAll,
+    OpenInExternalBrowser,
     ToggleBookmarksToolbar,
     ReopenClosedTab,
     NewTabInContainer(String),
