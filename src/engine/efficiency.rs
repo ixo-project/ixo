@@ -658,10 +658,47 @@ fn snapshot_os_processes(
         let cdp_ty = cdp_roles.get(&pid).map(|s| s.as_str());
         let (mut role, mut name, mut detail) =
             classify_chromium_process(pid, root, &args, cdp_ty, exe_fallback);
-        // Fallback when a forked Linux zygote child wasn't in CDP processInfo yet:
-        // Chromium V8 pointer-compression renderers reserve a >256 GB virtual sandbox cage.
+        // On Linux, forked zygote children retain "--type=zygote" in /proc/<pid>/cmdline.
+        // Inspect real kernel thread names in /proc/<pid>/task/*/comm to distinguish GPU,
+        // Renderer, Service Worker, and Utility processes from genuine idle Zygotes.
         if role == ProcessRole::Zygote {
-            if let Ok(st) = fs::read_to_string(format!("/proc/{pid}/status")) {
+            let mut has_gpu = false;
+            let mut has_compositor = false;
+            let mut has_sw = false;
+            let mut has_child_io = false;
+            if let Ok(tasks) = fs::read_dir(format!("/proc/{pid}/task")) {
+                for t in tasks.flatten() {
+                    if let Ok(comm) = fs::read_to_string(t.path().join("comm")) {
+                        let c = comm.trim();
+                        if c == "GpuWatchdog" || c.starts_with("VizCompositor") || c.ends_with(":gdrv0") {
+                            has_gpu = true;
+                        } else if c == "Compositor" {
+                            has_compositor = true;
+                        } else if c.starts_with("ServiceWorker") {
+                            has_sw = true;
+                        } else if c == "Chrome_ChildIOT" {
+                            has_child_io = true;
+                        }
+                    }
+                }
+            }
+            if has_gpu {
+                role = ProcessRole::Gpu;
+                name = "GPU Process".to_string();
+                detail = "Graphics, Compositor & Video Decode".to_string();
+            } else if has_compositor || has_sw {
+                role = ProcessRole::Renderer;
+                name = if has_sw && !has_compositor {
+                    "Service Worker Process".to_string()
+                } else {
+                    "Renderer Process".to_string()
+                };
+                detail = "Web Content (Blink / V8)".to_string();
+            } else if has_child_io {
+                role = ProcessRole::Utility;
+                name = "Utility / Storage Service".to_string();
+                detail = "Sandboxed Chromium Service".to_string();
+            } else if let Ok(st) = fs::read_to_string(format!("/proc/{pid}/status")) {
                 let vmsize_kb = st
                     .lines()
                     .find_map(|l| {
@@ -890,27 +927,8 @@ fn snapshot_os_processes(
             .and_then(|n| n.to_str())
             .unwrap_or("ixo");
         let cdp_ty = cdp_roles.get(&pid).map(|s| s.as_str());
-        let (mut role, mut name, mut detail) =
+        let (role, name, detail) =
             classify_chromium_process(pid, root, &args, cdp_ty, exe_fallback);
-        // Fallback when a forked Linux zygote child wasn't in CDP processInfo yet:
-        // Chromium V8 pointer-compression renderers reserve a >256 GB virtual sandbox cage.
-        if role == ProcessRole::Zygote {
-            if let Ok(st) = fs::read_to_string(format!("/proc/{pid}/status")) {
-                let vmsize_kb = st
-                    .lines()
-                    .find_map(|l| {
-                        l.strip_prefix("VmSize:")
-                            .and_then(|v| v.split_whitespace().next())
-                            .and_then(|n| n.parse::<u64>().ok())
-                    })
-                    .unwrap_or(0);
-                if vmsize_kb >= 256 * 1024 * 1024 {
-                    role = ProcessRole::Renderer;
-                    name = "Renderer Process".to_string();
-                    detail = "Web Content (Blink / V8)".to_string();
-                }
-            }
-        }
         total_mem = total_mem.saturating_add(mem_bytes);
         total_cpu += cpu_percent;
         out.push(OsProcessInfo {
