@@ -9,16 +9,16 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.3.3</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
+  <strong>Status:</strong> <code>v1.3.4</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
 </p>
 
 ---
 
-## What's New in v1.3.3
+## What's New in v1.3.4
 
-- **Background Web App Interactivity & Notification Hotfix:** Replaced destructive `Memory.forciblyPurgeJavaScriptMemory` during idle memory reclaim with safe `HeapProfiler.collectGarbage`, ensuring background messaging apps and SPAs keep their JS contexts, click handlers, WebSockets, and live notifications intact when switching back.
-- **HTML5 In-Page Drag-and-Drop Fix:** Implemented CEF OSR `start_dragging` / `update_drag_cursor` and full `drag_target_*` → `drag_source_*` lifecycle with Escape/blur cancellation and outside-bounds mouse release handling (0 MB extra RAM) so sortable lists, Kanban boards, and in-page draggable items reorder reliably.
-- **Includes all `v1.3.2` memory & Task Manager improvements:** 35–40% lower RAM across Linux, Windows & macOS, Linux glibc 128 KB mmap tuning, V8 `--optimize-for-size`, accurate Windows `PrivateWorkingSetSize`, and built-in Ixo Task Manager (`Shift+Esc`).
+- **HTML5 In-Page Drag-and-Drop with Lifted Ghost Preview:** Implemented native CEF OSR `start_dragging` / `update_drag_cursor` lifecycle plus a translucent lifted card preview under the cursor (0 bytes idle RAM), Escape/blur cancellation, and outside-bounds mouse release handling so sortable lists, Kanban cards, and draggable items work smoothly across all web apps.
+- **Public Package Manager Distribution (100% Free & Automated):** Added automated GitHub Actions publishing for **APT** (Debian/Ubuntu/Mint flat repo), **DNF/RPM** (Fedora/RHEL via GitHub Pages `xml:base`), **Nix/NixOS** (`flake.nix`), **Arch AUR** (`ixo-bin` PKGBUILD + `.SRCINFO`), **Windows Scoop** (`bucket/ixo.json`), **Windows WinGet** (Schema 1.6.0 manifests), and **macOS Homebrew Cask** (`Casks/ixo.rb`), plus CI `concurrency` cancellation.
+- **Includes all `v1.3.3` & `v1.3.2` improvements:** Notification-safe `HeapProfiler.collectGarbage` idle reclaim, 35–40% lower RAM across all 3 OSes, accurate Windows `PrivateWorkingSetSize`, and built-in Ixo Task Manager (`Shift+Esc`).
 
 > See [GitHub Releases](https://github.com/ryhndastra/ixo/releases) for full version-by-version changelogs.
 
@@ -117,39 +117,61 @@ Measured on Windows 11 (RTX 3050 Laptop GPU, 1920×1080 @ 144 Hz, CPU seconds pe
 
 ## Installation
 
-Download the latest release for your OS from [GitHub Releases](https://github.com/ryhndastra/ixo/releases).
+Install via your OS package manager or download installers directly from [GitHub Releases](https://github.com/ryhndastra/ixo/releases). See [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) for full repository details.
 
 ### Linux (x86_64)
 
-- **Fedora / RHEL / openSUSE (`.rpm`):**
+- **Debian / Ubuntu / Linux Mint (APT repository):**
   ```bash
-  sudo dnf install ./ixo-*.rpm
+  echo "deb [arch=amd64 trusted=yes] https://github.com/ryhndastra/ixo/releases/latest/download/ ./" | sudo tee /etc/apt/sources.list.d/ixo.list
+  sudo apt update && sudo apt install ixo
   ```
-- **Ubuntu / Debian / Linux Mint (`.deb`):**
+- **Fedora / RHEL / openSUSE (DNF repository):**
   ```bash
-  sudo apt install ./ixo_*_amd64.deb
+  sudo curl -fsSL https://ryhndastra.github.io/ixo/rpm/ixo.repo -o /etc/yum.repos.d/ixo.repo
+  sudo dnf install ixo
   ```
-- **Universal Tarball (`.tar.gz`, no `sudo` required):**
+- **Arch Linux (AUR — `ixo-bin`):**
   ```bash
-  tar -xzf ixo-*-linux-x86_64.tar.gz
-  cd ixo-*-linux-x86_64 && ./install.sh
+  yay -S ixo-bin
   ```
-- **AppImage (when provided):**
+- **Nix / NixOS (Flake):**
   ```bash
-  chmod +x Ixo-*.AppImage && ./Ixo-*.AppImage
+  nix run github:ryhndastra/ixo
+  # or install permanently:
+  nix profile install github:ryhndastra/ixo
+  ```
+- **Manual `.deb` / `.rpm` / Universal `.tar.gz` (no `sudo` required):**
+  ```bash
+  # .deb:  sudo apt install ./ixo_*_amd64.deb
+  # .rpm:  sudo dnf install ./ixo-*.rpm
+  # .tar.gz:
+  tar -xzf ixo-*-linux-x86_64.tar.gz && cd ixo-*-linux-x86_64 && ./install.sh
   ```
 
 ### Windows (64-bit)
 
-- **Setup Wizard (recommended):** Download and run `Ixo-Setup-*-x64.exe`. Displays the MIT License agreement, supports per-user or system-wide install, Start Menu shortcuts, Windows Default Apps (`http`/`https`) registration, and a clean uninstaller.
+- **Scoop:**
+  ```powershell
+  scoop bucket add ixo https://github.com/ryhndastra/ixo.git
+  scoop install ixo/ixo
+  ```
+- **WinGet** *(once initial `microsoft/winget-pkgs` PR is merged)*:
+  ```powershell
+  winget install Ixo.Browser
+  ```
+- **Setup Wizard (recommended direct download):** Run `Ixo-Setup-*-x64.exe` (supports per-user or system-wide install, Windows Default Apps registration, and built-in auto-updates).
   - *SmartScreen note:* On unsigned builds, click **More info → Run anyway**.
-- **Portable Archive:** Extract `ixo-*-windows-x86_64-portable.zip` and run `ixo.exe` directly.
+- **Portable Archive:** Extract `ixo-*-windows-x86_64-portable.zip` and run `ixo.exe`.
 
-### macOS
+### macOS (Apple Silicon)
 
-1. Download `Ixo-*-macos-*.dmg`.
-2. Open the `.dmg` and drag **Ixo.app** into **Applications**.
-3. If Gatekeeper blocks an unsigned build on first launch, right-click **Ixo.app → Open** (or run `xattr -cr /Applications/Ixo.app`).
+- **Homebrew Cask:**
+  ```bash
+  brew tap ryhndastra/ixo https://github.com/ryhndastra/ixo.git
+  brew install --cask --no-quarantine ryhndastra/ixo/ixo
+  ```
+- **Direct `.dmg`:** Download `Ixo-*-macos-arm64.dmg`, drag **Ixo.app** into **Applications**, and on first launch of an unsigned build right-click **Ixo.app → Open** (or run `xattr -cr /Applications/Ixo.app`).
 
 ---
 

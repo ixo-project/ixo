@@ -2,7 +2,15 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Hotfix for background web app interactivity & live notifications, plus 35-50% lower RAM and the built-in Task Manager."
+tagline = "Smooth HTML5 in-page drag-and-drop with lifted card previews, official package manager repos across all 3 OSes, and safe idle reclaim."
+
+[[new]]
+title = "HTML5 In-Page Drag-and-Drop & Lifted Card Preview"
+summary = "Implemented full CEF OSR drag-and-drop (start_dragging, update_drag_cursor, drag target/source lifecycle) with a crisp translucent lifted preview under your cursor (0 bytes idle RAM) so sortable grids, Kanban boards, and draggable items reorder smoothly."
+
+[[new]]
+title = "Official Multi-OS Package Manager Support"
+summary = "Automated release distribution for APT (Ubuntu/Debian/Mint), DNF (Fedora/RHEL), Nix/NixOS Flake, Arch AUR (ixo-bin), Windows Scoop & WinGet, and macOS Homebrew Cask."
 
 [[new]]
 title = "Safe Idle Memory Reclaim (Notification & Click Fix)"
@@ -15,10 +23,6 @@ summary = "Slashed Ixo Browser Core, GPU, and heavy SPA renderer memory via Netw
 [[new]]
 title = "Built-in Ixo Task Manager (Shift+Esc)"
 summary = "Open from Memory & Eco or press Shift+Esc to inspect every real OS process (PID, CPU%, Linux PSS / Windows Private Working Set) and every tab's expandable documents, subframes, and workers."
-
-[[fixes]]
-title = "HTML5 In-Page Drag-and-Drop Reordering"
-summary = "Implemented native CEF OSR start_dragging and update_drag_cursor lifecycle (drag enter, over, leave, drop, and source end) with zero extra RAM so draggable cards, sortable lists, and text/link drags work cleanly across all web apps."
 
 [[fixes]]
 title = "Accurate Windows Private Working Set & Linux Process Labels"
