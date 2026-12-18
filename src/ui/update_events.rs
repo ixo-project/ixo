@@ -805,7 +805,7 @@ impl IxoApp {
                         return Task::none();
                     }
 
-                    if modifiers.control() && modifiers.shift() {
+                    if modifiers.command() && modifiers.shift() && !modifiers.alt() {
                         use iced::keyboard::key::{Code, Physical};
                         match physical_key {
                             Physical::Code(Code::KeyB) => return self.update(Message::ToggleTabLayout),
@@ -835,15 +835,33 @@ impl IxoApp {
                         iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::F12)
                     ) {
                         return self.update(Message::ToggleDevTools);
-                    } else if modifiers.control() && modifiers.alt() {
+                    } else if modifiers.command() && modifiers.alt() {
                         if let iced::keyboard::Key::Character(ref c) = key {
                             if c == "s" || c == "S" {
                                 return self.update(Message::ToggleSidebarSide);
                             }
                         }
-                    } else if modifiers.control() {
+                    } else if modifiers.command() && !modifiers.alt() {
                         if let iced::keyboard::Key::Character(ref c) = key {
                             match c.as_str() {
+                                // macOS: Cmd+[ / Cmd+] for Back/Forward, since Option+Arrow
+                                // is word navigation in text fields there.
+                                "[" if cfg!(target_os = "macos") => {
+                                    if let Some(wv) =
+                                        self.tabs.active_tab().and_then(|t| t.webview.as_ref())
+                                    {
+                                        wv.go_back();
+                                    }
+                                    return Task::none();
+                                }
+                                "]" if cfg!(target_os = "macos") => {
+                                    if let Some(wv) =
+                                        self.tabs.active_tab().and_then(|t| t.webview.as_ref())
+                                    {
+                                        wv.go_forward();
+                                    }
+                                    return Task::none();
+                                }
                                 "t" | "T" => {
                                     return self.update(Message::NewTab);
                                 }
@@ -916,7 +934,8 @@ impl IxoApp {
                         if let Some(idx) = digit_key_index(&key, &physical_key) {
                             return self.update(Message::SwitchWorkspaceByIndex(idx));
                         }
-                    } else if modifiers.alt() {
+                    } else if modifiers.alt() && !modifiers.control() && !modifiers.logo() {
+                        // AltGr arrives as Ctrl+Alt on Windows, so it never reaches this branch.
                         if let Some(idx) = digit_key_index(&key, &physical_key) {
                             let ws_ids = self.tabs.active_workspace_tab_ids();
                             let target = if idx == 8 {
@@ -929,14 +948,18 @@ impl IxoApp {
                             }
                         }
                         match key {
-                            iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowLeft) => {
+                            iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowLeft)
+                                if !cfg!(target_os = "macos") =>
+                            {
                                 if let Some(wv) =
                                     self.tabs.active_tab().and_then(|t| t.webview.as_ref())
                                 {
                                     wv.go_back();
                                 }
                             }
-                            iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowRight) => {
+                            iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowRight)
+                                if !cfg!(target_os = "macos") =>
+                            {
                                 if let Some(wv) =
                                     self.tabs.active_tab().and_then(|t| t.webview.as_ref())
                                 {

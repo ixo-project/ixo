@@ -2809,7 +2809,7 @@ impl IxoApp {
             frame,
             direct_input,
             self.cef_modifiers(),
-            self.modifiers.control(),
+            self.modifiers.command(),
             g.closing_at.is_none(),
             Message::GlanceViewport,
         );
@@ -2975,7 +2975,7 @@ impl IxoApp {
                 Some(live.webview.frame_buffer()),
                 Some(live.webview.direct_input()),
                 self.cef_modifiers(),
-                self.modifiers.control(),
+                self.modifiers.command(),
                 self.web_panel_focused,
                 Message::WebPanelViewport,
             )
