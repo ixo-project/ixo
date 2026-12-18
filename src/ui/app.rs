@@ -779,6 +779,9 @@ pub struct IxoApp {
     pub(super) find_input_id: iced::widget::Id,
     pub(super) pending_focus_window: bool,
     pub(super) web_fullscreen: bool,
+    /// Tab whose page requested HTML5 fullscreen; the UI chrome is hidden only while this
+    /// tab is the active one.
+    pub(super) web_fullscreen_tab: Option<u64>,
     pub(super) pending_fullscreen_mode: Option<bool>,
     pub(super) settings_category: SettingsCategory,
     pub(super) settings_search: String,
@@ -1712,6 +1715,7 @@ impl IxoApp {
             find_input_id: iced::widget::Id::new("ixo-find-input"),
             pending_focus_window: false,
             web_fullscreen: false,
+            web_fullscreen_tab: None,
             pending_fullscreen_mode: None,
             settings_category: SettingsCategory::HomeStartup,
             settings_search: String::new(),
@@ -2695,17 +2699,40 @@ impl IxoApp {
         }
     }
 
-    pub(super) fn sync_tab_visibility(&mut self) {
-        if self.web_fullscreen
-            && self
-                .tabs
-                .active_tab()
-                .map(|t| is_internal_page(&t.url))
-                .unwrap_or(true)
-        {
+    /// Drops HTML5 fullscreen: asks the page that owns it to exit (so the video player does
+    /// not stay in its fullscreen layout), restores the window mode and the browser chrome.
+    pub(super) fn leave_web_fullscreen(&mut self) {
+        if let Some(fs_id) = self.web_fullscreen_tab.take() {
+            if let Some(wv) = self.tabs.get_tab(fs_id).and_then(|t| t.webview.as_ref()) {
+                wv.exit_fullscreen();
+            }
+        }
+        if self.web_fullscreen {
             self.web_fullscreen = false;
             self.pending_fullscreen_mode = Some(false);
             self.sync_viewport_after_layout_change();
+        }
+    }
+
+    pub(super) fn sync_tab_visibility(&mut self) {
+        // Leaving the fullscreen tab (Alt+1..9, Ctrl+Tab, closing it, switching Space…) must
+        // restore the topbar/sidebar. Previously only internal pages reset the flag, so
+        // switching to another web tab kept the chrome hidden while the old tab stayed
+        // fullscreen in Chromium and its later "exit" event was ignored as non-active.
+        if self.web_fullscreen {
+            let active_id = self.tabs.active_tab_id;
+            let left_fullscreen_tab = match self.web_fullscreen_tab {
+                Some(fs_id) => active_id != Some(fs_id),
+                None => false,
+            };
+            let active_is_internal = self
+                .tabs
+                .active_tab()
+                .map(|t| is_internal_page(&t.url))
+                .unwrap_or(true);
+            if left_fullscreen_tab || active_is_internal {
+                self.leave_web_fullscreen();
+            }
         }
         let active_id = self.tabs.active_tab_id;
         let split_id = self.split_tab_id;
@@ -2761,6 +2788,13 @@ impl IxoApp {
         if released_any {
             trim_process_heap();
         }
+        let foreground: Vec<String> = [active_id, split_id]
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.tabs.get_tab(id).map(|t| t.url.clone()))
+            .filter(|u| !u.is_empty())
+            .collect();
+        crate::engine::set_foreground_urls(&foreground);
         self.sync_internal_assets_memory();
     }
 
@@ -3566,10 +3600,33 @@ impl IxoApp {
                     }
                 }
                 EngineEvent::FullscreenModeChanged { tab_id, fullscreen } => {
-                    if self.tabs.active_tab_id == Some(tab_id) && self.web_fullscreen != fullscreen {
-                        self.web_fullscreen = fullscreen;
-                        self.pending_fullscreen_mode = Some(fullscreen);
-                        self.sync_viewport_after_layout_change();
+                    if fullscreen {
+                        if self.tabs.active_tab_id == Some(tab_id) {
+                            self.web_fullscreen_tab = Some(tab_id);
+                            if !self.web_fullscreen {
+                                self.web_fullscreen = true;
+                                self.pending_fullscreen_mode = Some(true);
+                                self.sync_viewport_after_layout_change();
+                            }
+                        } else if self.split_tab_id != Some(tab_id) {
+                            // A hidden background tab cannot own the window's fullscreen
+                            // (split-view panes keep their in-pane fullscreen as before).
+                            if let Some(wv) =
+                                self.tabs.get_tab(tab_id).and_then(|t| t.webview.as_ref())
+                            {
+                                wv.exit_fullscreen();
+                            }
+                        }
+                    } else if self.web_fullscreen_tab == Some(tab_id)
+                        || (self.web_fullscreen_tab.is_none()
+                            && self.tabs.active_tab_id == Some(tab_id))
+                    {
+                        self.web_fullscreen_tab = None;
+                        if self.web_fullscreen {
+                            self.web_fullscreen = false;
+                            self.pending_fullscreen_mode = Some(false);
+                            self.sync_viewport_after_layout_change();
+                        }
                     }
                 }
                 EngineEvent::OpenInGlance(url) => {
