@@ -410,6 +410,10 @@ const CURATED_ABP_RULES: &[&str] = &[
 
 fn build_adblock_engine() -> adblock::Engine {
     let mut filter_set = adblock::lists::FilterSet::new(false);
+    let parse_opts = adblock::lists::ParseOptions {
+        rule_types: adblock::lists::RuleTypes::NetworkOnly,
+        ..adblock::lists::ParseOptions::default()
+    };
     let mut rules_buf = String::with_capacity(8192);
     for &suffix in BLOCKED_HOST_SUFFIXES {
         rules_buf.push_str("||");
@@ -424,16 +428,18 @@ fn build_adblock_engine() -> adblock::Engine {
         rules_buf.push_str(rule);
         rules_buf.push('\n');
     }
-    filter_set.add_filter_list(rules_buf, adblock::lists::ParseOptions::default());
+    filter_set.add_filter_list(rules_buf, parse_opts);
 
     let filters_dir = crate::storage::data_dir().join("filters");
     for fname in ["easylist.txt", "easyprivacy.txt", "custom.txt"] {
         let fpath = filters_dir.join(fname);
         if let Ok(text) = std::fs::read_to_string(&fpath) {
-            filter_set.add_filter_list(text, adblock::lists::ParseOptions::default());
+            filter_set.add_filter_list(text, parse_opts);
         }
     }
-    adblock::Engine::new_with_filter_set(filter_set)
+    let engine = adblock::Engine::new_with_filter_set(filter_set);
+    crate::ui::app::trim_process_heap();
+    engine
 }
 
 fn adblock_engine() -> &'static RwLock<adblock::Engine> {

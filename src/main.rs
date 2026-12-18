@@ -63,7 +63,25 @@ fn log_startup_error(msg: &str) {
     let _ = std::fs::write(&path, format!("[{ts}] {msg}\n"));
 }
 
+fn tune_os_allocator() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // Cap glibc per-thread malloc arenas before CEF spawns 50+ worker threads,
+        // preventing tens of MB of idle arena fragmentation inside Ixo Browser Core.
+        extern "C" {
+            fn mallopt(param: std::os::raw::c_int, value: std::os::raw::c_int) -> std::os::raw::c_int;
+        }
+        const M_TRIM_THRESHOLD: std::os::raw::c_int = -1;
+        const M_ARENA_MAX: std::os::raw::c_int = -8;
+        unsafe {
+            let _ = mallopt(M_ARENA_MAX, 2);
+            let _ = mallopt(M_TRIM_THRESHOLD, 128 * 1024);
+        }
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    tune_os_allocator();
     engine::init_platform_env();
 
     if let Some(code) = engine::execute_subprocess() {

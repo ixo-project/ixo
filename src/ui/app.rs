@@ -904,6 +904,8 @@ pub struct IxoApp {
     pub(super) last_favicon_poll: Instant,
     pub(super) last_minimized_poll: Instant,
     pub(super) last_update_check: Instant,
+    pub(super) last_auto_reclaim: Instant,
+    pub(super) mem_reclaim_in_flight: Arc<AtomicBool>,
     pub(super) on_battery: bool,
 }
 
@@ -925,7 +927,7 @@ static LAST_CURSOR_X: AtomicU32 = AtomicU32::new(0);
 static LAST_CURSOR_Y: AtomicU32 = AtomicU32::new(0);
 static TRACK_CURSOR_LIVE: AtomicBool = AtomicBool::new(false);
 
-pub(super) fn trim_process_heap() {
+pub(crate) fn trim_process_heap() {
     static LAST_TRIM_EPOCH_SECS: AtomicU64 = AtomicU64::new(0);
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1840,6 +1842,8 @@ impl IxoApp {
             last_favicon_poll: Instant::now(),
             last_minimized_poll: Instant::now(),
             last_update_check: Instant::now(),
+            last_auto_reclaim: Instant::now(),
+            mem_reclaim_in_flight: Arc::new(AtomicBool::new(false)),
             on_battery: crate::engine::is_on_battery_power(),
         };
 
@@ -2726,6 +2730,7 @@ impl IxoApp {
                     wv.set_window_focus(false);
                     wv.set_hidden(true);
                     wv.release_frame_buffer();
+                    crate::ui::viewport::evict_gpu_tab(tab.id);
                     released_any = true;
                 }
             }
@@ -3036,12 +3041,49 @@ impl IxoApp {
 
     pub(super) fn sleep_web_panel(&mut self, idx: usize) {
         if let Some(live) = self.web_panel_views.remove(&idx) {
+            crate::ui::viewport::evict_gpu_tab(live.tab_id);
             live.webview.close_now();
         }
         if self.active_drawer == ActiveDrawer::WebPanel(idx) {
             self.set_drawer(ActiveDrawer::None);
         }
         trim_process_heap();
+    }
+
+    /// Runs non-destructive Chromium memory pressure (`moderate`) + background V8 heap compaction
+    /// + OS working-set/malloc trimming on a detached one-shot thread. Never freezes tabs, never
+    /// drops WebSockets, and never interrupts notifications or active playback.
+    pub(super) fn spawn_background_memory_reclaim(&mut self, include_foreground_gc: bool) {
+        if self
+            .mem_reclaim_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        self.last_auto_reclaim = Instant::now();
+        let mut exclude_urls = Vec::new();
+        if let Some(tab) = self.tabs.active_tab() {
+            if !tab.url.is_empty() {
+                exclude_urls.push(tab.url.clone());
+            }
+        }
+        if let Some(sid) = self.split_tab_id {
+            if let Some(tab) = self.tabs.get_tab(sid) {
+                if !tab.url.is_empty() {
+                    exclude_urls.push(tab.url.clone());
+                }
+            }
+        }
+        let port = crate::engine::cdp_port();
+        let flag = self.mem_reclaim_in_flight.clone();
+        let _ = std::thread::Builder::new()
+            .name("ixo-mem-reclaim".to_string())
+            .spawn(move || {
+                crate::engine::reclaim_browser_memory(port, &exclude_urls, include_foreground_gc);
+                crate::engine::trim_os_working_sets();
+                flag.store(false, Ordering::Release);
+            });
     }
 
     pub(super) fn set_drawer(&mut self, next: ActiveDrawer) {

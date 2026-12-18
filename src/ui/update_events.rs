@@ -115,6 +115,30 @@ impl IxoApp {
                         self.updater_tx.clone(),
                     );
                 }
+                // Automatic, notification-safe memory reclaim: gently flushes stale decoded
+                // image/GPU caches & compacts background V8 heaps during idle moments so heavy
+                // SPAs stay lean without manual "Free RAM Now" clicks and without disconnecting
+                // WebSockets or missing notifications.
+                let is_quiet = self.window_minimized
+                    || self.unfocused_since.is_some()
+                    || self.effective_eco_mode();
+                let reclaim_interval_secs = if is_quiet { 60 } else { 90 };
+                let reclaim_threshold_bytes = if is_quiet {
+                    420 * 1024 * 1024
+                } else {
+                    600 * 1024 * 1024
+                };
+                if self.last_auto_reclaim.elapsed().as_secs() >= reclaim_interval_secs
+                    && (self.window_minimized || self.last_activity_at.elapsed().as_secs() >= 12)
+                    && self.cached_process_ram_bytes >= reclaim_threshold_bytes
+                {
+                    let include_fg = self.window_minimized
+                        || self
+                            .unfocused_since
+                            .map(|t| t.elapsed().as_secs() >= 20)
+                            .unwrap_or(false);
+                    self.spawn_background_memory_reclaim(include_fg);
+                }
 
                 if let Some(fs) = self.pending_fullscreen_mode.take() {
                     if let Some(wid) = self.window_id {

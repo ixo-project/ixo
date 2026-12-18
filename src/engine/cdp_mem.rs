@@ -383,6 +383,93 @@ pub fn fetch_task_manager_cdp(port: u16) -> (Vec<CdpTargetInfo>, HashMap<u32, St
     (targets_out, roles)
 }
 
+fn call_with_params(
+    stream: &mut TcpStream,
+    id: u32,
+    method: &str,
+    params_json: &str,
+) -> io::Result<serde_json::Value> {
+    ws_send(
+        stream,
+        &format!("{{\"id\":{id},\"method\":\"{method}\",\"params\":{params_json}}}"),
+    )?;
+    for _ in 0..MAX_MESSAGES_PER_CALL {
+        let text = ws_recv(stream)?;
+        let value: serde_json::Value =
+            serde_json::from_str(&text).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        if value.get("id").and_then(|v| v.as_u64()) == Some(u64::from(id)) {
+            return Ok(value);
+        }
+    }
+    Err(io::ErrorKind::TimedOut.into())
+}
+
+/// Triggers Chromium's non-destructive `moderate` memory pressure signal across the browser,
+/// GPU, and renderer processes, plus V8 JS heap compaction on live background pages.
+/// Strictly keeps tabs awake, WebSockets connected, and notifications working in real time.
+pub fn reclaim_browser_memory(port: u16, exclude_urls: &[String], include_foreground_gc: bool) {
+    if port == 0 {
+        return;
+    }
+    if let Ok(ver_json) = http_get_with_timeout(port, "/json/version", FAST_IO_TIMEOUT) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&ver_json) {
+            if let Some(ws_path) = val
+                .get("webSocketDebuggerUrl")
+                .and_then(|v| v.as_str())
+                .and_then(ws_path_from_url)
+            {
+                if let Ok(mut stream) = ws_open_with_timeout(port, ws_path, FAST_IO_TIMEOUT) {
+                    let _ = call_with_params(
+                        &mut stream,
+                        1,
+                        "Memory.simulatePressureNotification",
+                        "{\"level\":\"moderate\"}",
+                    );
+                }
+            }
+        }
+    }
+
+    let Ok(listing) = http_get_with_timeout(port, "/json", FAST_IO_TIMEOUT) else {
+        return;
+    };
+    let Ok(targets) = serde_json::from_str::<serde_json::Value>(&listing) else {
+        return;
+    };
+    let excluded: std::collections::HashSet<String> = exclude_urls
+        .iter()
+        .map(|u| normalize_target_url(u))
+        .collect();
+
+    let mut purged = 0usize;
+    for target in targets.as_array().into_iter().flatten() {
+        if purged >= 8 {
+            break;
+        }
+        if target.get("type").and_then(|v| v.as_str()) != Some("page") {
+            continue;
+        }
+        let url = target.get("url").and_then(|v| v.as_str()).unwrap_or("");
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            continue;
+        }
+        if !include_foreground_gc && excluded.contains(&normalize_target_url(url)) {
+            continue;
+        }
+        let Some(ws_path) = target
+            .get("webSocketDebuggerUrl")
+            .and_then(|v| v.as_str())
+            .and_then(ws_path_from_url)
+        else {
+            continue;
+        };
+        if let Ok(mut stream) = ws_open_with_timeout(port, ws_path, FAST_IO_TIMEOUT) {
+            let _ = call(&mut stream, 1, "Memory.forciblyPurgeJavaScriptMemory");
+            purged += 1;
+        }
+    }
+}
+
 pub fn close_cdp_target(port: u16, target_id: &str) -> Result<(), String> {
     if port == 0 {
         return Err("CDP debugging port unavailable.".to_string());

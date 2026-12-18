@@ -388,11 +388,19 @@ pub(crate) fn classify_chromium_process(
                 );
             }
             "zygote" => {
-                return (
-                    ProcessRole::Zygote,
-                    "Chromium Zygote".to_string(),
-                    "Sandboxed Process Spawner".to_string(),
-                );
+                // On Linux, CEF forks GPU, Renderer, and Utility processes from --type=zygote,
+                // so /proc/<pid>/cmdline keeps "--type=zygote" even after becoming a Renderer or
+                // GPU process. Always let Chromium's authoritative CDP role override "zygote".
+                let cdp_has_specific_role = cdp_role
+                    .map(|r| !r.is_empty() && !r.eq_ignore_ascii_case("zygote"))
+                    .unwrap_or(false);
+                if !cdp_has_specific_role {
+                    return (
+                        ProcessRole::Zygote,
+                        "Chromium Zygote".to_string(),
+                        "Sandboxed Process Spawner".to_string(),
+                    );
+                }
             }
             "broker" | "ppapi" => {
                 return (
@@ -442,11 +450,19 @@ pub(crate) fn classify_chromium_process(
                 );
             }
             "zygote" => {
-                return (
-                    ProcessRole::Zygote,
-                    "Chromium Zygote".to_string(),
-                    "Sandboxed Process Spawner".to_string(),
-                );
+                // On Linux, CEF forks GPU, Renderer, and Utility processes from --type=zygote,
+                // so /proc/<pid>/cmdline keeps "--type=zygote" even after becoming a Renderer or
+                // GPU process. Always let Chromium's authoritative CDP role override "zygote".
+                let cdp_has_specific_role = cdp_role
+                    .map(|r| !r.is_empty() && !r.eq_ignore_ascii_case("zygote"))
+                    .unwrap_or(false);
+                if !cdp_has_specific_role {
+                    return (
+                        ProcessRole::Zygote,
+                        "Chromium Zygote".to_string(),
+                        "Sandboxed Process Spawner".to_string(),
+                    );
+                }
             }
             other if !other.is_empty() => {
                 return (
@@ -622,8 +638,27 @@ fn snapshot_os_processes(
             .and_then(|n| n.to_str())
             .unwrap_or("ixo");
         let cdp_ty = cdp_roles.get(&pid).map(|s| s.as_str());
-        let (role, name, detail) =
+        let (mut role, mut name, mut detail) =
             classify_chromium_process(pid, root, &args, cdp_ty, exe_fallback);
+        // Fallback when a forked Linux zygote child wasn't in CDP processInfo yet:
+        // Chromium V8 pointer-compression renderers reserve a >256 GB virtual sandbox cage.
+        if role == ProcessRole::Zygote {
+            if let Ok(st) = fs::read_to_string(format!("/proc/{pid}/status")) {
+                let vmsize_kb = st
+                    .lines()
+                    .find_map(|l| {
+                        l.strip_prefix("VmSize:")
+                            .and_then(|v| v.split_whitespace().next())
+                            .and_then(|n| n.parse::<u64>().ok())
+                    })
+                    .unwrap_or(0);
+                if vmsize_kb >= 256 * 1024 * 1024 {
+                    role = ProcessRole::Renderer;
+                    name = "Renderer Process".to_string();
+                    detail = "Web Content (Blink / V8)".to_string();
+                }
+            }
+        }
 
         total_mem = total_mem.saturating_add(mem_bytes);
         total_cpu += cpu_percent;
@@ -847,8 +882,27 @@ fn snapshot_os_processes(
             .and_then(|n| n.to_str())
             .unwrap_or("ixo");
         let cdp_ty = cdp_roles.get(&pid).map(|s| s.as_str());
-        let (role, name, detail) =
+        let (mut role, mut name, mut detail) =
             classify_chromium_process(pid, root, &args, cdp_ty, exe_fallback);
+        // Fallback when a forked Linux zygote child wasn't in CDP processInfo yet:
+        // Chromium V8 pointer-compression renderers reserve a >256 GB virtual sandbox cage.
+        if role == ProcessRole::Zygote {
+            if let Ok(st) = fs::read_to_string(format!("/proc/{pid}/status")) {
+                let vmsize_kb = st
+                    .lines()
+                    .find_map(|l| {
+                        l.strip_prefix("VmSize:")
+                            .and_then(|v| v.split_whitespace().next())
+                            .and_then(|n| n.parse::<u64>().ok())
+                    })
+                    .unwrap_or(0);
+                if vmsize_kb >= 256 * 1024 * 1024 {
+                    role = ProcessRole::Renderer;
+                    name = "Renderer Process".to_string();
+                    detail = "Web Content (Blink / V8)".to_string();
+                }
+            }
+        }
         total_mem = total_mem.saturating_add(mem_bytes);
         total_cpu += cpu_percent;
         out.push(OsProcessInfo {
@@ -871,6 +925,41 @@ fn snapshot_os_processes(
     _cdp_roles: &std::collections::HashMap<u32, String>,
 ) -> (Vec<OsProcessInfo>, u64, f32) {
     (Vec::new(), 0, 0.0)
+}
+
+/// Gently releases clean/unreferenced working-set pages on Windows or malloc arena pages on
+/// Linux without suspending tabs, WebSockets, or background notifications.
+pub fn trim_os_working_sets() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+        use windows::Win32::System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
+        };
+        let (tree, _) = windows_descendant_tree();
+        for (pid, _, _) in tree {
+            unsafe {
+                if let Ok(handle) = OpenProcess(
+                    PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION,
+                    false,
+                    pid,
+                ) {
+                    let _ = K32EmptyWorkingSet(handle);
+                    let _ = CloseHandle(handle);
+                }
+            }
+        }
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        extern "C" {
+            fn malloc_trim(pad: usize) -> std::os::raw::c_int;
+        }
+        unsafe {
+            let _ = malloc_trim(0);
+        }
+    }
 }
 
 /// Captures a 100% real snapshot of all OS processes in Ixo's process tree and all live
@@ -988,6 +1077,28 @@ mod tests {
         // Windows/CDP fallback when cmdline args are empty
         let (role, name, _) =
             classify_chromium_process(300, 100, &[], Some("GPU"), "ixo.exe");
+        assert_eq!(role, ProcessRole::Gpu);
+        assert_eq!(name, "GPU Process");
+
+        // Linux forked zygote children retain --type=zygote in /proc/<pid>/cmdline;
+        // Chromium's CDP role must override "zygote" so GPU/Renderers show their true role.
+        let (role, name, _) = classify_chromium_process(
+            401,
+            100,
+            &["ixo".into(), "--type=zygote".into()],
+            Some("renderer"),
+            "ixo",
+        );
+        assert_eq!(role, ProcessRole::Renderer);
+        assert_eq!(name, "Renderer Process");
+
+        let (role, name, _) = classify_chromium_process(
+            402,
+            100,
+            &["ixo".into(), "--type=zygote".into()],
+            Some("GPU"),
+            "ixo",
+        );
         assert_eq!(role, ProcessRole::Gpu);
         assert_eq!(name, "GPU Process");
     }

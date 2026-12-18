@@ -536,6 +536,7 @@ impl IxoApp {
                 Task::none()
             }
             Message::CloseTab(id) => {
+                crate::ui::viewport::evict_gpu_tab(id);
                 if let Some(t) = self.tabs.get_tab(id) {
                     if !is_internal_page(&t.url) && !t.url.is_empty() {
                         self.closed_tabs.push(t.url.clone());

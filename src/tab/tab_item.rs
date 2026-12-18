@@ -140,6 +140,7 @@ impl Tab {
         self.can_go_back = false;
         self.can_go_forward = false;
         self.webview = None;
+        crate::ui::viewport::evict_gpu_tab(self.id);
     }
 
     pub fn is_sleeping(&self) -> bool {

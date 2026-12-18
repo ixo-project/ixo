@@ -786,6 +786,7 @@ impl IxoApp {
                     }
                 }
                 crate::ui::app::trim_process_heap();
+                self.spawn_background_memory_reclaim(true);
                 let after = crate::engine::process_tree_memory_bytes();
                 self.cached_process_ram_bytes = after;
                 let reclaimed_mb = before.saturating_sub(after) / (1024 * 1024);

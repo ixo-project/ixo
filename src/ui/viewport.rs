@@ -202,6 +202,31 @@ fn dmabuf_key_for(accel: &AcceleratedFrame, format: wgpu::TextureFormat) -> Opti
     }
 }
 
+static PENDING_GPU_EVICTIONS: std::sync::OnceLock<std::sync::Mutex<Vec<u64>>> =
+    std::sync::OnceLock::new();
+
+/// Schedules immediate release of GPU textures / Linux DMA-BUF ring slots for a closed,
+/// sleeping, or hidden tab so Ixo Browser Core never holds stale VRAM/RAM buffers.
+pub fn evict_gpu_tab(tab_id: u64) {
+    let list = PENDING_GPU_EVICTIONS.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+    if let Ok(mut guard) = list.lock() {
+        if !guard.contains(&tab_id) {
+            guard.push(tab_id);
+        }
+    }
+}
+
+fn drain_gpu_evictions(tabs: &mut HashMap<u64, TabGpuEntry>) {
+    let Some(list) = PENDING_GPU_EVICTIONS.get() else {
+        return;
+    };
+    if let Ok(mut guard) = list.try_lock() {
+        for id in guard.drain(..) {
+            tabs.remove(&id);
+        }
+    }
+}
+
 struct TabGpuEntry {
     texture: wgpu::Texture,
     uniform_buf: wgpu::Buffer,
@@ -427,6 +452,7 @@ impl CefGpuPipeline {
         vp_size: (f32, f32),
         fb_arc: &Arc<Mutex<FrameBuffer>>,
     ) {
+        drain_gpu_evictions(&mut self.tabs);
         let zero_copy = crate::engine::is_zero_copy_gpu_enabled();
         let slide_px = workspace_slide_offset_px();
         let Ok(mut fb) = fb_arc.lock() else {
@@ -543,7 +569,7 @@ impl CefGpuPipeline {
                                 });
                                 if existing.tex_size != (w, h) {
                                     existing.dmabuf_ring.clear();
-                                } else if existing.dmabuf_ring.len() >= 24 {
+                                } else if existing.dmabuf_ring.len() >= 12 {
                                     // Evict least-recently-used buffer at index 0.
                                     existing.dmabuf_ring.remove(0);
                                 }

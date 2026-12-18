@@ -3,10 +3,11 @@ mod efficiency;
 mod page_icon;
 mod screen_share;
 pub mod widevine;
-pub use cdp_mem::{close_cdp_target, normalize_target_url, CdpTargetInfo};
+pub use cdp_mem::{close_cdp_target, normalize_target_url, reclaim_browser_memory, CdpTargetInfo};
 pub use efficiency::{
     process_tree_memory_bytes, set_efficiency_mode, snapshot_task_manager,
-    terminate_child_process, OsProcessInfo, ProcessRole, TaskManagerSnapshot,
+    terminate_child_process, trim_os_working_sets, OsProcessInfo, ProcessRole,
+    TaskManagerSnapshot,
 };
 #[cfg(windows)]
 mod win_toast;
@@ -799,9 +800,10 @@ wrap_app! {
                 }
                 cmd.append_switch(Some(&CefString::from("process-per-site")));
                 cmd.append_switch(Some(&CefString::from("disable-field-trial-config")));
+                let eco_startup = cfg.performance.eco_mode;
                 cmd.append_switch_with_value(
                     Some(&CefString::from("renderer-process-limit")),
-                    Some(&CefString::from("4")),
+                    Some(&CefString::from(if eco_startup { "2" } else { "3" })),
                 );
                 cmd.append_switch_with_value(
                     Some(&CefString::from("disk-cache-size")),
@@ -812,8 +814,24 @@ wrap_app! {
                     Some(&CefString::from("16777216")),
                 );
                 cmd.append_switch_with_value(
+                    Some(&CefString::from("gpu-program-cache-size-kb")),
+                    Some(&CefString::from("8192")),
+                );
+                cmd.append_switch_with_value(
+                    Some(&CefString::from("num-raster-threads")),
+                    Some(&CefString::from("2")),
+                );
+                cmd.append_switch_with_value(
+                    Some(&CefString::from("force-gpu-mem-available-mb")),
+                    Some(&CefString::from(if eco_startup { "128" } else { "192" })),
+                );
+                cmd.append_switch_with_value(
                     Some(&CefString::from("js-flags")),
-                    Some(&CefString::from("--max-old-space-size=512")),
+                    Some(&CefString::from(if eco_startup {
+                        "--max-old-space-size=256 --optimize-for-size"
+                    } else {
+                        "--max-old-space-size=320 --optimize-for-size"
+                    })),
                 );
                 let chrome_extensions = crate::browser::extensions::chrome_load_paths();
                 if chrome_extensions.is_empty() {
