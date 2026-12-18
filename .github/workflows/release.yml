@@ -8,6 +8,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: ixo-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
   IXO_RELEASE_BUILD: "1"
@@ -42,12 +46,12 @@ jobs:
           sudo apt-get install -y \
             libxkbcommon-dev libwayland-dev libvulkan-dev \
             libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 \
-            libcups2 libdrm2 libgbm1 dpkg-dev \
+            libcups2 libdrm2 libgbm1 dpkg-dev rpm \
             libasound2t64 || \
           sudo apt-get install -y \
             libxkbcommon-dev libwayland-dev libvulkan-dev \
             libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 \
-            libcups2 libdrm2 libgbm1 dpkg-dev libasound2
+            libcups2 libdrm2 libgbm1 dpkg-dev rpm libasound2
 
       - name: Cache Cargo & CEF SDK
         uses: actions/cache@v4
@@ -75,6 +79,10 @@ jobs:
           cargo check --locked
           cargo test --locked
 
+      - name: Verify package manifest generator
+        if: runner.os == 'Linux'
+        run: python3 scripts/generate-pkg-manifests.py --self-test
+
       - name: Build clean-room release binary
         run: cargo build --release --locked
 
@@ -88,7 +96,7 @@ jobs:
             exit 1
           fi
 
-      - name: Package Linux installers (.tar.gz & .deb)
+      - name: Package Linux installers (.tar.gz, .deb & .rpm)
         if: runner.os == 'Linux'
         run: |
           chmod +x packaging/linux/build-linux-packages.sh
@@ -129,27 +137,43 @@ jobs:
             dist/macos/*
 
   github-release:
-    name: Publish GitHub Release & SHA256SUMS
+    name: Publish GitHub Release, SHA256SUMS & Flat APT Repo
     needs: build-and-test
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      HAS_AUR_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY != '' }}
+      HAS_WINGET_TOKEN: ${{ secrets.WINGET_TOKEN != '' }}
+      HAS_BREW_TAP: ${{ secrets.HOMEBREW_TAP_TOKEN != '' && vars.HOMEBREW_TAP_REPO != '' }}
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install APT metadata tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev apt-utils
+
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-artifacts
           merge-multiple: true
 
-      - name: Flatten artifacts, SHA256SUMS.txt & latest.json
+      - name: Flatten artifacts, SHA256SUMS.txt, latest.json & flat APT repo
         env:
           TAG_NAME: ${{ github.ref_name }}
           REPO_NAME: ${{ github.repository }}
+          REPO_GPG_PRIVATE_KEY: ${{ secrets.REPO_GPG_PRIVATE_KEY }}
+          REPO_GPG_PASSPHRASE: ${{ secrets.REPO_GPG_PASSPHRASE }}
         run: |
-          mkdir -p release-flat
+          mkdir -p release-flat publish-inputs
           find release-artifacts -type f -exec cp -v {} release-flat/ \;
           cd release-flat
+
+          # 1. Compute checksums & auto-updater manifest strictly over installer binaries
           sha256sum * > SHA256SUMS.txt
           python3 - << 'PY'
           import datetime, hashlib, json, os, pathlib
@@ -158,10 +182,20 @@ jobs:
           repo = os.environ["REPO_NAME"]
           version = tag[1:] if tag.startswith("v") else tag
           base = f"https://github.com/{repo}/releases/download/{tag}"
+          skip = {
+              "SHA256SUMS.txt",
+              "latest.json",
+              "Packages",
+              "Packages.gz",
+              "Release",
+              "Release.gpg",
+              "InRelease",
+              "ixo.repo",
+          }
 
           assets = []
           for p in sorted(pathlib.Path(".").iterdir()):
-              if not p.is_file() or p.name in ("SHA256SUMS.txt", "latest.json"):
+              if not p.is_file() or p.name in skip:
                   continue
               h = hashlib.sha256()
               with p.open("rb") as f:
@@ -183,8 +217,48 @@ jobs:
           }
           pathlib.Path("latest.json").write_text(json.dumps(manifest, indent=2) + "\n")
           PY
+
+          # Stage checksums & RPM for downstream repo publishers
+          cp SHA256SUMS.txt ../publish-inputs/
+          cp *.rpm ../publish-inputs/ 2>/dev/null || true
+
+          # 2. Build flat APT repository metadata served directly from releases/latest/download/
+          if ls *.deb >/dev/null 2>&1; then
+            dpkg-scanpackages --multiversion . > Packages
+            gzip -9kf Packages
+            apt-ftparchive \
+              -o APT::FTPArchive::Release::Origin="Ixo" \
+              -o APT::FTPArchive::Release::Label="Ixo Browser" \
+              -o APT::FTPArchive::Release::Suite="stable" \
+              -o APT::FTPArchive::Release::Codename="stable" \
+              -o APT::FTPArchive::Release::Architectures="amd64" \
+              release . > Release
+
+            if [[ -n "${REPO_GPG_PRIVATE_KEY:-}" ]]; then
+              echo "$REPO_GPG_PRIVATE_KEY" | gpg --batch --import
+              KEY_ID="$(gpg --list-secret-keys --with-colons | awk -F: '/^sec:/ {print $5; exit}')"
+              GPG_OPTS=(--batch --yes --pinentry-mode loopback --default-key "$KEY_ID")
+              if [[ -n "${REPO_GPG_PASSPHRASE:-}" ]]; then
+                GPG_OPTS+=(--passphrase "$REPO_GPG_PASSPHRASE")
+              fi
+              gpg "${GPG_OPTS[@]}" --armor --detach-sign -o Release.gpg Release
+              gpg "${GPG_OPTS[@]}" --clearsign -o InRelease Release
+              gpg --armor --export "$KEY_ID" > ixo-archive-keyring.asc
+            fi
+          fi
+
+          # Include ready-to-use DNF .repo descriptor
+          cp ../packaging/linux/ixo.repo ./ixo.repo
+
           cat SHA256SUMS.txt
           cat latest.json
+
+      - name: Upload downstream publisher inputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-publish-inputs
+          path: publish-inputs/*
+          retention-days: 1
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -192,3 +266,204 @@ jobs:
           files: release-flat/*
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, 'beta') || contains(github.ref_name, 'alpha') }}
+
+  publish-manifests:
+    name: Update Package Manifests (Scoop, Homebrew, Nix, AUR, WinGet)
+    needs: github-release
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      HAS_AUR_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY != '' }}
+      HAS_WINGET_TOKEN: ${{ secrets.WINGET_TOKEN != '' }}
+      HAS_BREW_TAP: ${{ secrets.HOMEBREW_TAP_TOKEN != '' && vars.HOMEBREW_TAP_REPO != '' }}
+    steps:
+      - name: Checkout main branch
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Download release checksums
+        uses: actions/download-artifact@v4
+        with:
+          name: release-publish-inputs
+          path: publish-inputs
+
+      - name: Generate Scoop, Homebrew, Nix, AUR & WinGet manifests
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          REPO_NAME: ${{ github.repository }}
+        run: |
+          VERSION="${TAG_NAME#v}"
+          python3 scripts/generate-pkg-manifests.py \
+            --version "$VERSION" \
+            --repo "$REPO_NAME" \
+            --checksums publish-inputs/SHA256SUMS.txt \
+            --out-root .
+
+      - name: Upload generated package manifests artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-manifests-${{ github.ref_name }}
+          path: |
+            bucket/ixo.json
+            Casks/ixo.rb
+            packaging/nix/release.json
+            packaging/aur/PKGBUILD
+            packaging/aur/.SRCINFO
+            packaging/aur/ixo-bin.install
+            packaging/winget/**
+
+      - name: Commit updated manifests to main (Scoop / Homebrew / Nix / AUR / WinGet)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bucket/ixo.json Casks/ixo.rb packaging/nix/release.json \
+                  packaging/aur/PKGBUILD packaging/aur/.SRCINFO packaging/winget/
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(pkg): update package manifests for ${{ github.ref_name }} [skip ci]"
+            git push origin HEAD:main || echo "::warning::Could not auto-push manifest commit; use the uploaded package-manifests artifact."
+          else
+            echo "Manifests already up to date."
+          fi
+
+      - name: Publish to Arch AUR (ixo-bin)
+        if: ${{ env.HAS_AUR_KEY == 'true' }}
+        continue-on-error: true
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          AUR_USERNAME: ${{ secrets.AUR_USERNAME }}
+          AUR_EMAIL: ${{ secrets.AUR_EMAIL }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
+          chmod 600 ~/.ssh/aur
+          ssh-keyscan -H aur.archlinux.org >> ~/.ssh/known_hosts
+          cat > ~/.ssh/config << 'EOF'
+          Host aur.archlinux.org
+            IdentityFile ~/.ssh/aur
+            User aur
+          EOF
+          git clone ssh://aur@aur.archlinux.org/ixo-bin.git aur-repo
+          cp packaging/aur/PKGBUILD packaging/aur/.SRCINFO packaging/aur/ixo-bin.install aur-repo/
+          cd aur-repo
+          git config user.name "${AUR_USERNAME:-Sho}"
+          git config user.email "${AUR_EMAIL:-sho@ixo.dev}"
+          git add PKGBUILD .SRCINFO ixo-bin.install
+          if ! git diff --cached --quiet; then
+            git commit -m "Update ixo-bin to ${{ github.ref_name }}"
+            git push origin master
+          fi
+
+      - name: Publish to Windows WinGet Community Repository
+        if: ${{ env.HAS_WINGET_TOKEN == 'true' }}
+        continue-on-error: true
+        uses: vedantmgoyal9/winget-releaser@v4
+        with:
+          identifier: Ixo.Browser
+          installers-regex: '^Ixo-Setup-.*-x64\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}
+
+      - name: Sync external Homebrew Tap (optional)
+        if: ${{ env.HAS_BREW_TAP == 'true' }}
+        continue-on-error: true
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO }}
+        run: |
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/${TAP_REPO}.git" tap-repo
+          mkdir -p tap-repo/Casks
+          cp Casks/ixo.rb tap-repo/Casks/ixo.rb
+          cd tap-repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/ixo.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "ixo ${{ github.ref_name }}"
+            git push
+          fi
+
+  publish-dnf-pages:
+    name: Deploy DNF/RPM Metadata Repository (GitHub Pages)
+    needs: github-release
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built RPM
+        uses: actions/download-artifact@v4
+        with:
+          name: release-publish-inputs
+          path: publish-inputs
+
+      - name: Generate DNF repodata pointing to GitHub Releases CDN
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          REPO_NAME: ${{ github.repository }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y createrepo-c
+          mkdir -p rpm-src pages-out/rpm
+          cp publish-inputs/*.rpm rpm-src/
+          createrepo_c \
+            --baseurl "https://github.com/${REPO_NAME}/releases/download/${TAG_NAME}/" \
+            rpm-src/
+          cp -r rpm-src/repodata pages-out/rpm/
+          cp packaging/linux/ixo.repo pages-out/rpm/ixo.repo
+          cat > pages-out/index.html << EOF
+          <!doctype html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8" />
+            <title>Ixo Browser Package Repository</title>
+            <style>
+              body { font-family: system-ui, sans-serif; background: #0d1016; color: #e5e7eb; max-width: 760px; margin: 48px auto; padding: 0 20px; line-height: 1.6; }
+              h1 { color: #f97316; }
+              pre { background: #161b24; border: 1px solid #262e3d; padding: 14px; border-radius: 8px; overflow-x: auto; }
+              a { color: #fb923c; }
+            </style>
+          </head>
+          <body>
+            <h1>Ixo Browser — Package Repository (${TAG_NAME})</h1>
+            <p>Official lightweight metadata repository for <a href="https://github.com/${REPO_NAME}">Ixo Browser</a>.</p>
+            <h2>Fedora / RHEL / openSUSE (DNF)</h2>
+            <pre>sudo curl -fsSL https://ryhndastra.github.io/ixo/rpm/ixo.repo -o /etc/yum.repos.d/ixo.repo
+          sudo dnf install ixo</pre>
+            <h2>Debian / Ubuntu / Linux Mint (APT)</h2>
+            <pre>echo "deb [arch=amd64 trusted=yes] https://github.com/${REPO_NAME}/releases/latest/download/ ./" | sudo tee /etc/apt/sources.list.d/ixo.list
+          sudo apt update &amp;&amp; sudo apt install ixo</pre>
+            <h2>Nix / NixOS</h2>
+            <pre>nix run github:${REPO_NAME}</pre>
+            <h2>Windows (Scoop)</h2>
+            <pre>scoop bucket add ixo https://github.com/${REPO_NAME}.git
+          scoop install ixo/ixo</pre>
+            <h2>macOS (Homebrew)</h2>
+            <pre>brew tap ryhndastra/ixo https://github.com/${REPO_NAME}.git
+          brew install --cask --no-quarantine ryhndastra/ixo/ixo</pre>
+          </body>
+          </html>
+          EOF
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: pages-out
+
+      - name: Deploy DNF repository to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

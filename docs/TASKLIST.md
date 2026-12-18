@@ -350,3 +350,16 @@
 - [x] **25.4 — Post-Update `ixo://whats-new` Page & Ixo Night Owl Mascot**
   - [x] Embed lightweight `assets/mascot_owl.jpg` (14 KB, lazily decoded) and build native Rust `ixo://whats-new` highlights page (0 MB CEF RAM)
   - [x] Track `last_seen_version` in `GeneralConfig` so `ixo://whats-new` opens strictly once on startup AFTER restarting into a newer version (never mid-session while browsing, never interrupting fresh-install Onboarding)
+
+---
+
+### Phase 26: Native HTML5 Drag-and-Drop & Multi-OS Package Manager Distribution
+> **Goal:** Complete CEF OSR in-page HTML5 drag-and-drop with lifted ghost previews (0 bytes idle RAM) and 100% free automated package distribution across Linux (`apt`, `dnf`, `AUR`, `Nix`), Windows (`Scoop`, `WinGet`), and macOS (`Homebrew`).
+
+- [x] **26.1 — CEF OSR HTML5 In-Page Drag-and-Drop & Lifted Ghost Preview**
+  - [x] Implement `RenderHandler::start_dragging` & `update_drag_cursor`, full `drag_target_*` → `drag_source_*` ordering, Escape/blur/tab-hide cancellation, and outside-bounds mouse release handling (`src/engine/mod.rs`, `src/ui/viewport.rs`)
+  - [x] Extract `DragData::image()` RGBA bitmap + `image_hotspot()` (capped at `560×360`, ~86% translucency, text/link pill fallback) and render a mouse-transparent floating preview overlay freed immediately on drop (`src/ui/app.rs`, `src/ui/overlays.rs`, `src/ui/update_events.rs`)
+- [x] **26.2 — Cross-Platform Public Package Repositories & Automated CI Publishing**
+  - [x] Build stdlib manifest generator `scripts/generate-pkg-manifests.py` with `--self-test` producing SHA-256-verified manifests for Arch AUR (`packaging/aur/`), Nix (`packaging/nix/release.json` + root `flake.nix`), Windows Scoop (`bucket/ixo.json`), Windows WinGet v1.6.0 (`packaging/winget/`), and macOS Homebrew Cask (`Casks/ixo.rb`)
+  - [x] Upgrade `.github/workflows/release.yml` with `concurrency` cancellation, flat APT repo generation (`Packages`, `Packages.gz`, `Release`), DNF/RPM `createrepo_c --baseurl` GitHub Pages deployment (`packaging/linux/ixo.repo`), auto-commit manifest sync, and optional AUR/WinGet/Homebrew Tap publishing
+  - [x] Document package installation & 1-time maintainer setup in `README.md` and `docs/DISTRIBUTION.md`
