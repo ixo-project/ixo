@@ -785,7 +785,7 @@ wrap_app! {
                     cmd.append_switch_with_value(
                         Some(&CefString::from("disable-features")),
                         Some(&CefString::from(
-                            "VaapiVideoDecoder,VaapiVideoEncoder,VaapiIgnoreDriverChecks,BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations,FedCm",
+                            "VaapiVideoDecoder,VaapiVideoEncoder,VaapiIgnoreDriverChecks,BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations,FedCm,LiveCaption,LiveCaptionMultiLanguage,GlobalMediaControls,LensOverlay,TabOrganization,HistoryEmbeddings,ReadingList,ShoppingList",
                         )),
                     );
                 }
@@ -794,7 +794,7 @@ wrap_app! {
                     cmd.append_switch_with_value(
                         Some(&CefString::from("disable-features")),
                         Some(&CefString::from(
-                            "BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations,FedCm",
+                            "BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations,FedCm,LiveCaption,LiveCaptionMultiLanguage,GlobalMediaControls,LensOverlay,TabOrganization,HistoryEmbeddings,ReadingList,ShoppingList",
                         )),
                     );
                 }
@@ -803,7 +803,7 @@ wrap_app! {
                 let eco_startup = cfg.performance.eco_mode;
                 cmd.append_switch_with_value(
                     Some(&CefString::from("renderer-process-limit")),
-                    Some(&CefString::from(if eco_startup { "2" } else { "3" })),
+                    Some(&CefString::from(if eco_startup { "1" } else { "2" })),
                 );
                 cmd.append_switch_with_value(
                     Some(&CefString::from("disk-cache-size")),
@@ -823,7 +823,7 @@ wrap_app! {
                 );
                 cmd.append_switch_with_value(
                     Some(&CefString::from("force-gpu-mem-available-mb")),
-                    Some(&CefString::from(if eco_startup { "128" } else { "192" })),
+                    Some(&CefString::from(if eco_startup { "96" } else { "160" })),
                 );
                 cmd.append_switch_with_value(
                     Some(&CefString::from("js-flags")),

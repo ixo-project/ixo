@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 
-const POLL_INTERVAL: Duration = Duration::from_secs(5);
+const POLL_INTERVAL: Duration = Duration::from_secs(15);
 const IO_TIMEOUT: Duration = Duration::from_millis(1500);
 const FAST_IO_TIMEOUT: Duration = Duration::from_millis(400);
 const MAX_FRAME_BYTES: u64 = 1 << 20;
@@ -192,6 +192,7 @@ fn page_heap_bytes(port: u16, ws_path: &str) -> io::Result<u64> {
     let mut stream = ws_open(port, ws_path)?;
     call(&mut stream, 1, "Performance.enable")?;
     let reply = call(&mut stream, 2, "Performance.getMetrics")?;
+    let _ = call(&mut stream, 3, "Performance.disable");
     let metrics = reply
         .pointer("/result/metrics")
         .and_then(|m| m.as_array())
@@ -244,6 +245,7 @@ fn page_heap_bytes_with_timeout(port: u16, ws_path: &str, timeout: Duration) -> 
     let mut stream = ws_open_with_timeout(port, ws_path, timeout)?;
     call(&mut stream, 1, "Performance.enable")?;
     let reply = call(&mut stream, 2, "Performance.getMetrics")?;
+    let _ = call(&mut stream, 3, "Performance.disable");
     let metrics = reply
         .pointer("/result/metrics")
         .and_then(|m| m.as_array())

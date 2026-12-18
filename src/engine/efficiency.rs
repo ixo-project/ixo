@@ -438,7 +438,50 @@ pub(crate) fn classify_chromium_process(
     }
 
     if let Some(role) = cdp_role {
-        match role.to_ascii_lowercase().as_str() {
+        let lower = role.to_ascii_lowercase();
+        if lower.contains("networkservice") {
+            return (
+                ProcessRole::NetworkService,
+                "Network Service".to_string(),
+                "HTTP, TLS, DNS & Content Shield".to_string(),
+            );
+        }
+        if lower.contains("audioservice") {
+            return (
+                ProcessRole::AudioService,
+                "Audio Service".to_string(),
+                "Web Audio & Media Output".to_string(),
+            );
+        }
+        if lower.contains("storageservice") {
+            return (
+                ProcessRole::StorageService,
+                "Storage Service".to_string(),
+                "IndexedDB, Cache & Site Storage".to_string(),
+            );
+        }
+        if lower.contains("videocapture") {
+            return (
+                ProcessRole::Utility,
+                "Video Capture Service".to_string(),
+                "Camera & Screen Capture".to_string(),
+            );
+        }
+        if lower.contains("cdmservice") || lower.contains("mediafoundation") {
+            return (
+                ProcessRole::Utility,
+                "Media / DRM Service".to_string(),
+                "Content Decryption Module".to_string(),
+            );
+        }
+        if lower.contains("datadecoder") {
+            return (
+                ProcessRole::Utility,
+                "Data Decoder Service".to_string(),
+                "Sandboxed Image & JSON Decoder".to_string(),
+            );
+        }
+        match lower.as_str() {
             "browser" => {
                 return (
                     ProcessRole::BrowserMain,
@@ -468,21 +511,21 @@ pub(crate) fn classify_chromium_process(
                 );
             }
             "zygote" => {
-                // On Linux, CEF forks GPU, Renderer, and Utility processes from --type=zygote,
-                // so /proc/<pid>/cmdline keeps "--type=zygote" even after becoming a Renderer or
-                // GPU process. Always let Chromium's authoritative CDP role override "zygote".
-                let cdp_has_specific_role = cdp_role
-                    .map(|r| !r.is_empty() && !r.eq_ignore_ascii_case("zygote"))
-                    .unwrap_or(false);
-                if !cdp_has_specific_role {
-                    return (
-                        ProcessRole::Zygote,
-                        "Chromium Zygote".to_string(),
-                        "Sandboxed Process Spawner".to_string(),
-                    );
-                }
+                return (
+                    ProcessRole::Zygote,
+                    "Chromium Zygote".to_string(),
+                    "Sandboxed Process Spawner".to_string(),
+                );
             }
             other if !other.is_empty() => {
+                if other.contains("mojom.") {
+                    let short = role.rsplit('.').next().unwrap_or(role);
+                    return (
+                        ProcessRole::Utility,
+                        format!("Utility · {short}"),
+                        role.to_string(),
+                    );
+                }
                 return (
                     ProcessRole::Subprocess,
                     format!("Chromium ({other})"),
@@ -1127,6 +1170,16 @@ mod tests {
         );
         assert_eq!(role, ProcessRole::Gpu);
         assert_eq!(name, "GPU Process");
+
+        let (role, name, _) = classify_chromium_process(
+            403,
+            100,
+            &["ixo".into(), "--type=zygote".into()],
+            Some("storage.mojom.StorageService"),
+            "ixo",
+        );
+        assert_eq!(role, ProcessRole::StorageService);
+        assert_eq!(name, "Storage Service");
     }
 
     #[test]
