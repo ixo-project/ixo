@@ -9,16 +9,17 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.3.4</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
+  <strong>Status:</strong> <code>v1.3.5</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
 </p>
 
 ---
 
-## What's New in v1.3.4
+## What's New in v1.3.5
 
-- **HTML5 In-Page Drag-and-Drop with Lifted Ghost Preview:** Implemented native CEF OSR `start_dragging` / `update_drag_cursor` lifecycle plus a translucent lifted card preview under the cursor (0 bytes idle RAM), Escape/blur cancellation, and outside-bounds mouse release handling so sortable lists, Kanban cards, and draggable items work smoothly across all web apps.
-- **Public Package Manager Distribution (100% Free & Automated):** Added automated GitHub Actions publishing for **APT** (Debian/Ubuntu/Mint flat repo), **DNF/RPM** (Fedora/RHEL via GitHub Pages `xml:base`), **Nix/NixOS** (`flake.nix`), **Arch AUR** (`ixo-bin` PKGBUILD + `.SRCINFO`), **Windows Scoop** (`bucket/ixo.json`), **Windows WinGet** (Schema 1.6.0 manifests), and **macOS Homebrew Cask** (`Casks/ixo.rb`), plus CI `concurrency` cancellation.
-- **Includes all `v1.3.3` & `v1.3.2` improvements:** Notification-safe `HeapProfiler.collectGarbage` idle reclaim, 35–40% lower RAM across all 3 OSes, accurate Windows `PrivateWorkingSetSize`, and built-in Ixo Task Manager (`Shift+Esc`).
+- **Fullscreen Tab-Switch Fix:** Switching tabs with `Alt+1..9` (or any other way) while a video is fullscreen now exits that video's fullscreen and restores the topbar and sidebar.
+- **Ixo Identity in Media Controls:** Linux MPRIS media widgets (KDE, GNOME, Hyprland) show Ixo's name and icon instead of Chromium (`CHROME_DESKTOP=ixo.desktop` + rebranded CEF locale product name via `scripts/rebrand-cef-locales.py`).
+- **Fewer Background Wake-ups:** The per-tab JS heap poller re-measures hidden tabs every 60 s instead of every 15 s, so always-on apps like WhatsApp Web are not woken just to be measured.
+- **Includes all `v1.3.4` improvements:** HTML5 in-page drag-and-drop, public package manager distribution, safe idle reclaim and the built-in Ixo Task Manager (`Shift+Esc`).
 
 > See [GitHub Releases](https://github.com/ryhndastra/ixo/releases) for full version-by-version changelogs.
 

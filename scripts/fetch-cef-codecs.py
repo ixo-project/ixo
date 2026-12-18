@@ -129,6 +129,14 @@ def extract_tar_bz2(archive: Path, dest_dir: Path) -> None:
             tf.extractall(dest_dir)
 
 
+def rebrand_locales(target_dir: Path) -> None:
+    """Shows "Ixo" instead of "Chromium" in OS integrations (media session, audio mixer)."""
+    script = Path(__file__).resolve().parent / "rebrand-cef-locales.py"
+    if not script.exists():
+        return
+    subprocess.check_call([sys.executable, "-I", str(script), str(target_dir)])
+
+
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
     cef_root = Path(os.environ.get("CEF_PATH") or (repo_root / ".cef-sdk"))
@@ -148,6 +156,7 @@ def main() -> int:
     if marker_file.exists() and marker_file.read_text(encoding="utf-8") == expected_marker:
         if (target_dir / "archive.json").exists():
             print(f"[cef-codecs] Already installed and verified: {target_dir}")
+            rebrand_locales(target_dir)
             return 0
 
     version_dir.mkdir(parents=True, exist_ok=True)
@@ -195,6 +204,7 @@ def main() -> int:
         shutil.move(str(staged_dir), str(target_dir))
 
     print(f"[cef-codecs] Installed proprietary-codecs CEF to {target_dir}")
+    rebrand_locales(target_dir)
     return 0
 
 

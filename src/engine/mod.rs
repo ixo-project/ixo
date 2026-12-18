@@ -3,7 +3,10 @@ mod efficiency;
 mod page_icon;
 mod screen_share;
 pub mod widevine;
-pub use cdp_mem::{close_cdp_target, normalize_target_url, reclaim_browser_memory, CdpTargetInfo};
+pub use cdp_mem::{
+    close_cdp_target, normalize_target_url, reclaim_browser_memory, set_foreground_urls,
+    CdpTargetInfo,
+};
 pub use efficiency::{
     process_tree_memory_bytes, set_efficiency_mode, snapshot_task_manager,
     terminate_child_process, trim_os_working_sets, OsProcessInfo, ProcessRole,
@@ -673,6 +676,13 @@ pub fn init_platform_env() {
         // even on KDE Plasma where gtk-overlay-scrolling defaults to 0.
         if std::env::var_os("GTK_OVERLAY_SCROLLING").is_none() {
             std::env::set_var("GTK_OVERLAY_SCROLLING", "1");
+        }
+        // Chromium's MPRIS media session (KDE/GNOME/Hyprland media widgets) reads
+        // $CHROME_DESKTOP for its `DesktopEntry` and otherwise falls back to
+        // "chromium-browser", which makes shells show the Chromium name and logo for
+        // YouTube/Spotify playback. Point it at Ixo's own desktop file (Icon=ixo).
+        if std::env::var_os("CHROME_DESKTOP").is_none() {
+            std::env::set_var("CHROME_DESKTOP", "ixo.desktop");
         }
         // On Wayland, winit already paces RedrawRequested to the compositor's exact
         // wl_surface::frame VSync callback via pre_present_notify(). Keeping wgpu in

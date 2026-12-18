@@ -83,6 +83,10 @@ jobs:
         if: runner.os == 'Linux'
         run: python3 scripts/generate-pkg-manifests.py --self-test
 
+      - name: Verify CEF locale rebrand tool
+        if: runner.os == 'Linux'
+        run: python3 scripts/rebrand-cef-locales.py --self-test
+
       - name: Build clean-room release binary
         run: cargo build --release --locked
 
