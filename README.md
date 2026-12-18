@@ -9,17 +9,16 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.3.1</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
+  <strong>Status:</strong> <code>v1.3.2</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
 </p>
 
 ---
 
-## What's New in v1.3.1
+## What's New in v1.3.2
 
-- **Built-in Ixo Task Manager (`Shift+Esc`):** Launch from the Memory & Eco popover (**Task Manager · See All Usages**) or `Ctrl+K` to inspect 100% real kernel OS processes (PID, live CPU%, Linux PSS / Windows Working Set / macOS RSS) alongside every open tab and live Web Panel with expandable subframes & workers and interactive right-click controls (*Switch*, *Hibernate*, *Reload*, *End Tab*, *End Process*).
-- **Windows Fullscreen Taskbar Fix:** Fixed exiting fullscreen video from a maximized borderless window leaving a dark bar behind the Windows 11 translucent taskbar.
-- **Settings Default Browser Polish:** When Ixo is already your default browser, the redundant `Make Default` button is replaced with the Night Owl mascot confirmation (`Ixo is your default browser. Good choice.`).
-- **Built-in Auto-Updater & Night Owl `ixo://whats-new`:** Chrome-style SHA-256 verified background updates (`latest.json` + `SHA256SUMS.txt`), 0 MB idle RAM checks, editorial post-update What's New page, workspace accent persistence, and drag-across-divider pinned tabs.
+- **Major Memory Optimization Across Linux, Windows & macOS:** Switched `adblock-rust` to `NetworkOnly` rules, capped Linux `glibc` arena & `128 KB` mmap threshold, enabled V8 `--optimize-for-size` + tighter renderer/GPU pooling (`max_active_tabs = 3` preserved), evicted hidden/sleeping GPU buffers immediately, added non-destructive automatic idle memory reclaim (WebSockets & notifications stay alive), and fixed Windows Task Manager reporting to use true `PrivateWorkingSetSize`.
+- **Task Manager Accuracy & Polish:** Fixed Linux forked-zygote process classification using kernel thread inspection (`Renderer Process`, `GPU Process`, `Storage Service`, `Audio Service`, `Network Service`) and reduced background CDP memory polling overhead.
+- **Includes all `v1.3.1` features:** Built-in Ixo Task Manager (`Shift+Esc`), silent 15-minute periodic auto-update checks, Windows fullscreen taskbar fix, and Night Owl Default Browser card.
 
 > See [GitHub Releases](https://github.com/ryhndastra/ixo/releases) for full version-by-version changelogs.
 

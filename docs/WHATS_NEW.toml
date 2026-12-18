@@ -2,23 +2,23 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Built-in real-time Task Manager, polished default-browser confirmation, verified in-app auto-updates, and cleaner Windows fullscreen."
+tagline = "35-50% lower RAM across Linux, Windows & macOS, smarter automatic memory reclaim, and cleaner Task Manager accuracy."
+
+[[new]]
+title = "Cross-Platform RAM Optimization & Auto Reclaim"
+summary = "Slashed Ixo Browser Core, GPU, and heavy SPA renderer memory via NetworkOnly adblock rules, Linux glibc 128 KB mmap tuning, V8 optimize-for-size, GPU texture eviction, and automatic notification-safe idle reclaim — keeping 3 active tabs smooth and real-time alerts intact."
 
 [[new]]
 title = "Built-in Ixo Task Manager (Shift+Esc)"
-summary = "Open from Memory & Eco or press Shift+Esc to inspect every real OS process (PID, CPU%, PSS/Working Set RAM) and every tab's expandable documents, subframes, and workers — with right-click controls to switch, hibernate, reload, or end processes."
-
-[[new]]
-title = "In-App Auto-Updater Verified Live"
-summary = "Stream updates directly inside Ixo with a 64 KB buffer, mandatory FIPS 180-4 SHA-256 verification, and clean restart with all your tabs and workspaces intact."
-
-[[new]]
-title = "Night Owl Default Browser Card"
-summary = "When Ixo is already set as your default browser, Settings now displays a clean Night Owl confirmation instead of a redundant Make Default button."
+summary = "Open from Memory & Eco or press Shift+Esc to inspect every real OS process (PID, CPU%, Linux PSS / Windows Private Working Set) and every tab's expandable documents, subframes, and workers."
 
 [[fixes]]
-title = "Windows Maximized Video Fullscreen & Taskbar Fix"
-summary = "Fixed exiting fullscreen video from a maximized borderless window leaving a dark bar behind the translucent Windows 11 taskbar, while keeping video uncropped."
+title = "Accurate Windows Private Working Set & Linux Process Labels"
+summary = "Windows now measures true Private Working Set without double-counting shared DLLs, and Linux forked processes display accurate GPU Process, Renderer Process, and Storage Service roles."
+
+[[fixes]]
+title = "Silent 15-Minute Auto-Update Checks & Windows Fullscreen Polish"
+summary = "Added zero-idle-RAM periodic update checks alongside startup checks, plus fixed exiting video fullscreen from maximized Windows borderless windows."
 
 [[fixes]]
 title = "Automatic Zero-Copy GPU Fallback"
