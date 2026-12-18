@@ -22,6 +22,32 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+/// Crash-safe file replace: writes a sibling temp file, flushes it to disk, then renames it
+/// over `path` (`rename` replaces atomically on Linux/macOS and via MoveFileEx on Windows).
+/// A power loss or crash mid-save leaves either the old or the new file, never a truncated one.
+pub fn atomic_write(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_string());
+    let tmp = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+    let result = (|| {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        // If the rename is refused (e.g. another program holds the file open on Windows
+        // without delete sharing), fall back to a plain write so saving never gets worse.
+        fs::rename(&tmp, path).or_else(|_| fs::write(path, bytes))
+    })();
+    let _ = fs::remove_file(&tmp);
+    result
+}
+
 pub fn data_dir() -> PathBuf {
     #[cfg(target_os = "windows")]
     let base = std::env::var_os("LOCALAPPDATA")
@@ -209,6 +235,19 @@ mod tests {
         assert_eq!(reloaded.entries[1].url, "https://www.rust-lang.org");
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn atomic_write_replaces_file_and_leaves_no_temp() {
+        let dir = std::env::temp_dir().join(format!("ixo_atomic_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let target = dir.join("config.toml");
+        super::atomic_write(&target, b"first").unwrap();
+        super::atomic_write(&target, b"second").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "second");
+        let leftovers = fs::read_dir(&dir).unwrap().count();
+        assert_eq!(leftovers, 1);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

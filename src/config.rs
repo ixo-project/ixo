@@ -750,8 +750,9 @@ impl Config {
         let path = Self::default_config_path();
         if path.exists() {
             if let Ok(content) = fs::read_to_string(&path) {
-                if let Ok(config) = toml::from_str::<Config>(&content) {
-                    return config;
+                match toml::from_str::<Config>(&content) {
+                    Ok(config) => return config,
+                    Err(_) => Self::preserve_unreadable_config(&path, &content),
                 }
             }
         }
@@ -766,6 +767,22 @@ impl Config {
     }
 
     /// Serializes and writes the current configuration to the default config path.
+    /// Keeps a copy of a config file that no longer parses (e.g. truncated by a crash on an
+    /// older build) before defaults are used and later saved over it, so the user's settings
+    /// can still be recovered by hand. Only one copy per distinct content is kept.
+    fn preserve_unreadable_config(path: &PathBuf, content: &str) {
+        if content.trim().is_empty() {
+            return;
+        }
+        let backup = path.with_extension("toml.unreadable");
+        let already_saved = fs::read_to_string(&backup)
+            .map(|prev| prev == content)
+            .unwrap_or(false);
+        if !already_saved {
+            let _ = crate::storage::atomic_write(&backup, content.as_bytes());
+        }
+    }
+
     pub fn save(&self) -> Result<(), Box<dyn std::error::Error>> {
         let path = Self::default_config_path();
         self.save_to_file(&path)
@@ -777,7 +794,7 @@ impl Config {
             fs::create_dir_all(parent)?;
         }
         let content = toml::to_string_pretty(self)?;
-        fs::write(path, content)?;
+        crate::storage::atomic_write(path, content.as_bytes())?;
         Ok(())
     }
 }

@@ -104,7 +104,7 @@ impl ExtensionStore {
     fn save_to_disk(&self) {
         let path = store_path();
         if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(path, json);
+            let _ = crate::storage::atomic_write(&path, json.as_bytes());
         }
     }
 
