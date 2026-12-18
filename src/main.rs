@@ -29,11 +29,67 @@ fn extract_cli_url() -> Option<String> {
         let p = std::path::Path::new(a);
         if p.exists() {
             if let Ok(abs) = p.canonicalize() {
-                return Some(format!("file://{}", abs.to_string_lossy()));
+                return Some(path_to_file_url(&abs.to_string_lossy()));
             }
         }
     }
     None
+}
+
+/// Builds a `file://` URL from an absolute path on any OS. Windows `canonicalize`
+/// returns verbatim paths (`\\?\C:\...`, `\\?\UNC\server\share\...`), which are not
+/// valid in a URL, and characters such as `#`, `?` or `%` in file names must be escaped.
+fn path_to_file_url(path: &str) -> String {
+    use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
+    const PATH_SET: &AsciiSet = &CONTROLS
+        .add(b' ')
+        .add(b'"')
+        .add(b'#')
+        .add(b'%')
+        .add(b'<')
+        .add(b'>')
+        .add(b'?')
+        .add(b'`')
+        .add(b'{')
+        .add(b'}');
+
+    let (prefix, rest) = if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+        ("file://", unc.to_string())
+    } else if let Some(local) = path.strip_prefix(r"\\?\") {
+        ("file:///", local.to_string())
+    } else if let Some(unc) = path.strip_prefix(r"\\") {
+        ("file://", unc.to_string())
+    } else if path.starts_with('/') {
+        ("file://", path.to_string())
+    } else {
+        ("file:///", path.to_string())
+    };
+    // Only Windows paths use `\\` as a separator; on Unix it is a legal file name character.
+    let slashed = if path.starts_with('/') {
+        rest
+    } else {
+        rest.replace('\\', "/")
+    };
+    format!("{prefix}{}", utf8_percent_encode(&slashed, PATH_SET))
+}
+
+#[cfg(test)]
+mod file_url_tests {
+    use super::path_to_file_url;
+
+    #[test]
+    fn builds_file_urls_for_every_platform_style() {
+        assert_eq!(path_to_file_url("/home/a/My Page#1.html"), "file:///home/a/My%20Page%231.html");
+        assert_eq!(
+            path_to_file_url(r"\\?\C:\Users\a b\x.pdf"),
+            "file:///C:/Users/a%20b/x.pdf"
+        );
+        assert_eq!(
+            path_to_file_url(r"\\?\UNC\server\share\x.html"),
+            "file://server/share/x.html"
+        );
+        assert_eq!(path_to_file_url(r"C:\dir\100%.html"), "file:///C:/dir/100%25.html");
+    }
 }
 
 fn load_window_icon() -> Option<window::Icon> {
