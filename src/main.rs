@@ -66,16 +66,32 @@ fn log_startup_error(msg: &str) {
 fn tune_os_allocator() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
-        // Cap glibc per-thread malloc arenas before CEF spawns 50+ worker threads,
-        // preventing tens of MB of idle arena fragmentation inside Ixo Browser Core.
+        // CEF shared-library builds on Linux fall back from PartitionAlloc-Everywhere to glibc
+        // malloc for many C++/Blink/FFmpeg/Skia buffers. By default glibc ratchets
+        // M_MMAP_THRESHOLD up to 32 MB and creates dozens of 64 MB per-thread arenas, causing
+        // renderers (video/chat SPAs) and Ixo Browser Core to retain 300-450 MB of fragmented
+        // freed buffers. Fixing M_MMAP_THRESHOLD=128KB forces every >=128KB buffer (video frames,
+        // decoded images, filter lists) to mmap/munmap immediately back to the kernel on free,
+        // and capping M_ARENA_MAX=2 stops 50-thread arena bloat across all CEF subprocesses.
+        if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+            std::env::set_var("MALLOC_ARENA_MAX", "2");
+        }
+        if std::env::var_os("MALLOC_MMAP_THRESHOLD_").is_none() {
+            std::env::set_var("MALLOC_MMAP_THRESHOLD_", "131072");
+        }
+        if std::env::var_os("MALLOC_TRIM_THRESHOLD_").is_none() {
+            std::env::set_var("MALLOC_TRIM_THRESHOLD_", "65536");
+        }
         extern "C" {
             fn mallopt(param: std::os::raw::c_int, value: std::os::raw::c_int) -> std::os::raw::c_int;
         }
         const M_TRIM_THRESHOLD: std::os::raw::c_int = -1;
+        const M_MMAP_THRESHOLD: std::os::raw::c_int = -3;
         const M_ARENA_MAX: std::os::raw::c_int = -8;
         unsafe {
             let _ = mallopt(M_ARENA_MAX, 2);
-            let _ = mallopt(M_TRIM_THRESHOLD, 128 * 1024);
+            let _ = mallopt(M_MMAP_THRESHOLD, 128 * 1024);
+            let _ = mallopt(M_TRIM_THRESHOLD, 64 * 1024);
         }
     }
 }
