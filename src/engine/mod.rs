@@ -25,14 +25,14 @@ use cef::{
     ImplDevToolsMessageObserver, Registration, WrapDevToolsMessageObserver,
     wrap_app, wrap_client, wrap_context_menu_handler, wrap_display_handler, wrap_download_handler,
     wrap_dialog_handler, wrap_life_span_handler, wrap_load_handler, wrap_permission_handler, wrap_render_handler,
-    wrap_request_handler, wrap_resource_request_handler, wrap_task, AcceleratedPaintInfo, App,
+    wrap_request_handler, wrap_resource_request_handler, wrap_task, AcceleratedPaintInfo, AlphaType, App,
     BeforeDownloadCallback, Browser,
-    BrowserSettings, Callback, CefString, CefStringList, Client, CommandLine, ContextMenuHandler,
+    BrowserSettings, Callback, CefString, CefStringList, Client, ColorType, CommandLine, ContextMenuHandler,
     ContextMenuParams, CursorInfo, CursorType, DialogHandler, DisplayHandler, DragData, DragOperationsMask, DownloadHandler, DownloadItem, DownloadItemCallback, Frame,
-    FileDialogCallback, FileDialogMode, ImplApp, ImplBeforeDownloadCallback, ImplBrowser, ImplBrowserHost, ImplClient, ImplCommandLine,
+    FileDialogCallback, FileDialogMode, ImplApp, ImplBeforeDownloadCallback, ImplBinaryValue, ImplBrowser, ImplBrowserHost, ImplClient, ImplCommandLine,
     ImplContextMenuHandler, ImplContextMenuParams, ImplCookieManager, ImplDialogHandler,
     ImplDisplayHandler, ImplDragData, ImplFileDialogCallback,
-    ImplDownloadHandler, ImplDownloadItem, ImplDownloadItemCallback, ImplFrame,
+    ImplDownloadHandler, ImplDownloadItem, ImplDownloadItemCallback, ImplFrame, ImplImage,
     ImplLifeSpanHandler, ImplLoadHandler, ImplMediaAccessCallback, ImplPermissionHandler,
     ImplPermissionPromptCallback, ImplPreferenceManager, ImplRenderHandler, ImplRequest,
     ImplRequestHandler, ImplResourceRequestHandler, ImplRunContextMenuCallback, ImplTask, ImplValue,
@@ -50,6 +50,16 @@ use cef::{
 use crate::storage::{
     DownloadEntry, DownloadStatus, PermissionState, SitePermissionKind, SitePrefsStore,
 };
+
+#[derive(Debug, Clone)]
+pub struct WebDragPreview {
+    pub rgba: Option<Vec<u8>>,
+    pub width: u32,
+    pub height: u32,
+    pub hotspot_x: f32,
+    pub hotspot_y: f32,
+    pub label: Option<String>,
+}
 
 /// Platform-agnostic events emitted by the CEF engine to the cross-platform UI shell.
 #[derive(Debug, Clone)]
@@ -119,6 +129,8 @@ pub enum EngineEvent {
         can_back: bool,
         can_fwd: bool,
     },
+    WebDragStarted(WebDragPreview),
+    WebDragEnded,
 }
 
 #[cfg(target_os = "linux")]
@@ -2206,10 +2218,132 @@ struct WebDragSession {
     last_y: i32,
 }
 
-#[derive(Default)]
 struct WebDragState {
     active: AtomicBool,
     inner: Mutex<Option<WebDragSession>>,
+    tx: mpsc::Sender<EngineEvent>,
+}
+
+impl WebDragState {
+    fn new(tx: mpsc::Sender<EngineEvent>) -> Self {
+        Self {
+            active: AtomicBool::new(false),
+            inner: Mutex::new(None),
+            tx,
+        }
+    }
+}
+
+const MAX_DRAG_PREVIEW_W: u32 = 560;
+const MAX_DRAG_PREVIEW_H: u32 = 360;
+
+fn build_web_drag_rgba_preview(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    hotspot_x: i32,
+    hotspot_y: i32,
+) -> Option<(Vec<u8>, u32, u32, f32, f32)> {
+    if src_w == 0 || src_h == 0 || src_w > 4096 || src_h > 4096 {
+        return None;
+    }
+    let expected = (src_w as usize).checked_mul(src_h as usize)?.checked_mul(4)?;
+    if src.len() < expected {
+        return None;
+    }
+    let step_x = src_w.div_ceil(MAX_DRAG_PREVIEW_W).max(1);
+    let step_y = src_h.div_ceil(MAX_DRAG_PREVIEW_H).max(1);
+    let step = step_x.max(step_y);
+    let out_w = (src_w / step).max(1);
+    let out_h = (src_h / step).max(1);
+    let mut out = Vec::with_capacity((out_w as usize) * (out_h as usize) * 4);
+    for oy in 0..out_h {
+        let sy = (oy * step).min(src_h - 1) as usize;
+        let row_off = sy * (src_w as usize) * 4;
+        for ox in 0..out_w {
+            let sx = (ox * step).min(src_w - 1) as usize;
+            let idx = row_off + sx * 4;
+            let r = src[idx];
+            let g = src[idx + 1];
+            let b = src[idx + 2];
+            // Soft ~86% translucency so target drop slots stay visible beneath the lifted card.
+            let a = ((src[idx + 3] as u16) * 220 / 255) as u8;
+            out.push(r);
+            out.push(g);
+            out.push(b);
+            out.push(a);
+        }
+    }
+    let hs_x = ((hotspot_x as f32) / (step as f32)).clamp(0.0, out_w as f32);
+    let hs_y = ((hotspot_y as f32) / (step as f32)).clamp(0.0, out_h as f32);
+    Some((out, out_w, out_h, hs_x, hs_y))
+}
+
+fn extract_web_drag_preview(dd: &DragData) -> WebDragPreview {
+    if dd.has_image() != 0 {
+        if let Some(img) = dd.image() {
+            let mut pw: c_int = 0;
+            let mut ph: c_int = 0;
+            if let Some(bin) = img.as_bitmap(
+                1.0,
+                ColorType::RGBA_8888,
+                AlphaType::POSTMULTIPLIED,
+                Some(&mut pw),
+                Some(&mut ph),
+            ) {
+                if pw > 0 && ph > 0 {
+                    let raw = bin.raw_data();
+                    let size = bin.size();
+                    if !raw.is_null() && size > 0 {
+                        let bytes = unsafe { std::slice::from_raw_parts(raw as *const u8, size) };
+                        let hs = dd.image_hotspot();
+                        if let Some((rgba, w, h, hs_x, hs_y)) =
+                            build_web_drag_rgba_preview(bytes, pw as u32, ph as u32, hs.x, hs.y)
+                        {
+                            if debug_media_enabled() {
+                                eprintln!(
+                                    "[ixo][dnd] drag preview bitmap {}x{} -> {}x{} hotspot=({:.0},{:.0})",
+                                    pw, ph, w, h, hs_x, hs_y
+                                );
+                            }
+                            return WebDragPreview {
+                                rgba: Some(rgba),
+                                width: w,
+                                height: h,
+                                hotspot_x: hs_x,
+                                hotspot_y: hs_y,
+                                label: None,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let raw_label = [
+        CefString::from(&dd.link_title()).to_string(),
+        CefString::from(&dd.fragment_text()).to_string(),
+        CefString::from(&dd.link_url()).to_string(),
+    ]
+    .into_iter()
+    .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+    .find(|s| !s.is_empty());
+
+    let label = raw_label.map(|s| {
+        if s.chars().count() > 38 {
+            format!("{}…", s.chars().take(37).collect::<String>())
+        } else {
+            s
+        }
+    });
+    WebDragPreview {
+        rgba: None,
+        width: 0,
+        height: 0,
+        hotspot_x: 0.0,
+        hotspot_y: 0.0,
+        label,
+    }
 }
 
 #[inline]
@@ -2319,10 +2453,10 @@ fn finish_web_drag(
     if !web_drag.active.swap(false, Ordering::AcqRel) {
         return;
     }
-    if WEB_CURSOR_KIND.swap(0, Ordering::Relaxed) != 0 {
-        FRAME_READY.store(true, Ordering::Release);
-        FRAME_WAKER.wake();
-    }
+    let _ = web_drag.tx.send(EngineEvent::WebDragEnded);
+    WEB_CURSOR_KIND.store(0, Ordering::Relaxed);
+    FRAME_READY.store(true, Ordering::Release);
+    FRAME_WAKER.wake();
     let host_opt = browser
         .lock()
         .ok()
@@ -2619,6 +2753,7 @@ wrap_render_handler! {
             };
             cloned.reset_file_contents();
             let allowed = *allowed_ops.as_ref();
+            let preview = extract_web_drag_preview(dd);
             if debug_media_enabled() {
                 eprintln!("[ixo][dnd] start_dragging ({x},{y}) allowed_ops={allowed:?}");
             }
@@ -2635,10 +2770,10 @@ wrap_render_handler! {
                 return 0;
             }
             self.web_drag.active.store(true, Ordering::Release);
-            if WEB_CURSOR_KIND.swap(5, Ordering::Relaxed) != 5 {
-                FRAME_READY.store(true, Ordering::Release);
-                FRAME_WAKER.wake();
-            }
+            let _ = self.web_drag.tx.send(EngineEvent::WebDragStarted(preview));
+            WEB_CURSOR_KIND.store(5, Ordering::Relaxed);
+            FRAME_READY.store(true, Ordering::Release);
+            FRAME_WAKER.wake();
             if let Some(host) = browser.and_then(|b| b.host()) {
                 let send_host = SendBrowserHost(host);
                 let wd = self.web_drag.clone();
@@ -4076,7 +4211,7 @@ impl CefTabHandle {
         let size_slot = Arc::new(Mutex::new((init_w.max(320), init_h.max(240))));
         let frame = Arc::new(Mutex::new(FrameBuffer::default()));
         let frame_gen = Arc::new(AtomicU64::new(0));
-        let web_drag = Arc::new(WebDragState::default());
+        let web_drag = Arc::new(WebDragState::new(tx.clone()));
 
         #[cfg(target_os = "windows")]
         let mut window_info =
@@ -4518,7 +4653,11 @@ impl CefTabHandle {
     }
 
     pub fn close_now(&self) {
-        self.web_drag.active.store(false, Ordering::Release);
+        if self.web_drag.active.swap(false, Ordering::AcqRel) {
+            let _ = self.web_drag.tx.send(EngineEvent::WebDragEnded);
+            FRAME_READY.store(true, Ordering::Release);
+            FRAME_WAKER.wake();
+        }
         if let Ok(mut g) = self.web_drag.inner.lock() {
             *g = None;
         }
@@ -4585,5 +4724,25 @@ mod zero_copy_fallback_tests {
         assert!(!should_drop_web_drag(true, true, D::DRAG_OPERATION_NONE));
         assert!(!should_drop_web_drag(false, true, D::DRAG_OPERATION_MOVE));
         assert!(!should_drop_web_drag(true, false, D::DRAG_OPERATION_MOVE));
+    }
+
+    #[test]
+    fn web_drag_preview_tints_alpha_and_downsamples_oversized_bitmaps() {
+        // 4x2 native card stays 4x2 with ~86% alpha translucency.
+        let small = vec![255u8; 4 * 2 * 4];
+        let (rgba, w, h, hx, hy) =
+            build_web_drag_rgba_preview(&small, 4, 2, 3, 1).expect("small preview");
+        assert_eq!((w, h), (4, 2));
+        assert_eq!(rgba.len(), 4 * 2 * 4);
+        assert_eq!(rgba[3], 220);
+        assert_eq!((hx, hy), (3.0, 1.0));
+
+        // 1120x720 image downsamples 2x to 560x360 and halves hotspot cleanly.
+        let big = vec![200u8; 1120 * 720 * 4];
+        let (rgba2, w2, h2, hx2, hy2) =
+            build_web_drag_rgba_preview(&big, 1120, 720, 100, 40).expect("big preview");
+        assert_eq!((w2, h2), (560, 360));
+        assert_eq!(rgba2.len(), 560 * 360 * 4);
+        assert_eq!((hx2, hy2), (50.0, 20.0));
     }
 }

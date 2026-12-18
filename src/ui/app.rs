@@ -682,6 +682,15 @@ impl CachedIcons {
     }
 }
 
+pub(super) struct WebDragPreviewState {
+    pub(super) handle: Option<image::Handle>,
+    pub(super) width: f32,
+    pub(super) height: f32,
+    pub(super) hotspot_x: f32,
+    pub(super) hotspot_y: f32,
+    pub(super) label: Option<String>,
+}
+
 pub struct IxoApp {
     pub(super) config: Config,
     pub(super) tabs: TabManager,
@@ -839,6 +848,7 @@ pub struct IxoApp {
     pub(super) drag_active: bool,
     pub(super) drag_thumb: Option<image::Handle>,
     pub(super) drag_split_target: bool,
+    pub(super) web_drag_preview: Option<WebDragPreviewState>,
     pub(super) cursor_pos: (f32, f32),
     pub(super) window_width: f32,
     pub(super) window_height: f32,
@@ -1771,6 +1781,7 @@ impl IxoApp {
             drag_active: false,
             drag_thumb: None,
             drag_split_target: false,
+            web_drag_preview: None,
             cursor_pos: (0.0, 0.0),
             window_width: init_win_w,
             window_height: init_win_h,
@@ -1938,6 +1949,7 @@ impl IxoApp {
     pub fn subscription(&self) -> Subscription<Message> {
         TRACK_CURSOR_LIVE.store(
             self.dragging_tab.is_some()
+                || self.web_drag_preview.is_some()
                 || self.resizing_sidebar
                 || self.resizing_devtools
                 || self.resizing_web_panel,
@@ -3725,6 +3737,24 @@ impl IxoApp {
                         can_fwd,
                     });
                 }
+                EngineEvent::WebDragStarted(preview) => {
+                    self.cursor_pos = last_cursor_pos();
+                    let handle = preview
+                        .rgba
+                        .filter(|bytes| !bytes.is_empty() && preview.width > 0 && preview.height > 0)
+                        .map(|bytes| image::Handle::from_rgba(preview.width, preview.height, bytes));
+                    self.web_drag_preview = Some(WebDragPreviewState {
+                        handle,
+                        width: preview.width as f32,
+                        height: preview.height as f32,
+                        hotspot_x: preview.hotspot_x,
+                        hotspot_y: preview.hotspot_y,
+                        label: preview.label,
+                    });
+                }
+                EngineEvent::WebDragEnded => {
+                    self.web_drag_preview = None;
+                }
             }
         }
     }
@@ -4041,6 +4071,9 @@ impl IxoApp {
         }
         if let Some(drag_ghost) = self.view_drag_preview_overlay() {
             layers = layers.push(drag_ghost);
+        }
+        if let Some(web_drag_ghost) = self.view_web_drag_preview_overlay() {
+            layers = layers.push(web_drag_ghost);
         }
         if let Some(launch_fx) = self.view_onboarding_launch_overlay() {
             layers = layers.push(launch_fx);

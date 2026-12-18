@@ -1866,6 +1866,84 @@ impl IxoApp {
         )
     }
 
+    pub(super) fn view_web_drag_preview_overlay(&self) -> Option<Element<'_, Message>> {
+        let preview = self.web_drag_preview.as_ref()?;
+        let (cx, cy) = self.cursor_pos;
+        if let Some(ref handle) = preview.handle {
+            let w = preview.width.max(16.0);
+            let h = preview.height.max(16.0);
+            let left = (cx - preview.hotspot_x).clamp(0.0, (self.window_width - w).max(0.0));
+            let top = (cy - preview.hotspot_y).clamp(0.0, (self.window_height - h).max(0.0));
+            let ghost = container(
+                image(handle.clone())
+                    .width(Length::Fixed(w))
+                    .height(Length::Fixed(h))
+                    .content_fit(ContentFit::Fill),
+            )
+            .width(Length::Fixed(w))
+            .height(Length::Fixed(h))
+            .style(|_| container::Style {
+                shadow: iced::Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+                    offset: iced::Vector::new(0.0, 8.0),
+                    blur_radius: 18.0,
+                },
+                ..container::Style::default()
+            });
+            return Some(
+                container(ghost)
+                    .padding(iced::Padding {
+                        top,
+                        left,
+                        right: 0.0,
+                        bottom: 0.0,
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into(),
+            );
+        }
+        let label = preview.label.as_deref()?;
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let chip = container(
+            text(label)
+                .size(12)
+                .color(p.text),
+        )
+        .padding([6, 10])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color::from_rgba(
+                p.menu.r, p.menu.g, p.menu.b, 0.92,
+            ))),
+            border: Border {
+                color: Color::from_rgba(accent.r, accent.g, accent.b, 0.65),
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            shadow: iced::Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+                offset: iced::Vector::new(0.0, 6.0),
+                blur_radius: 14.0,
+            },
+            ..container::Style::default()
+        });
+        let left = (cx + 14.0).clamp(8.0, (self.window_width - 220.0).max(8.0));
+        let top = (cy + 14.0).clamp(8.0, (self.window_height - 40.0).max(8.0));
+        Some(
+            container(chip)
+                .padding(iced::Padding {
+                    top,
+                    left,
+                    right: 0.0,
+                    bottom: 0.0,
+                })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+        )
+    }
+
     pub(super) fn view_web_panel_menu(
         &self,
         idx: usize,

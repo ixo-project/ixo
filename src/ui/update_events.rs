@@ -214,6 +214,7 @@ impl IxoApp {
                         self.hovered_tab = None;
                         self.hovered_tab_since = None;
                         self.hovered_tab_thumb = None;
+                        self.web_drag_preview = None;
                     }
                     self.unfocused_since = if focused { None } else { Some(Instant::now()) };
                     self.update_efficiency();
@@ -546,6 +547,7 @@ impl IxoApp {
                 )) = ev
                 {
                     self.mouse_buttons_mask &= !(1 << 4);
+                    self.web_drag_preview = None;
                     if self.resizing_devtools {
                         self.resizing_devtools = false;
                         let _ = self.config.save();
