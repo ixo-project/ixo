@@ -2,7 +2,7 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Steadier video fullscreen, Ixo's own name in media controls, a one-click hand-off for Netflix, and fewer background wake-ups for always-on web apps."
+tagline = "Steadier video fullscreen, a one-click hand-off for Netflix, memory limits that fit your laptop, fewer Google ad APIs, and shortcut fixes for macOS and Windows."
 
 [[new]]
 title = "Ixo Identity in Media Controls"
@@ -15,6 +15,22 @@ summary = "Per-tab memory readings for hidden tabs refresh every 60 seconds inst
 [[new]]
 title = "Open Netflix & DRM Sites in Another Browser"
 summary = "Netflix, Prime Video, Disney+ and other DRM streaming sites now show an 'Open in Edge' button in the address bar (Safari on macOS, another installed browser on Linux) when protected playback isn't available in Ixo. Any page can also be opened there from the address bar's right-click menu."
+
+[[new]]
+title = "Memory Limits That Fit Your Laptop"
+summary = "Each tab's JavaScript memory limit now follows how much RAM you have (384 MB on small laptops up to 1 GB on big machines), so heavy apps like WhatsApp Web stop crashing while small laptops stay lean. Memory is measured in the background, so the UI no longer stutters every few seconds."
+
+[[new]]
+title = "Fewer Ad-Tracking APIs"
+summary = "Chromium's ad-targeting APIs (Topics, Protected Audience, Attribution Reporting, Shared Storage) are turned off, like in Brave. DNS over HTTPS changes in Settings now apply instantly instead of after a restart."
+
+[[fixes]]
+title = "Keyboard Shortcuts on macOS and Windows"
+summary = "macOS uses Cmd for browser shortcuts (plus Cmd+[ and Cmd+] for Back and Forward), and on Windows non-US keyboards AltGr characters like @, { and the euro sign can be typed in pages again."
+
+[[fixes]]
+title = "Safer Settings and Steadier Audio"
+summary = "Settings and site preferences are saved without risk of a crash leaving them empty, local .html files open correctly on Windows, Linux keeps your logins when XDG_DATA_HOME is empty, and background music no longer crackles when Ixo saves power."
 
 [[fixes]]
 title = "Topbar & Sidebar Return After Leaving Fullscreen"
