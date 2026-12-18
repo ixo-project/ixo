@@ -2,7 +2,7 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Steadier video fullscreen, Ixo's own name in media controls, and fewer background wake-ups for always-on web apps."
+tagline = "Steadier video fullscreen, Ixo's own name in media controls, a one-click hand-off for Netflix, and fewer background wake-ups for always-on web apps."
 
 [[new]]
 title = "Ixo Identity in Media Controls"
@@ -11,6 +11,10 @@ summary = "Linux media widgets (KDE, GNOME, Hyprland/MPRIS) now show Ixo's name 
 [[new]]
 title = "Lighter Background Web Apps"
 summary = "Per-tab memory readings for hidden tabs refresh every 60 seconds instead of every 15, so always-on apps like WhatsApp Web and Discord are no longer woken up just to be measured."
+
+[[new]]
+title = "Open Netflix & DRM Sites in Another Browser"
+summary = "Netflix, Prime Video, Disney+ and other DRM streaming sites now show an 'Open in Edge' button in the address bar (Safari on macOS, another installed browser on Linux) when protected playback isn't available in Ixo. Any page can also be opened there from the address bar's right-click menu."
 
 [[fixes]]
 title = "Topbar & Sidebar Return After Leaving Fullscreen"
