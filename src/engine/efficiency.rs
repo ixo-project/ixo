@@ -1204,3 +1204,132 @@ mod tests {
         assert!(snap.total_mem_bytes >= main.mem_bytes);
     }
 }
+
+/// Installed physical memory in MiB, or `None` when it cannot be read.
+pub fn total_physical_memory_mb() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let txt = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let kb = txt.lines().find_map(|l| {
+            l.strip_prefix("MemTotal:")
+                .and_then(|v| v.split_whitespace().next())
+                .and_then(|n| n.parse::<u64>().ok())
+        })?;
+        Some(kb / 1024)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut bytes: u64 = 0;
+        let mut len = std::mem::size_of::<u64>();
+        let rc = unsafe {
+            libc::sysctlbyname(
+                b"hw.memsize\0".as_ptr() as *const libc::c_char,
+                &mut bytes as *mut u64 as *mut libc::c_void,
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        (rc == 0 && bytes > 0).then(|| bytes / (1024 * 1024))
+    }
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct MemoryStatusEx {
+            length: u32,
+            memory_load: u32,
+            total_phys: u64,
+            avail_phys: u64,
+            total_page_file: u64,
+            avail_page_file: u64,
+            total_virtual: u64,
+            avail_virtual: u64,
+            avail_extended_virtual: u64,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
+        }
+        let mut status = MemoryStatusEx {
+            length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            memory_load: 0,
+            total_phys: 0,
+            avail_phys: 0,
+            total_page_file: 0,
+            avail_page_file: 0,
+            total_virtual: 0,
+            avail_virtual: 0,
+            avail_extended_virtual: 0,
+        };
+        let ok = unsafe { GlobalMemoryStatusEx(&mut status) } != 0;
+        (ok && status.total_phys > 0).then(|| status.total_phys / (1024 * 1024))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        None
+    }
+}
+
+/// V8 old-space cap (`--max-old-space-size`, MiB) for renderer processes.
+///
+/// One renderer process (and its single main-thread V8 heap) serves a whole site, so a
+/// too-small cap makes heavy web apps such as WhatsApp Web, Google Sheets or Figma crash
+/// with "Out of memory" instead of just using a bit more RAM. The cap is only a ceiling:
+/// light pages never get near it, and `--optimize-for-size` keeps V8 frugal below it.
+pub fn renderer_js_heap_limit_mb(eco: bool, total_ram_mb: Option<u64>) -> u32 {
+    match (eco, total_ram_mb) {
+        (_, None) => 512,
+        (true, Some(ram)) if ram < 6 * 1024 => 384,
+        (true, Some(_)) => 512,
+        (false, Some(ram)) if ram < 6 * 1024 => 448,
+        (false, Some(ram)) if ram < 12 * 1024 => 640,
+        (false, Some(_)) => 1024,
+    }
+}
+
+#[cfg(test)]
+mod heap_limit_tests {
+    use super::*;
+
+    #[test]
+    fn heap_limit_scales_with_ram_and_eco() {
+        assert_eq!(renderer_js_heap_limit_mb(false, Some(4 * 1024)), 448);
+        assert_eq!(renderer_js_heap_limit_mb(false, Some(8 * 1024)), 640);
+        assert_eq!(renderer_js_heap_limit_mb(false, Some(16 * 1024)), 1024);
+        assert_eq!(renderer_js_heap_limit_mb(true, Some(4 * 1024)), 384);
+        assert_eq!(renderer_js_heap_limit_mb(true, Some(16 * 1024)), 512);
+        assert_eq!(renderer_js_heap_limit_mb(false, None), 512);
+        assert!(total_physical_memory_mb().unwrap_or(1) > 0);
+    }
+}
+
+static TREE_MEM_LATEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static TREE_MEM_IN_FLIGHT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Measures the browser's process-tree memory on a worker thread instead of the UI thread.
+/// Walking `/proc` + `smaps_rollup` (Linux) or a ToolHelp snapshot (Windows) takes several
+/// milliseconds on slow laptops, which used to cost a dropped frame every few seconds.
+/// At most one measurement runs at a time; read the result with
+/// `latest_process_tree_memory_bytes`.
+pub fn request_process_tree_memory_refresh() {
+    use std::sync::atomic::Ordering;
+    if TREE_MEM_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("ixo-mem-sample".into())
+        .spawn(|| {
+            let bytes = process_tree_memory_bytes();
+            TREE_MEM_LATEST.store(bytes, Ordering::Release);
+            TREE_MEM_IN_FLIGHT.store(false, Ordering::Release);
+        });
+    if spawned.is_err() {
+        TREE_MEM_IN_FLIGHT.store(false, Ordering::Release);
+    }
+}
+
+/// Most recent background measurement (0 until the first one finishes).
+pub fn latest_process_tree_memory_bytes() -> u64 {
+    TREE_MEM_LATEST.load(std::sync::atomic::Ordering::Acquire)
+}

@@ -2692,7 +2692,11 @@ impl IxoApp {
         let idle = self
             .unfocused_since
             .is_some_and(|t| t.elapsed() >= std::time::Duration::from_secs(30));
-        let want = self.window_minimized || idle;
+        // Never drop to Idle priority/EcoQoS while something is audible: music or a
+        // WhatsApp/Discord call in the background would crackle or cut out whenever another
+        // program uses the CPU, which is common on low-end laptops.
+        let audible = self.tabs.tabs.iter().any(|t| t.is_audio_playing);
+        let want = (self.window_minimized || idle) && !audible;
         if want != self.efficiency_on {
             self.efficiency_on = want;
             crate::engine::set_efficiency_mode(want);

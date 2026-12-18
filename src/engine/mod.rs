@@ -8,7 +8,8 @@ pub use cdp_mem::{
     CdpTargetInfo,
 };
 pub use efficiency::{
-    process_tree_memory_bytes, set_efficiency_mode, snapshot_task_manager,
+    latest_process_tree_memory_bytes, process_tree_memory_bytes,
+    request_process_tree_memory_refresh, set_efficiency_mode, snapshot_task_manager,
     terminate_child_process, trim_os_working_sets, OsProcessInfo, ProcessRole,
     TaskManagerSnapshot,
 };
@@ -847,13 +848,14 @@ wrap_app! {
                     Some(&CefString::from("force-gpu-mem-available-mb")),
                     Some(&CefString::from(if eco_startup { "96" } else { "160" })),
                 );
+                let heap_mb = efficiency::renderer_js_heap_limit_mb(
+                    eco_startup,
+                    efficiency::total_physical_memory_mb(),
+                );
+                let js_flags = format!("--max-old-space-size={heap_mb} --optimize-for-size");
                 cmd.append_switch_with_value(
                     Some(&CefString::from("js-flags")),
-                    Some(&CefString::from(if eco_startup {
-                        "--max-old-space-size=256 --optimize-for-size"
-                    } else {
-                        "--max-old-space-size=320 --optimize-for-size"
-                    })),
+                    Some(&CefString::from(js_flags.as_str())),
                 );
                 let chrome_extensions = crate::browser::extensions::chrome_load_paths();
                 if chrome_extensions.is_empty() {

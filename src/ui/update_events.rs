@@ -36,7 +36,12 @@ impl IxoApp {
                     && self.last_activity_at.elapsed().as_millis() >= 600
                 {
                     self.last_favicon_poll = Instant::now();
-                    self.cached_process_ram_bytes = crate::engine::process_tree_memory_bytes();
+                    // Measured off the UI thread; use the newest finished sample.
+                    let sampled = crate::engine::latest_process_tree_memory_bytes();
+                    if sampled > 0 {
+                        self.cached_process_ram_bytes = sampled;
+                    }
+                    crate::engine::request_process_tree_memory_refresh();
                     for tab in self.tabs.tabs.iter_mut() {
                         tab.mem_bytes = crate::engine::tab_js_heap(&tab.url);
                     }
