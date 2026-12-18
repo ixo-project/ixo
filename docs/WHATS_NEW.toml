@@ -2,11 +2,15 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "35-50% lower RAM across Linux, Windows & macOS, smarter automatic memory reclaim, and cleaner Task Manager accuracy."
+tagline = "Hotfix for background web app interactivity & live notifications, plus 35-50% lower RAM and the built-in Task Manager."
 
 [[new]]
-title = "Cross-Platform RAM Optimization & Auto Reclaim"
-summary = "Slashed Ixo Browser Core, GPU, and heavy SPA renderer memory via NetworkOnly adblock rules, Linux glibc 128 KB mmap tuning, V8 optimize-for-size, GPU texture eviction, and automatic notification-safe idle reclaim — keeping 3 active tabs smooth and real-time alerts intact."
+title = "Safe Idle Memory Reclaim (Notification & Click Fix)"
+summary = "Replaced aggressive V8 frame memory purging with safe HeapProfiler garbage collection so background web apps keep their JS contexts, click handlers, WebSockets, and live notifications working when you switch back."
+
+[[new]]
+title = "Cross-Platform RAM Optimization"
+summary = "Slashed Ixo Browser Core, GPU, and heavy SPA renderer memory via NetworkOnly adblock rules, Linux glibc 128 KB mmap tuning, V8 optimize-for-size, and GPU texture eviction while keeping 3 active tabs smooth."
 
 [[new]]
 title = "Built-in Ixo Task Manager (Shift+Esc)"

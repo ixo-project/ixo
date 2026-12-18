@@ -9,16 +9,15 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.3.2</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
+  <strong>Status:</strong> <code>v1.3.3</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
 </p>
 
 ---
 
-## What's New in v1.3.2
+## What's New in v1.3.3
 
-- **Major Memory Optimization Across Linux, Windows & macOS:** Switched `adblock-rust` to `NetworkOnly` rules, capped Linux `glibc` arena & `128 KB` mmap threshold, enabled V8 `--optimize-for-size` + tighter renderer/GPU pooling (`max_active_tabs = 3` preserved), evicted hidden/sleeping GPU buffers immediately, added non-destructive automatic idle memory reclaim (WebSockets & notifications stay alive), and fixed Windows Task Manager reporting to use true `PrivateWorkingSetSize`.
-- **Task Manager Accuracy & Polish:** Fixed Linux forked-zygote process classification using kernel thread inspection (`Renderer Process`, `GPU Process`, `Storage Service`, `Audio Service`, `Network Service`) and reduced background CDP memory polling overhead.
-- **Includes all `v1.3.1` features:** Built-in Ixo Task Manager (`Shift+Esc`), silent 15-minute periodic auto-update checks, Windows fullscreen taskbar fix, and Night Owl Default Browser card.
+- **Background Web App Interactivity & Notification Hotfix:** Replaced destructive `Memory.forciblyPurgeJavaScriptMemory` during idle memory reclaim with safe `HeapProfiler.collectGarbage`, ensuring background messaging apps and SPAs keep their JS contexts, click handlers, WebSockets, and live notifications intact when switching back.
+- **Includes all `v1.3.2` memory & Task Manager improvements:** 35–40% lower RAM across Linux, Windows & macOS, Linux glibc 128 KB mmap tuning, V8 `--optimize-for-size`, accurate Windows `PrivateWorkingSetSize`, and built-in Ixo Task Manager (`Shift+Esc`).
 
 > See [GitHub Releases](https://github.com/ryhndastra/ixo/releases) for full version-by-version changelogs.
 
