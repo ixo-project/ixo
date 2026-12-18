@@ -1646,6 +1646,15 @@ impl IxoApp {
                     .push(divider())
                     .push(item("Delete", Message::UrlBarDelete, has_url_text))
                     .push(item("Select All", Message::UrlBarSelectAll, has_url_text));
+                let can_hand_off = self
+                    .tabs
+                    .active_tab()
+                    .is_some_and(|t| crate::browser::external_open::is_handoff_safe_url(&t.url));
+                col = col.push(divider()).push(item(
+                    open_external_label(),
+                    Message::OpenInExternalBrowser,
+                    can_hand_off,
+                ));
             }
             ChromeContextMenu::Topbar => {
                 col = col
@@ -3919,5 +3928,15 @@ impl IxoApp {
                 ..container::Style::default()
             })
             .into()
+    }
+}
+
+fn open_external_label() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "Open Page in Microsoft Edge"
+    } else if cfg!(target_os = "macos") {
+        "Open Page in Safari"
+    } else {
+        "Open Page in Another Browser"
     }
 }

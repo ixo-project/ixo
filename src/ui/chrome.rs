@@ -483,6 +483,42 @@ impl IxoApp {
         }
         url_pill_row = url_pill_row.push(url_input);
         if !is_start {
+            let drm_playable = matches!(
+                self.settings_widevine_status,
+                crate::engine::widevine::WidevineStatus::Ready {
+                    loaded_in_session: true,
+                    ..
+                }
+            );
+            if !drm_playable && crate::browser::external_open::is_drm_streaming_url(active_url) {
+                let label = if cfg!(target_os = "windows") {
+                    "Open in Edge"
+                } else if cfg!(target_os = "macos") {
+                    "Open in Safari"
+                } else {
+                    "Open in other browser"
+                };
+                let drm_capsule = button(text(label).size(11.5).color(accent))
+                    .on_press(Message::OpenInExternalBrowser)
+                    .padding([2, 9])
+                    .style(move |_, status| button::Style {
+                        background: Some(Background::Color(if matches!(
+                            status,
+                            button::Status::Hovered
+                        ) {
+                            Color::from_rgba(accent.r, accent.g, accent.b, 0.28)
+                        } else {
+                            Color::from_rgba(accent.r, accent.g, accent.b, 0.14)
+                        })),
+                        border: Border {
+                            color: Color::from_rgba(accent.r, accent.g, accent.b, 0.55),
+                            width: 1.2,
+                            radius: 999.0.into(),
+                        },
+                        ..button::Style::default()
+                    });
+                url_pill_row = url_pill_row.push(drm_capsule);
+            }
             if self.zoom_level.abs() > 0.01 {
                 let pct = (1.2_f64.powf(self.zoom_level) * 100.0).round() as i32;
                 let zoom_capsule = button(text(format!("{}%", pct)).size(11.5).color(accent))
