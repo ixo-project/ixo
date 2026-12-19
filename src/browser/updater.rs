@@ -179,6 +179,9 @@ pub enum InstallKind {
     LinuxUserTarball,
     LinuxAppImage,
     LinuxManual,
+    /// Installed by pacman (the AUR's ixo-bin): pacman owns the files, so updates go through
+    /// the AUR helper and Ixo only tells the user a new version is out.
+    LinuxPacman,
     MacOsDmg,
 }
 
@@ -192,7 +195,24 @@ impl InstallKind {
             InstallKind::LinuxUserTarball => "Linux User Bundle",
             InstallKind::LinuxAppImage => "Linux AppImage",
             InstallKind::LinuxManual => "Linux Package",
+            InstallKind::LinuxPacman => "Arch Linux (AUR)",
             InstallKind::MacOsDmg => "macOS App Bundle",
+        }
+    }
+
+    /// True when a system package manager outside Ixo owns the install, so Ixo must not
+    /// download or install anything itself.
+    pub fn is_package_managed(self) -> bool {
+        matches!(self, InstallKind::LinuxPacman)
+    }
+
+    /// What the user runs to update an install that a package manager owns.
+    pub fn manual_update_hint(self) -> Option<&'static str> {
+        match self {
+            InstallKind::LinuxPacman => {
+                Some("Installed from the AUR, so update it with your AUR helper: yay -Syu ixo-bin (or paru -Syu)")
+            }
+            _ => None,
         }
     }
 }
@@ -447,6 +467,13 @@ pub fn load_cached_ready_update() -> Option<PendingUpdate> {
     if pending.delta_stage.as_ref().is_some_and(|d| !d.is_dir()) {
         return None;
     }
+    // Older versions picked an .rpm or .deb for AUR installs; never install one of those
+    // over files pacman owns.
+    if detect_install_kind().is_package_managed() {
+        let _ = fs::remove_file(&pending.file_path);
+        let _ = fs::remove_file(pending_meta_path());
+        return None;
+    }
     Some(pending)
 }
 
@@ -476,11 +503,19 @@ pub fn detect_install_kind() -> InstallKind {
         if let Ok(exe) = std::env::current_exe() {
             let exe_str = exe.to_string_lossy();
             if exe_str.starts_with("/opt/ixo/") || exe_str.starts_with("/usr/") {
+                // Arch and its relatives can have rpm or dpkg installed as tools, so ask the
+                // package databases who owns the program before guessing from what exists.
+                if command_succeeds("pacman", &["-Qqo", exe_str.as_ref()]) {
+                    return InstallKind::LinuxPacman;
+                }
                 if command_succeeds("rpm", &["-q", "ixo"]) {
                     return InstallKind::LinuxRpm;
                 }
                 if command_succeeds("dpkg-query", &["-W", "-f=${Status}", "ixo"]) {
                     return InstallKind::LinuxDeb;
+                }
+                if command_exists("pacman") {
+                    return InstallKind::LinuxPacman;
                 }
                 if command_exists("dpkg") && !command_exists("rpm") {
                     return InstallKind::LinuxDeb;
@@ -576,6 +611,11 @@ pub fn select_asset_for_kind(
         InstallKind::LinuxUserTarball => {
             find_matching(&|n| n.contains("linux") && n.ends_with(".tar.gz"))
                 .map(|a| (a, InstallKind::LinuxUserTarball))
+        }
+        // Never downloaded; the tarball is what the AUR package is built from.
+        InstallKind::LinuxPacman => {
+            find_matching(&|n| n.contains("linux") && n.ends_with(".tar.gz"))
+                .map(|a| (a, InstallKind::LinuxPacman))
         }
         InstallKind::LinuxManual => find_matching(&|n| n.ends_with(".deb"))
             .map(|a| (a, InstallKind::LinuxManual))
@@ -934,6 +974,9 @@ pub fn download_and_verify_update(
     info: &UpdateInfo,
     tx: &mpsc::Sender<UpdaterEvent>,
 ) -> Result<PendingUpdate, String> {
+    if let Some(hint) = info.install_kind.manual_update_hint() {
+        return Err(hint.to_string());
+    }
     if info.delta.is_some() {
         match download_delta_update(info, tx) {
             Ok(pending) => return Ok(pending),
@@ -1153,7 +1196,7 @@ pub fn spawn_check_thread(
                     let _ = tx.send(UpdaterEvent::UpToDate { checked_at });
                 }
                 Ok(Some(info)) => {
-                    if auto_download {
+                    if auto_download && !info.install_kind.is_package_managed() {
                         let _ = tx.send(UpdaterEvent::Available(info.clone()));
                         match download_and_verify_update(&info, &tx) {
                             Ok(ready) => {
@@ -2005,6 +2048,41 @@ mod tests {
         assert_eq!(t.name, "ixo-9.9.9-linux-x86_64.tar.gz");
         let (z, _) = select_asset_for_kind(&assets, InstallKind::WindowsPortable, "x86_64").unwrap();
         assert_eq!(z.name, "ixo-9.9.9-windows-x86_64-portable.zip");
+    }
+
+    #[test]
+    fn aur_installs_are_never_downloaded() {
+        let a = |n: &str| ReleaseAsset {
+            name: n.into(),
+            url: format!("https://github.com/ryhndastra/ixo/releases/download/v9.9.9/{n}"),
+            sha256: String::new(),
+            size: 1,
+        };
+        let assets = vec![
+            a("ixo-9.9.9-1.x86_64.rpm"),
+            a("ixo-9.9.9-linux-x86_64-files.json"),
+            a("ixo-9.9.9-linux-x86_64.ixopack"),
+            a("ixo-9.9.9-linux-x86_64.tar.gz"),
+            a("ixo_9.9.9_amd64.deb"),
+        ];
+        let (asset, kind) = select_asset_for_kind(&assets, InstallKind::LinuxPacman, "x86_64").unwrap();
+        assert_eq!(asset.name, "ixo-9.9.9-linux-x86_64.tar.gz");
+        assert_eq!(kind, InstallKind::LinuxPacman);
+        assert!(kind.is_package_managed());
+        assert!(!supports_delta(kind));
+        assert!(kind.manual_update_hint().unwrap().contains("yay"));
+        let info = UpdateInfo {
+            version: "9.9.9".into(),
+            tag: "v9.9.9".into(),
+            release_url: String::new(),
+            published_at: String::new(),
+            asset,
+            install_kind: kind,
+            notes: Vec::new(),
+            delta: None,
+        };
+        let (tx, _rx) = mpsc::channel();
+        assert!(download_and_verify_update(&info, &tx).is_err());
     }
 
     #[test]

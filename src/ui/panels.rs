@@ -1895,7 +1895,10 @@ impl IxoApp {
         let (version, notes, ready) = match &self.update_status {
             UpdateStatus::Ready(p) => (p.version.clone(), &p.notes, true),
             // Without background downloads the prompt offers to download and install.
-            UpdateStatus::Available(i) if !self.config.general.auto_download_updates => {
+            UpdateStatus::Available(i)
+                if !self.config.general.auto_download_updates
+                    && !i.install_kind.is_package_managed() =>
+            {
                 (i.version.clone(), &i.notes, false)
             }
             _ => return None,
