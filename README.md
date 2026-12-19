@@ -13,9 +13,9 @@
 </p>
 
 <p align="center">
-  <a href="docs/media/ixo-1.3.7-launch.mp4"><img src="docs/media/banner.gif" alt="Ixo launch film: real Ixo screens with captions" width="752" /></a>
+  <a href="docs/media/ixo-1.3.7-launch.mp4"><img src="docs/media/banner.gif" alt="Ixo launch film: Your browser should feel light. Meet Ixo. Chromium inside, pure Rust outside." width="752" /></a>
   <br />
-  <sub><a href="docs/media/ixo-1.3.7-launch.mp4">Watch the launch film (26 s, with sound)</a></sub>
+  <sub><a href="docs/media/ixo-1.3.7-launch.mp4">Watch the launch film (40 s, 1080p60, with sound)</a></sub>
 </p>
 
 <p align="center">
