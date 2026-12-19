@@ -22,6 +22,18 @@ impl IxoApp {
                     self.last_activity_at = Instant::now();
                 }
                 {
+                    // Every 20 s, close Chromium's camera/screen capture service if no tab uses it.
+                    static NEXT_CAPTURE_CHECK: std::sync::Mutex<Option<Instant>> =
+                        std::sync::Mutex::new(None);
+                    if let Ok(mut next) = NEXT_CAPTURE_CHECK.lock() {
+                        let now = Instant::now();
+                        if next.is_none_or(|t| now >= t) {
+                            *next = Some(now + std::time::Duration::from_secs(20));
+                            crate::engine::capture_idle::check_in_background();
+                        }
+                    }
+                }
+                {
                     // First ticks of the window's event loop, so the run log shows it ran.
                     static TICKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                     let n = TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

@@ -202,6 +202,17 @@ pub fn stop_screen_share(_tab_id: u64, _req_id: u64) {}
 #[cfg(not(target_os = "linux"))]
 pub fn stop_tab_screen_shares(_tab_id: u64) {}
 
+/// True while Ixo's own Linux screen capture runs for some tab.
+#[cfg(not(target_os = "linux"))]
+pub fn any_active() -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+pub fn any_active() -> bool {
+    sessions_map().lock().map(|m| !m.is_empty()).unwrap_or(true)
+}
+
 #[cfg(target_os = "linux")]
 struct SendBrowserHandle(Browser);
 #[cfg(target_os = "linux")]
