@@ -1549,7 +1549,7 @@ impl IxoApp {
                         self.config.privacy.scan_downloads,
                         Message::SettingScanDownloads,
                     ),
-                    text("VirusTotal API key (optional). With a key, Ixo asks VirusTotal's ~70 antivirus engines about each download. Only the file's fingerprint (SHA-256) is sent, never the file. Get a free key at virustotal.com: sign in, open your profile menu, choose API key. Free keys allow 4 checks a minute and 500 a day.")
+                    text("Every finished download is checked on this computer: for programs disguised as photos or documents (like foto.jpg.apk), and with the antivirus already installed (Microsoft Defender on Windows, ClamAV on Linux if you have it, Gatekeeper on macOS). Nothing is sent anywhere. Optional: add your own VirusTotal API key to also ask its ~70 antivirus engines; then only the file's fingerprint (SHA-256) is sent, never the file. Free keys from virustotal.com allow 4 checks a minute and 500 a day.")
                         .size(12)
                         .color(p.text_muted),
                     row![

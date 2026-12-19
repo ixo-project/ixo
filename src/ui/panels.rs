@@ -1912,7 +1912,7 @@ impl IxoApp {
         let verdict = if *total > 0 {
             format!("{malicious} of {total} antivirus engines on {source} detected this file as malware.")
         } else {
-            format!("{label} (source: {source}).")
+            format!("{label}. Found by {source}.")
         };
         let mut body = column![
             text("Dangerous file downloaded").size(17).color(danger),
