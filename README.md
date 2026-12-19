@@ -9,13 +9,13 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.3.7</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
+  <strong>Status:</strong> <code>v1.4.0</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
 </p>
 
 <p align="center">
-  <a href="docs/media/ixo-1.3.7-launch.mp4"><img src="docs/media/banner.gif" alt="Ixo launch film: Your browser should feel light. Meet Ixo. Chromium inside, pure Rust outside." width="752" /></a>
+  <a href="docs/media/ixo-launch-film.mp4"><img src="docs/media/banner.gif" alt="Ixo launch film: Your browser should feel light. Meet Ixo. Chromium inside, pure Rust outside." width="752" /></a>
   <br />
-  <sub><a href="docs/media/ixo-1.3.7-launch.mp4">Watch the launch film (40 s, 1080p60, with sound)</a></sub>
+  <sub><a href="docs/media/ixo-launch-film.mp4">Watch the launch film (40 s, 1080p60, with sound)</a></sub>
 </p>
 
 <p align="center">
@@ -37,11 +37,13 @@
 
 ---
 
-## What's New in v1.3.7
+## What's New in v1.4.0
 
 - **Updates You Can See:** When a new version is found, Ixo shows a prompt with the version, its What's New notes and `Update now` / `Later` (Later hides it until the next start). The startup check retries after 30 seconds, 2 minutes and 5 minutes when the network is not ready yet (previously one failed check waited 15 minutes). A background download shows its progress in the toolbar (`Updating 42%`) and continues where it stopped if Ixo was closed or the connection dropped. Release builds now put the What's New notes into `latest.json`.
 - **Much Smaller Updates:** Windows (installer and portable) and Linux `.tar.gz` installs download a ~15 MB `.ixopack` with only Ixo's own files when every Chromium/CEF file already matches the release's per-file SHA-256 list, instead of the 151–214 MB full package. Files are unpacked and verified in a staging folder and swapped after Ixo exits, with backups and rollback; anything unusual falls back to the full package. `.deb`/`.rpm`, AppImage and macOS keep full updates.
 - **Trackpad Swipe Navigation:** Two-finger swipe right goes Back and swipe left goes Forward, with an arrow at the page edge. It only navigates when nothing under the pointer can scroll further that way, so wide tables, carousels and sideways-scrolling pages keep working. Pinch zoom and mouse wheel notches are ignored.
+- **Find and Add Chrome Extensions:** The Extensions page lists popular Chrome Web Store extensions with one-click `Add` and a search box, `Search Chrome Web Store` opens the store, and an `Add to Ixo` button appears on any extension's store page. `Open` shows an extension's popup or options page in a tab. Web Store packages are checked against the extension's own signature before they are installed.
+- **Load Unpacked No Longer Freezes Ixo:** The folder picker for `Load Unpacked (MV3)` and the other file pickers now open without freezing the window, and `manifest.json` is found one folder down.
 - **Nothing Sent to Google:** Chromium's built-in Google Safe Browsing is switched off in the profile (it reported finished downloads to `sb-ssl.google.com`), and the favicon fallback through `www.google.com/s2/favicons` is removed. Ixo's on-device site lists and local download check stay on.
 
 ## What's New in v1.3.6
@@ -63,7 +65,7 @@
 - **Cross-Platform Fixes:** `Cmd` shortcuts on macOS (`Cmd+[` / `Cmd+]` for Back/Forward), AltGr typing on Windows non-US layouts, valid `file://` URLs for files opened from Explorer, atomic config writes, no lost logins on Linux when `XDG_DATA_HOME` is empty, cookie encryption through the desktop keyring on Linux, and DoH for ixo's own background requests.
 - **Includes all `v1.3.4` improvements:** HTML5 in-page drag-and-drop, public package manager distribution, safe idle reclaim and the built-in Ixo Task Manager (`Shift+Esc`).
 
-> See [GitHub Releases](https://github.com/ryhndastra/ixo/releases) for full version-by-version changelogs.
+> See [CHANGELOG.md](CHANGELOG.md) and [GitHub Releases](https://github.com/ryhndastra/ixo/releases) for full version-by-version notes.
 
 ## Demo
 

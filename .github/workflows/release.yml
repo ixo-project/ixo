@@ -36,6 +36,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Check release notes for this version
+        if: matrix.os == 'ubuntu-22.04'
+        shell: bash
+        run: python3 scripts/release-notes.py --check
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
@@ -312,10 +317,16 @@ jobs:
           path: publish-inputs/*
           retention-days: 1
 
+      - name: Write release notes from CHANGELOG.md
+        shell: bash
+        run: python3 scripts/release-notes.py --tag "${GITHUB_REF_NAME}" release-notes.md
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: release-flat/*
+          name: Ixo ${{ github.ref_name }}
+          body_path: release-notes.md
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, 'beta') || contains(github.ref_name, 'alpha') }}
 
