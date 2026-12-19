@@ -196,11 +196,8 @@ impl Forwarded {
 }
 
 /// Reads one forwarded URL, hands it to the window and answers only if the window took it.
-fn serve_one<S>(stream: S, tx: &mpsc::Sender<Forwarded>)
-where
-    for<'a> &'a S: Read + Write,
-{
-    let Some(target) = read_forwarded_target(&stream) else {
+fn serve_one<S: Read + Write>(mut stream: S, tx: &mpsc::Sender<Forwarded>) {
+    let Some(target) = read_forwarded_target(&mut stream) else {
         return;
     };
     let (ack, taken) = mpsc::channel();
@@ -208,9 +205,8 @@ where
         return;
     }
     if taken.recv_timeout(IPC_ACK_TIMEOUT).is_ok() {
-        let mut w = &stream;
-        let _ = w.write_all(IPC_ACK);
-        let _ = w.flush();
+        let _ = stream.write_all(IPC_ACK);
+        let _ = stream.flush();
     }
 }
 
