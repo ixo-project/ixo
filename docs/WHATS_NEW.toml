@@ -8,6 +8,10 @@ tagline = "Updates now download on their own and ask you before installing, even
 title = "Updates You Can See"
 summary = "When a new version is ready, Ixo shows what is new in it with Update now and Later buttons. If the network is not ready when Ixo starts, it tries again after 30 seconds instead of waiting 15 minutes, the toolbar shows how far the download is, and a download that was cut off continues where it stopped."
 
+[[new]]
+title = "Much Smaller Updates"
+summary = "On Windows and with the Linux .tar.gz install, Ixo now downloads only its own files, about 15 MB, instead of the whole 150 MB or more package. Chromium is downloaded again only when its version changes."
+
 [[fixes]]
 title = "Includes all v1.3.6 and v1.3.5 Improvements"
 summary = "The on-device malware check for downloads, warnings for dangerous sites, a private DevTools connection, memory limits that fit your laptop, and the one-click hand-off for Netflix."
