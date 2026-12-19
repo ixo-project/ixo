@@ -1,21 +1,13 @@
 <p align="center">
-  <img src="assets/icon.png" alt="Ixo Browser" width="112" />
+  <a href="docs/media/ixo-launch-film.mp4"><img src="docs/media/banner.gif" alt="Ixo Browser. Your browser should feel light. Meet Ixo: Chromium inside, pure Rust outside." width="800" /></a>
 </p>
-
-<h1 align="center">Ixo Browser</h1>
 
 <p align="center">
   An ultra-lightweight, cross-platform, GPU-accelerated native Rust web browser built with <strong>Iced 0.14 (<code>wgpu 27</code>)</strong> and <strong>CEF (Chromium Embedded Framework)</strong> — zero Electron, zero Node.js runtime overhead.
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.4.0</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
-</p>
-
-<p align="center">
-  <a href="docs/media/ixo-launch-film.mp4"><img src="docs/media/banner.gif" alt="Ixo launch film: Your browser should feel light. Meet Ixo. Chromium inside, pure Rust outside." width="752" /></a>
-  <br />
-  <sub><a href="docs/media/ixo-launch-film.mp4">Watch the launch film (40 s, 1080p60, with sound)</a></sub>
+  <strong>Status:</strong> <code>v1.4.0</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
 </p>
 
 <p align="center">
