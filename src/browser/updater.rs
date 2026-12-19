@@ -15,7 +15,10 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+// Stdio is only needed by the Linux and macOS update helpers.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::process::Stdio;
 use std::sync::mpsc;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
