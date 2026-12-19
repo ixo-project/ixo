@@ -1,6 +1,6 @@
 {
-  "version": "1.3.4",
-  "url": "https://github.com/ryhndastra/ixo/releases/download/v1.3.4/ixo-1.3.4-linux-x86_64.tar.gz",
-  "hash": "sha256-L8BWbVPwABVOZ4FCHi3eWDA8BLlhdIUWyv4r8bAnvos=",
-  "sha256_hex": "2fc0566d53f000154e6781421e2dde58303c04b961748516cafe2bf1b027be8b"
+  "version": "1.3.5",
+  "url": "https://github.com/ryhndastra/ixo/releases/download/v1.3.5/ixo-1.3.5-linux-x86_64.tar.gz",
+  "hash": "sha256-MkCkVZVI05VtB3msAWdM2qIGqBo+hnn+Ij8TmIcvUCg=",
+  "sha256_hex": "3240a4559548d3956d0779ac01674cdaa206a81a3e8679fe223f1398872f5028"
 }
