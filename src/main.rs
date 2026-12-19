@@ -183,8 +183,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(code);
     }
 
-    diag::init();
-
     if std::env::args().any(|a| a == "--av-self-test") {
         std::process::exit(browser::local_scan::run_self_test());
     }
@@ -212,13 +210,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if let Some(ref url) = cli_url {
         if ipc::try_forward_url_to_running_instance(url) {
-            diag::note("Another Ixo window took the URL; exiting");
             return Ok(());
         }
     } else if ipc::try_focus_running_instance() {
-        diag::note("Another Ixo window answered; showing that one and exiting");
         return Ok(());
     }
+
+    // Only the instance that opens its own window starts a fresh run log; a launch that just
+    // handed its URL to a running window must not wipe that window's log.
+    diag::init();
 
     println!(
         "Ixo v{} Initializing Chromium (CEF) + GPU (iced/wgpu)...",
