@@ -941,6 +941,8 @@ pub struct IxoApp {
     pub(super) last_favicon_poll: Instant,
     pub(super) last_minimized_poll: Instant,
     pub(super) last_update_check: Instant,
+    /// Background update checks that failed in a row; drives the quick retry schedule.
+    pub(super) update_check_failures: u32,
     pub(super) last_auto_reclaim: Instant,
     pub(super) mem_reclaim_in_flight: Arc<AtomicBool>,
     pub(super) on_battery: bool,
@@ -1856,6 +1858,7 @@ impl IxoApp {
             last_favicon_poll: Instant::now(),
             last_minimized_poll: Instant::now(),
             last_update_check: Instant::now(),
+            update_check_failures: 0,
             last_auto_reclaim: Instant::now(),
             mem_reclaim_in_flight: Arc::new(AtomicBool::new(false)),
             on_battery: crate::engine::is_on_battery_power(),
@@ -3464,10 +3467,12 @@ impl IxoApp {
             use crate::browser::updater::{UpdateStatus, UpdaterEvent};
             match ev {
                 UpdaterEvent::UpToDate { checked_at } => {
+                    self.update_check_failures = 0;
                     self.update_status = UpdateStatus::UpToDate { checked_at };
                     self.settings_status_toast = None;
                 }
                 UpdaterEvent::Available(info) => {
+                    self.update_check_failures = 0;
                     self.update_status = UpdateStatus::Available(info);
                     self.settings_status_toast = None;
                 }
@@ -3495,6 +3500,10 @@ impl IxoApp {
                     ));
                 }
                 UpdaterEvent::Error(err) => {
+                    // Retry soon (30 s, 2 min, 5 min) instead of waiting 15 minutes, e.g. when
+                    // the startup check ran before Wi-Fi was connected.
+                    self.update_check_failures = self.update_check_failures.saturating_add(1);
+                    self.last_update_check = Instant::now();
                     let was_manual_check = matches!(
                         self.update_status,
                         UpdateStatus::Checking

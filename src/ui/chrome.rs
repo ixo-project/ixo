@@ -21,6 +21,31 @@ fn format_mem(bytes: u64) -> String {
 }
 
 impl IxoApp {
+    fn update_progress_pill<'a>(label: String, accent: Color) -> Element<'a, Message> {
+        button(text(label).size(11.0).color(accent))
+            .on_press(Message::OpenInternalPage("ixo://settings".to_string()))
+            .padding([3, 8])
+            .style(move |_, status| button::Style {
+                background: Some(Background::Color(Color::from_rgba(
+                    accent.r,
+                    accent.g,
+                    accent.b,
+                    if matches!(status, button::Status::Hovered) {
+                        0.20
+                    } else {
+                        0.11
+                    },
+                ))),
+                border: Border {
+                    color: Color::from_rgba(accent.r, accent.g, accent.b, 0.42),
+                    width: 1.0,
+                    radius: 999.0.into(),
+                },
+                ..button::Style::default()
+            })
+            .into()
+    }
+
     pub(super) fn view_horizontal_tabbar(&self) -> Element<'_, Message> {
         let active_id = self.tabs.active_tab_id;
         let accent = self.ui_accent();
@@ -786,6 +811,21 @@ impl IxoApp {
                         })
                         .into(),
                 )
+            }
+            // A background download used to show nothing until it finished, so users thought
+            // the auto-updater was not running. Show its progress in the same small pill.
+            crate::browser::updater::UpdateStatus::Downloading {
+                downloaded, total, ..
+            } => {
+                let label = if *total > 0 {
+                    format!("Updating {}%", (downloaded.saturating_mul(100) / total).min(100))
+                } else {
+                    "Updating…".to_string()
+                };
+                Some(Self::update_progress_pill(label, accent))
+            }
+            crate::browser::updater::UpdateStatus::Verifying { .. } => {
+                Some(Self::update_progress_pill("Verifying update".to_string(), accent))
             }
             _ => None,
         };

@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.3.6</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
+  <strong>Status:</strong> <code>v1.3.7</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
 </p>
 
 <p align="center">
@@ -30,6 +30,10 @@
 </p>
 
 ---
+
+## What's New in v1.3.7
+
+- **Updates Install on Their Own Again:** The startup update check now retries after 30 seconds, 2 minutes and 5 minutes when the network is not ready yet (previously one failed check waited 15 minutes). A background download shows its progress in the toolbar (`Updating 42%`), continues where it stopped if Ixo was closed or the connection dropped, and a verified update is installed automatically the next time Ixo starts (Windows installer and portable, Linux tarball and AppImage, macOS). `.deb`/`.rpm` installs still ask through `Restart to Update` because they need an admin password.
 
 ## What's New in v1.3.6
 

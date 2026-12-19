@@ -345,6 +345,15 @@ pub fn cleanup_old_updates() {
             if keep_file.as_ref().is_some_and(|k| k == &path) {
                 continue;
             }
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            // Keep the one-try marker next to a ready update, and keep a recent partial
+            // download so a slow 150+ MB download continues next time instead of restarting.
+            if keep_file.is_some() && name == "startup_apply_attempt" {
+                continue;
+            }
+            if name.ends_with(".part") && is_recent(&path, 7 * 24 * 3600) {
+                continue;
+            }
             // Remove stale .part files, old installers, and temporary apply scripts
             let is_pending_json =
                 path.file_name().and_then(|n| n.to_str()) == Some("pending.json");
@@ -357,6 +366,14 @@ pub fn cleanup_old_updates() {
             }
         }
     }
+}
+
+fn is_recent(path: &Path, max_age_secs: u64) -> bool {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age.as_secs() <= max_age_secs)
 }
 
 /// Load a previously downloaded & SHA-256 verified update if it is still newer than
@@ -899,23 +916,58 @@ pub fn download_and_verify_update(
         .user_agent(&format!("Ixo-Browser/{CURRENT_VERSION}"))
         .build();
 
-    let resp = agent
-        .get(&info.asset.url)
+    // Continue a partial download left by an earlier run (app closed, network dropped)
+    // instead of starting the whole installer again.
+    let resume_from = fs::metadata(&part_path)
+        .map(|m| m.len())
+        .ok()
+        .filter(|&n| n > 0 && (info.asset.size == 0 || n < info.asset.size))
+        .unwrap_or(0);
+    let mut req = agent.get(&info.asset.url);
+    if resume_from > 0 {
+        req = req.set("Range", &format!("bytes={resume_from}-"));
+    }
+    let resp = req
         .call()
         .map_err(|e| format!("Update download failed: {e}"))?;
+    let resumed = resume_from > 0 && resp.status() == 206;
 
-    let total = resp
+    let remaining = resp
         .header("Content-Length")
         .and_then(|v| v.parse::<u64>().ok())
-        .filter(|&n| n > 0)
-        .unwrap_or(info.asset.size);
+        .filter(|&n| n > 0);
+    let total = match (resumed, remaining) {
+        (true, Some(rest)) => resume_from + rest,
+        (false, Some(all)) => all,
+        _ => info.asset.size,
+    };
 
     let mut reader = resp.into_reader();
-    let mut file =
-        fs::File::create(&part_path).map_err(|e| format!("Failed creating temp update file: {e}"))?;
     let mut hasher = Sha256Hasher::new();
     let mut buf = [0u8; 64 * 1024];
     let mut downloaded: u64 = 0;
+    let mut file = if resumed {
+        // Hash what is already on disk so the final SHA-256 covers the whole file.
+        let mut existing = fs::File::open(&part_path)
+            .map_err(|e| format!("Failed reading partial update file: {e}"))?;
+        loop {
+            match existing.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    hasher.update(&buf[..n]);
+                    downloaded += n as u64;
+                }
+                Err(e) => return Err(format!("Failed reading partial update file: {e}")),
+            }
+        }
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&part_path)
+            .map_err(|e| format!("Failed opening partial update file: {e}"))?
+    } else {
+        fs::File::create(&part_path)
+            .map_err(|e| format!("Failed creating temp update file: {e}"))?
+    };
     let mut last_emit = std::time::Instant::now();
 
     let _ = tx.send(UpdaterEvent::Progress {
@@ -929,7 +981,7 @@ pub fn download_and_verify_update(
             Ok(0) => break,
             Ok(n) => n,
             Err(e) => {
-                let _ = fs::remove_file(&part_path);
+                // Keep the partial file; the next check continues from here.
                 return Err(format!("Download stream interrupted: {e}"));
             }
         };
@@ -1096,6 +1148,64 @@ pub fn launch_ready_update(pending: &PendingUpdate) -> Result<bool, String> {
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         Err("Auto-update apply is not supported on this platform".into())
+    }
+}
+
+/// Installs an update that finished downloading during an earlier run, before any window
+/// opens, so users get the new version on the next start without visiting Settings.
+/// Returns `true` when an installer or helper was started and Ixo should exit right away.
+/// Each version is tried once this way; if it did not take, the "Update" pill stays and the
+/// user can still install it by hand.
+pub fn apply_ready_update_on_startup(auto_download: bool) -> bool {
+    if !auto_download || std::env::var_os("IXO_NO_STARTUP_UPDATE").is_some() {
+        return false;
+    }
+    let Some(pending) = load_cached_ready_update() else {
+        return false;
+    };
+    if !installs_without_password(pending.install_kind) {
+        return false;
+    }
+    let marker = updates_dir().join("startup_apply_attempt");
+    let already_tried = fs::read_to_string(&marker)
+        .map(|s| s.trim() == pending.version)
+        .unwrap_or(false);
+    if already_tried {
+        return false;
+    }
+    let _ = fs::write(&marker, &pending.version);
+    match launch_ready_update(&pending) {
+        Ok(started) => started,
+        Err(err) => {
+            eprintln!("[Updater] Startup install of v{} failed: {err}", pending.version);
+            false
+        }
+    }
+}
+
+/// Install types that finish without an admin password prompt. System packages (.deb/.rpm)
+/// ask for a password through pkexec, so those wait for the user to click "Restart to Update".
+fn installs_without_password(kind: InstallKind) -> bool {
+    matches!(
+        kind,
+        InstallKind::WindowsInstaller
+            | InstallKind::WindowsPortable
+            | InstallKind::LinuxUserTarball
+            | InstallKind::LinuxAppImage
+            | InstallKind::MacOsDmg
+    )
+}
+
+/// Seconds to wait before the next background update check. Failed checks (no network yet
+/// right after boot, Wi-Fi still connecting, a GitHub hiccup) are retried soon instead of
+/// waiting the full 15 minutes.
+pub fn background_check_interval_secs(consecutive_failures: u32) -> u64 {
+    match consecutive_failures {
+        0 => 15 * 60,
+        1 => 30,
+        2 => 2 * 60,
+        3 => 5 * 60,
+        _ => 15 * 60,
     }
 }
 
@@ -1493,6 +1603,26 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn failed_background_checks_retry_soon() {
+        use super::background_check_interval_secs as next;
+        assert_eq!(next(0), 900);
+        assert_eq!(next(1), 30);
+        assert_eq!(next(2), 120);
+        assert_eq!(next(3), 300);
+        assert_eq!(next(9), 900);
+    }
+
+    #[test]
+    fn startup_install_skips_password_prompts() {
+        use super::{installs_without_password as ok, InstallKind};
+        assert!(ok(InstallKind::WindowsInstaller));
+        assert!(ok(InstallKind::LinuxAppImage));
+        assert!(!ok(InstallKind::LinuxDeb));
+        assert!(!ok(InstallKind::LinuxRpm));
+        assert!(!ok(InstallKind::LinuxManual));
+    }
+
     use super::*;
 
     #[test]

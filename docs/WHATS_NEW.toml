@@ -2,12 +2,12 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Downloads are now checked for malware right on your computer, with no account or API key."
+tagline = "Updates now download and install on their own, even on a slow connection."
 
 [[new]]
-title = "Malware Check Without an API Key"
-summary = "Every finished download is checked on your computer. Ixo catches programs disguised as photos or documents (like foto.jpg.apk, or a PDF that is really an app), common in files sent over WhatsApp, and asks the antivirus you already have (Microsoft Defender on Windows, ClamAV on Linux if installed) for its verdict, showing the threat name if it finds one. On macOS, Gatekeeper checks the file when you open it. Nothing about your files is sent anywhere. A VirusTotal key is now optional."
+title = "Updates Install on Their Own"
+summary = "Ixo now installs a downloaded update by itself the next time you open it. If the network is not ready when Ixo starts, it tries again after 30 seconds instead of waiting 15 minutes, the toolbar shows how far the download is, and a download that was cut off continues where it stopped."
 
 [[fixes]]
-title = "Includes all v1.3.5 Improvements"
-summary = "Warnings for dangerous sites, a private DevTools connection, memory limits that fit your laptop, the one-click hand-off for Netflix, and steadier fullscreen and shortcuts."
+title = "Includes all v1.3.6 and v1.3.5 Improvements"
+summary = "The on-device malware check for downloads, warnings for dangerous sites, a private DevTools connection, memory limits that fit your laptop, and the one-click hand-off for Netflix."
