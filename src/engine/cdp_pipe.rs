@@ -38,6 +38,10 @@ struct Pipe {
 
 static PIPE: OnceLock<Pipe> = OnceLock::new();
 static PREPARED: Mutex<Option<(File, File, Option<String>)>> = Mutex::new(None);
+/// `--remote-debugging-io-pipes` value (Windows). Kept apart from PREPARED because the pipe ends
+/// are taken by [`start`] before CEF builds its command line.
+static IO_PIPES_SWITCH: Mutex<Option<String>> = Mutex::new(None);
+static RESERVED: AtomicBool = AtomicBool::new(false);
 static ALIVE: AtomicBool = AtomicBool::new(false);
 
 /// Whether the private pipe transport should be used. `IXO_CDP_PORT=1` restores the legacy
@@ -69,8 +73,12 @@ pub fn reserve() -> bool {
     }
     match create_os_pipes() {
         Ok((our_reader, our_writer, switch_value)) => {
+            if let Ok(mut sw) = IO_PIPES_SWITCH.lock() {
+                *sw = switch_value.clone();
+            }
             if let Ok(mut slot) = PREPARED.lock() {
                 *slot = Some((our_reader, our_writer, switch_value));
+                RESERVED.store(true, Ordering::Relaxed);
                 return true;
             }
             false
@@ -84,15 +92,29 @@ pub fn reserve() -> bool {
 
 /// Value for `--remote-debugging-io-pipes` (Windows only), if the pipe was reserved.
 pub fn io_pipes_switch() -> Option<String> {
-    PREPARED
-        .lock()
-        .ok()
-        .and_then(|g| g.as_ref().and_then(|(_, _, s)| s.clone()))
+    IO_PIPES_SWITCH.lock().ok().and_then(|g| g.clone())
 }
 
 /// True when [`reserve`] succeeded and CEF should be started with `--remote-debugging-pipe`.
 pub fn is_reserved() -> bool {
-    PREPARED.lock().map(|g| g.is_some()).unwrap_or(false) || is_active()
+    RESERVED.load(Ordering::Relaxed)
+}
+
+/// If Chromium refused to start with the private pipe, start Ixo again with the loopback port
+/// (`IXO_CDP_PORT=1`) so a platform quirk can never keep the browser from opening. Returns the
+/// child's exit code, or `None` when no retry applies.
+pub fn relaunch_with_port_after_failure() -> Option<i32> {
+    if !is_reserved() || !wanted() {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    eprintln!("[CDP] Chromium did not start with the private DevTools pipe; retrying with the loopback port");
+    let status = std::process::Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .env("IXO_CDP_PORT", "1")
+        .status()
+        .ok()?;
+    Some(status.code().unwrap_or(1))
 }
 
 /// Starts the reader thread. Call right after the pipe switches were handed to Chromium.

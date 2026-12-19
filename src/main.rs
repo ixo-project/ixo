@@ -171,6 +171,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Err(err) = engine::initialize_cef() {
             eprintln!("[CDP self-test] CEF failed to start: {err}");
             engine::cdp_pipe::print_chromium_log_tail();
+            // Same safety net as a normal start, so CI shows whether users would still get in.
+            if let Some(code) = engine::cdp_pipe::relaunch_with_port_after_failure() {
+                eprintln!("[CDP self-test] fallback run with the loopback port exited with {code}");
+            }
             std::process::exit(2);
         }
         std::process::exit(engine::cdp_pipe::run_self_test());
@@ -195,6 +199,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     if let Err(err) = engine::initialize_cef() {
         log_startup_error(&format!("initialize_cef failed: {err}"));
+        if let Some(code) = engine::cdp_pipe::relaunch_with_port_after_failure() {
+            std::process::exit(code);
+        }
         return Err(err);
     }
 
