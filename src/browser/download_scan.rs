@@ -1,12 +1,13 @@
 //! Malware check for finished downloads.
 //!
-//! When a download completes, Ixo hashes the file (SHA-256) on a background thread and:
-//! 1. checks the download URL against the local phishing / malware lists (no network),
-//! 2. if the user added a VirusTotal API key in Settings, asks VirusTotal what its ~70 antivirus
-//!    engines said about that hash. Only the hash leaves the computer, never the file.
+//! When a download completes, Ixo checks it on a background thread. By default everything
+//! happens on this computer, with no account or key:
+//! 1. the download address against the local malware URL list,
+//! 2. file disguises (`foto.jpg.apk`, a "PDF" that is really a program), see `local_scan`,
+//! 3. the computer's own antivirus (Microsoft Defender, ClamAV; macOS checks on first open).
 //!
-//! Without a key, program and script files (.exe, .apk, .bat, ...) are still labelled so people
-//! think twice before opening something a stranger sent them, e.g. over WhatsApp.
+//! Optionally, with the user's own VirusTotal API key, the file's SHA-256 (never the file) is
+//! also looked up on VirusTotal. Program files are labelled either way.
 
 use std::sync::mpsc;
 use std::sync::Mutex;
@@ -24,6 +25,11 @@ pub enum ScanState {
     /// VirusTotal knows the file and no engine flagged it.
     Clean {
         total: u32,
+    },
+    /// The computer's antivirus scanned the file and found nothing.
+    LocalClean {
+        engine: &'static str,
+        risky: bool,
     },
     /// One or two engines flagged it, or some marked it suspicious.
     Suspicious {
@@ -67,6 +73,18 @@ const RISKY_EXTENSIONS: &[&str] = &[
     "pkg", "app", "command", "sh", "run", "bin", "appimage", "deb", "rpm", "iso", "img", "docm",
     "xlsm", "pptm",
 ];
+
+const ARCHIVES_AND_DOCUMENTS: &[&str] = &[
+    "zip", "rar", "7z", "tar", "gz", "tgz", "xz", "bz2", "cab", "pdf", "doc", "docx", "xls",
+    "xlsx", "ppt", "pptx", "rtf", "html", "htm", "svg",
+];
+
+fn is_archive_or_document(name: &str) -> bool {
+    name.to_ascii_lowercase()
+        .rsplit_once('.')
+        .map(|(_, ext)| ARCHIVES_AND_DOCUMENTS.contains(&ext))
+        .unwrap_or(false)
+}
 
 pub fn is_risky_file_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
@@ -156,27 +174,52 @@ fn run_job(job: &Job) -> ScanResult {
         }
     };
 
-    // Downloaded from an address on the malware list: dangerous whatever VirusTotal says.
+    let dangerous = |label: String, source: &'static str| ScanResult {
+        id: job.id,
+        sha256: sha256.clone(),
+        state: ScanState::Dangerous {
+            malicious: 0,
+            total: 0,
+            label,
+            engines: Vec::new(),
+            source,
+        },
+    };
+
+    // Downloaded from an address on the malware list.
     if crate::filter::threats::check_url(&job.url)
         == Some(crate::filter::threats::ThreatKind::Malware)
     {
-        return ScanResult {
-            id: job.id,
-            sha256,
-            state: ScanState::Dangerous {
-                malicious: 0,
-                total: 0,
-                label: "Downloaded from a known malware address".to_string(),
-                engines: Vec::new(),
-                source: "URLhaus",
-            },
-        };
+        return dangerous("Downloaded from a known malware address".to_string(), "URLhaus");
     }
 
+    let path = std::path::Path::new(&job.path);
+    // Scam tricks: a program named or built to look like a photo or document.
+    if let Some(trick) = crate::browser::local_scan::disguise_check(path, &file_name) {
+        return dangerous(trick, "Ixo file check");
+    }
+
+    let risky = is_risky_file_name(&file_name);
+    let can_carry_code = risky || is_archive_or_document(&file_name);
+    let av = crate::browser::local_scan::os_antivirus_scan(path, can_carry_code);
+    if let crate::browser::local_scan::AvVerdict::Threat { engine, name } = &av {
+        return dangerous(name.clone(), engine);
+    }
+
+    let local_state = match av {
+        crate::browser::local_scan::AvVerdict::Clean { engine } => {
+            ScanState::LocalClean { engine, risky }
+        }
+        _ if risky => ScanState::RiskyType,
+        _ => ScanState::NotChecked,
+    };
     let state = match job.api_key.as_deref() {
-        Some(key) => lookup_virustotal(&sha256, key),
-        None if is_risky_file_name(&file_name) => ScanState::RiskyType,
-        None => ScanState::NotChecked,
+        Some(key) => match lookup_virustotal(&sha256, key) {
+            // VirusTotal unreachable or out of quota: the local result still stands.
+            ScanState::Failed(_) | ScanState::Unknown => local_state,
+            vt => vt,
+        },
+        None => local_state,
     };
     ScanResult {
         id: job.id,
@@ -318,7 +361,18 @@ pub fn summary(state: &ScanState) -> Option<String> {
         }
         ScanState::Unknown => "Not known to VirusTotal yet. Open it only if you trust the sender.".to_string(),
         ScanState::RiskyType => {
-            "Program file. Open it only if you trust the sender (add a VirusTotal key in Settings to scan it).".to_string()
+            if cfg!(target_os = "macos") {
+                "Program file. macOS will check it when you open it; open it only if you trust the sender.".to_string()
+            } else {
+                "Program file. Open it only if you trust the sender.".to_string()
+            }
+        }
+        ScanState::LocalClean { engine, risky } => {
+            if *risky {
+                format!("{engine} found no threats. It is still a program: open it only if you trust the sender.")
+            } else {
+                format!("{engine} found no threats")
+            }
         }
         ScanState::NotChecked => return None,
         ScanState::Failed(reason) => format!("Malware check unavailable: {reason}"),
@@ -400,7 +454,11 @@ mod tests {
         let result = rx.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!(result.id, 7);
         assert_eq!(result.sha256.len(), 64);
-        assert_eq!(result.state, ScanState::RiskyType);
+        // RiskyType, or LocalClean when the machine has an antivirus (Defender on Windows CI).
+        assert!(matches!(
+            result.state,
+            ScanState::RiskyType | ScanState::LocalClean { risky: true, .. }
+        ));
         assert!(result.report_url().unwrap().ends_with(&result.sha256));
         let _ = std::fs::remove_dir_all(&dir);
     }

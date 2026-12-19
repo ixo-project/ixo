@@ -163,6 +163,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(code);
     }
 
+    if std::env::args().any(|a| a == "--av-self-test") {
+        std::process::exit(browser::local_scan::run_self_test());
+    }
     if std::env::args().any(|a| a == "--cdp-self-test") {
         println!(
             "[CDP self-test] transport: {}",

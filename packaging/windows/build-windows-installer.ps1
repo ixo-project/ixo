@@ -105,6 +105,15 @@ if ($env:IXO_CI_SMOKE -eq "1") {
         if ($ControlOk) { throw "[FATAL] Chromium starts with the port but not with the private pipe" }
         Write-Host "::warning::Chromium could not start on this runner at all; pipe not verified here"
     }
+    # Download protection: scan the harmless EICAR test file with Microsoft Defender.
+    Write-Host "[Smoke] Download scan with Microsoft Defender (EICAR test file)"
+    $AvOut = Join-Path $env:RUNNER_TEMP "ixo-av-out.txt"
+    $Av = Start-Process -FilePath (Join-Path $StageDir "ixo.exe") -ArgumentList "--av-self-test" `
+        -WorkingDirectory $StageDir -PassThru -RedirectStandardOutput $AvOut
+    $null = $Av.Handle
+    if (-not $Av.WaitForExit(180000)) { Stop-Process -Id $Av.Id -Force -ErrorAction SilentlyContinue }
+    Get-Content $AvOut -ErrorAction SilentlyContinue | Out-Host
+    if ($Av.ExitCode -ne 0) { Write-Host "::warning::Microsoft Defender did not report the EICAR test file on this runner" }
 }
 
 # 2. Clean-room privacy audit: abort if ANY user/test data leaked into stage
