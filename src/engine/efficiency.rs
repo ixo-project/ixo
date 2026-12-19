@@ -1287,6 +1287,19 @@ pub fn renderer_js_heap_limit_mb(eco: bool, total_ram_mb: Option<u64>) -> u32 {
     }
 }
 
+/// GPU tile memory budget (`force-gpu-mem-available-mb`). A fixed 160 MB made big or HiDPI
+/// screens checkerboard while scrolling; machines with more RAM (and usually better GPUs) get
+/// more room, small and eco setups keep the lean budget.
+pub fn gpu_memory_budget_mb(eco: bool, total_ram_mb: Option<u64>) -> u32 {
+    match (eco, total_ram_mb) {
+        (true, _) => 96,
+        (false, None) => 160,
+        (false, Some(ram)) if ram < 6 * 1024 => 160,
+        (false, Some(ram)) if ram < 12 * 1024 => 256,
+        (false, Some(_)) => 384,
+    }
+}
+
 #[cfg(test)]
 mod heap_limit_tests {
     use super::*;
@@ -1300,6 +1313,15 @@ mod heap_limit_tests {
         assert_eq!(renderer_js_heap_limit_mb(true, Some(16 * 1024)), 512);
         assert_eq!(renderer_js_heap_limit_mb(false, None), 512);
         assert!(total_physical_memory_mb().unwrap_or(1) > 0);
+    }
+
+    #[test]
+    fn gpu_budget_scales_with_ram_and_eco() {
+        assert_eq!(gpu_memory_budget_mb(true, Some(32 * 1024)), 96);
+        assert_eq!(gpu_memory_budget_mb(false, Some(4 * 1024)), 160);
+        assert_eq!(gpu_memory_budget_mb(false, Some(8 * 1024)), 256);
+        assert_eq!(gpu_memory_budget_mb(false, Some(16 * 1024)), 384);
+        assert_eq!(gpu_memory_budget_mb(false, None), 160);
     }
 }
 

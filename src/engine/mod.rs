@@ -867,9 +867,14 @@ wrap_app! {
                     Some(&CefString::from("num-raster-threads")),
                     Some(&CefString::from("2")),
                 );
+                let gpu_budget = efficiency::gpu_memory_budget_mb(
+                    eco_startup,
+                    efficiency::total_physical_memory_mb(),
+                )
+                .to_string();
                 cmd.append_switch_with_value(
                     Some(&CefString::from("force-gpu-mem-available-mb")),
-                    Some(&CefString::from(if eco_startup { "96" } else { "160" })),
+                    Some(&CefString::from(gpu_budget.as_str())),
                 );
                 let heap_mb = efficiency::renderer_js_heap_limit_mb(
                     eco_startup,
