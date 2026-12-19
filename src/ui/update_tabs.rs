@@ -270,6 +270,7 @@ impl IxoApp {
                 clipboard::write(s)
             }
             Message::ConfirmQuitNow => {
+                crate::diag::note("Exit: quit confirmed");
                 self.pending_confirm_quit = false;
                 if self.config.privacy.clear_cookies_on_close {
                     crate::engine::clear_all_cookies();
@@ -558,6 +559,7 @@ impl IxoApp {
                 }
                 let _ = self.tabs.close_tab(id);
                 if self.tabs.tab_count() == 0 {
+                    crate::diag::note(&format!("Exit: the last tab ({id}) was closed"));
                     self.save_session();
                     if let Some(wid) = self.window_id {
                         return Ok(window::close(wid));
@@ -1341,6 +1343,7 @@ impl IxoApp {
                 Task::none()
             }
             Message::CloseWindow => {
+                crate::diag::note("Exit requested: close button or menu");
                 self.app_menu_open = false;
                 if self.config.tabs.confirm_quit && self.tabs.tab_count() > 1 {
                     self.pending_confirm_quit = true;

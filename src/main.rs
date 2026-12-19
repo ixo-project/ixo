@@ -2,6 +2,7 @@
 
 pub mod browser;
 pub mod config;
+pub mod diag;
 pub mod engine;
 pub mod filter;
 pub mod ipc;
@@ -182,6 +183,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(code);
     }
 
+    diag::init();
+
     if std::env::args().any(|a| a == "--av-self-test") {
         std::process::exit(browser::local_scan::run_self_test());
     }
@@ -209,9 +212,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if let Some(ref url) = cli_url {
         if ipc::try_forward_url_to_running_instance(url) {
+            diag::note("Another Ixo window took the URL; exiting");
             return Ok(());
         }
     } else if ipc::try_focus_running_instance() {
+        diag::note("Another Ixo window answered; showing that one and exiting");
         return Ok(());
     }
 
@@ -219,7 +224,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Ixo v{} Initializing Chromium (CEF) + GPU (iced/wgpu)...",
         env!("CARGO_PKG_VERSION")
     );
+    diag::note("Starting Chromium");
     if let Err(err) = engine::initialize_cef() {
+        diag::note(&format!("Chromium failed to start: {err}"));
         log_startup_error(&format!("initialize_cef failed: {err}"));
         if let Some(code) = engine::cdp_pipe::relaunch_with_port_after_failure() {
             std::process::exit(code);
@@ -245,6 +252,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|s| s.window_maximized)
         .unwrap_or(false);
 
+    diag::note("Chromium started; opening the window");
     let res = iced::application(move || IxoApp::boot(cli_url.clone()), IxoApp::update, IxoApp::view)
         .title(IxoApp::title)
         .theme(IxoApp::theme)
@@ -266,7 +274,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .run();
 
+    diag::note(&format!("Window loop ended: {res:?}"));
     engine::shutdown_cef();
+    diag::note("Chromium shut down");
 
     if let Err(e) = res {
         log_startup_error(&format!("iced application error: {e}"));

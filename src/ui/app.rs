@@ -1455,6 +1455,7 @@ fn fetch_web_search_suggestions(query: &str, use_ddg: bool) -> Vec<String> {
 
 impl IxoApp {
     pub fn boot(initial_cli_url: Option<String>) -> (Self, Task<Message>) {
+        crate::diag::note("Window created; restoring tabs");
         let mut config = Config::load();
         crate::filter::set_global_shield_enabled(config.privacy.adblock_enabled);
         crate::filter::set_tracking_level(&config.privacy.tracking_protection);
@@ -3800,6 +3801,7 @@ impl IxoApp {
                     }
                 }
                 EngineEvent::PageClosedTab { tab_id } => {
+                    crate::diag::note(&format!("A page closed its own popup tab {tab_id}"));
                     if self.tabs.get_tab(tab_id).is_some() {
                         let _ = self.update(Message::CloseTab(tab_id));
                     }
