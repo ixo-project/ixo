@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.4.0</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
+  <strong>Status:</strong> <code>v1.4.1</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
 </p>
 
 <p align="center">
@@ -28,6 +28,12 @@
 </p>
 
 ---
+
+## What's New in v1.4.1
+
+- **Google Sign-In Works Again:** Google refused to sign in with "This browser or app may not be secure" because Chromium marked Ixo as a browser under automation (`navigator.webdriver` was true since 1.3.5). Ixo now reports itself like any normal browser.
+- **Sign-In Popups Stay Connected:** Popups opened by a page (Google Colab's `auth.authenticate_user()`, "Sign in with Google/GitHub/Microsoft") keep their link to the page that opened them and close themselves when done, so the page gets the result.
+- **Ixo as Publisher:** `ixo.exe` and the Setup program carry version details with Ixo as the company, and the installer is ready to be code-signed in CI.
 
 ## What's New in v1.4.0
 
