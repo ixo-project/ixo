@@ -664,7 +664,13 @@ impl IxoApp {
             .iter()
             .filter(|d| d.status == crate::storage::DownloadStatus::InProgress)
             .collect();
-        let dl_anim_state = if let Some(started) = self.dl_anim_started_at {
+        let dl_anim_state = if self
+            .dl_anim_started_at
+            .is_some_and(|t| t > std::time::Instant::now())
+        {
+            // The file icon is still flying here; the button stays as it is until it lands.
+            None
+        } else if let Some(started) = self.dl_anim_started_at {
             let elapsed = started.elapsed().as_secs_f32();
             if elapsed < 0.45 {
                 Some(crate::ui::loading::DownloadIconAnim::DropIn(elapsed / 0.45))
@@ -693,7 +699,14 @@ impl IxoApp {
             None
         }
         .or_else(|| {
-            let done_at = self.dl_completed_at?;
+            let now = std::time::Instant::now();
+            let landing = self.dl_anim_started_at.unwrap_or(now);
+            if landing > now {
+                return None;
+            }
+            // A quick download can finish while its icon is still flying; show the check
+            // only after the icon has landed.
+            let done_at = self.dl_completed_at?.max(landing);
             let age = done_at.elapsed().as_secs_f32();
             if age < 3.2 {
                 Some(crate::ui::loading::DownloadIconAnim::Completed(age))
@@ -746,6 +759,11 @@ impl IxoApp {
             )
         };
 
+        let dl_btn: Element<'_, Message> = iced::widget::stack![
+            dl_btn,
+            crate::ui::loading::DownloadButtonProbe::view()
+        ]
+        .into();
         let dl_btn: Element<'_, Message> = mouse_area(dl_btn)
             .on_right_press(Message::OpenChromeMenu(ChromeContextMenu::DownloadBtn))
             .into();
