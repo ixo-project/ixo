@@ -106,6 +106,7 @@ impl IxoApp {
                     };
                     match crate::browser::updater::launch_ready_update(&pending) {
                         Ok(true) => {
+                            crate::diag::note(&format!("Exit: installing update v{ver}"));
                             if self.config.privacy.clear_cookies_on_close {
                                 crate::engine::clear_all_cookies();
                             }

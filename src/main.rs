@@ -2,6 +2,7 @@
 
 pub mod browser;
 pub mod config;
+pub mod diag;
 pub mod engine;
 pub mod filter;
 pub mod ipc;
@@ -119,6 +120,25 @@ fn log_startup_error(msg: &str) {
     let _ = std::fs::write(&path, format!("[{ts}] {msg}\n"));
 }
 
+/// Tells the user Ixo could not start. The usual cause is an earlier Ixo that is still running
+/// without a window (for example after it was closed by force), which keeps the browser
+/// profile locked.
+fn show_startup_failure() {
+    let log = storage::data_dir().join("startup_error.log");
+    #[cfg(target_os = "windows")]
+    let how = "If Ixo is still running in the background, open Task Manager (Ctrl+Shift+Esc), \
+               end every ixo.exe on the Details tab, then open Ixo again.";
+    #[cfg(not(target_os = "windows"))]
+    let how = "If Ixo is still running in the background, close it (for example with: pkill -x ixo), \
+               then open Ixo again.";
+    let _ = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Ixo could not start")
+        .set_description(format!("{how}\n\nDetails: {}", log.display()))
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
+}
+
 fn tune_os_allocator() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
@@ -163,6 +183,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(code);
     }
 
+    diag::init();
+
     if std::env::args().any(|a| a == "--av-self-test") {
         std::process::exit(browser::local_scan::run_self_test());
     }
@@ -190,9 +212,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if let Some(ref url) = cli_url {
         if ipc::try_forward_url_to_running_instance(url) {
+            diag::note("Another Ixo window took the URL; exiting");
             return Ok(());
         }
     } else if ipc::try_focus_running_instance() {
+        diag::note("Another Ixo window answered; showing that one and exiting");
         return Ok(());
     }
 
@@ -200,11 +224,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Ixo v{} Initializing Chromium (CEF) + GPU (iced/wgpu)...",
         env!("CARGO_PKG_VERSION")
     );
+    diag::note("Starting Chromium");
     if let Err(err) = engine::initialize_cef() {
+        diag::note(&format!("Chromium failed to start: {err}"));
         log_startup_error(&format!("initialize_cef failed: {err}"));
         if let Some(code) = engine::cdp_pipe::relaunch_with_port_after_failure() {
             std::process::exit(code);
         }
+        // Last attempt failed too: say so instead of vanishing without a window.
+        show_startup_failure();
         return Err(err);
     }
 
@@ -224,6 +252,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|s| s.window_maximized)
         .unwrap_or(false);
 
+    diag::note("Chromium started; opening the window");
     let res = iced::application(move || IxoApp::boot(cli_url.clone()), IxoApp::update, IxoApp::view)
         .title(IxoApp::title)
         .theme(IxoApp::theme)
@@ -245,7 +274,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .run();
 
+    diag::note(&format!("Window loop ended: {res:?}"));
     engine::shutdown_cef();
+    diag::note("Chromium shut down");
 
     if let Err(e) = res {
         log_startup_error(&format!("iced application error: {e}"));

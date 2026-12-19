@@ -92,7 +92,9 @@ Root: HKA; Subkey: "Software\Classes\IxoHTML\shell\open\command"; ValueType: str
 
 [Run]
 Filename: "{app}\ixo.exe"; Description: "{cm:LaunchProgram,Ixo Browser}"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\ixo.exe"; Flags: nowait; Check: ShouldRelaunchSilent
+; The installer may run elevated (an install for all users); start Ixo as the signed-in user,
+; never as administrator, or it opens a second, elevated browser that later launches cannot reach.
+Filename: "{app}\ixo.exe"; Flags: nowait runasoriginaluser; Check: ShouldRelaunchSilent
 
 [Code]
 function ShouldRelaunchSilent: Boolean;
