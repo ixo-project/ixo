@@ -1,6 +1,6 @@
 # Maintainer: Sho <sho@ixo.dev>
 pkgname=ixo-bin
-pkgver=1.3.5
+pkgver=1.3.6
 pkgrel=1
 pkgdesc="Ultra-lightweight, privacy-first, GPU-accelerated native Rust web browser"
 arch=('x86_64')
@@ -29,11 +29,11 @@ provides=('ixo')
 conflicts=('ixo')
 options=('!strip')
 install=ixo-bin.install
-source=("$pkgname-$pkgver.tar.gz::https://github.com/ryhndastra/ixo/releases/download/v1.3.5/ixo-1.3.5-linux-x86_64.tar.gz")
-sha256sums=('3240a4559548d3956d0779ac01674cdaa206a81a3e8679fe223f1398872f5028')
+source=("$pkgname-$pkgver.tar.gz::https://github.com/ryhndastra/ixo/releases/download/v1.3.6/ixo-1.3.6-linux-x86_64.tar.gz")
+sha256sums=('c2f6381604cf0b99bfd2f2de4d5e5030c36651c713e7c8ab56e0898fc2be2728')
 
 package() {
-  local _src="$srcdir/ixo-1.3.5-linux-x86_64"
+  local _src="$srcdir/ixo-1.3.6-linux-x86_64"
   install -dm755 "$pkgdir/opt/ixo" "$pkgdir/usr/bin"
   cp -a "$_src/." "$pkgdir/opt/ixo/"
   rm -f "$pkgdir/opt/ixo/install.sh" "$pkgdir/opt/ixo/uninstall.sh" \
