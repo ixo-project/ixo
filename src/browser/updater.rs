@@ -215,6 +215,18 @@ pub struct ReleaseManifest {
     pub published_at: String,
     #[serde(default)]
     pub assets: Vec<ReleaseAsset>,
+    /// "What's New" items of the new version, written into latest.json from WHATS_NEW.toml.
+    #[serde(default)]
+    pub notes: Vec<UpdateNote>,
+}
+
+/// One "What's New" line shown in the update prompt.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateNote {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -225,6 +237,34 @@ pub struct UpdateInfo {
     pub published_at: String,
     pub asset: ReleaseAsset,
     pub install_kind: InstallKind,
+    #[serde(default)]
+    pub notes: Vec<UpdateNote>,
+    /// Small update: the per-file list and the pack with only Ixo's own files.
+    #[serde(default)]
+    pub delta: Option<DeltaAssets>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeltaAssets {
+    pub files: ReleaseAsset,
+    pub pack: ReleaseAsset,
+}
+
+/// `ixo-<version>-<platform>-files.json`, written by scripts/make-update-pack.py.
+#[derive(Debug, Clone, Deserialize)]
+struct DeltaFileList {
+    version: String,
+    files: Vec<DeltaFileEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeltaFileEntry {
+    pub path: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub pack: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -235,6 +275,13 @@ pub struct PendingUpdate {
     pub file_path: PathBuf,
     pub sha256: String,
     pub install_kind: InstallKind,
+    #[serde(default)]
+    pub notes: Vec<UpdateNote>,
+    /// Small update: verified new files staged here, copied over the install when applied.
+    #[serde(default)]
+    pub delta_stage: Option<PathBuf>,
+    #[serde(default)]
+    pub delta_files: Vec<DeltaFileEntry>,
 }
 
 #[derive(Debug, Clone)]
@@ -332,7 +379,9 @@ pub fn cleanup_old_updates() {
         return;
     }
     let cur = SemVer::parse(CURRENT_VERSION);
-    let keep_file: Option<PathBuf> = load_cached_ready_update().map(|p| p.file_path);
+    let ready = load_cached_ready_update();
+    let keep_stage: Option<PathBuf> = ready.as_ref().and_then(|p| p.delta_stage.clone());
+    let keep_file: Option<PathBuf> = ready.map(|p| p.file_path);
 
     if let Ok(entries) = fs::read_dir(&dir) {
         for entry in entries.flatten() {
@@ -342,7 +391,19 @@ pub fn cleanup_old_updates() {
             {
                 continue;
             }
-            if keep_file.as_ref().is_some_and(|k| k == &path) {
+            if keep_file.as_ref().is_some_and(|k| k == &path)
+                || keep_stage.as_ref().is_some_and(|k| k == &path)
+            {
+                continue;
+            }
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            // Keep a recent partial download so a slow 150+ MB download continues next time
+            // instead of restarting.
+            if name.ends_with(".part") && is_recent(&path, 7 * 24 * 3600) {
+                continue;
+            }
+            // A small update that failed to apply stays marked so the full package is used.
+            if name.starts_with("delta_failed_") {
                 continue;
             }
             // Remove stale .part files, old installers, and temporary apply scripts
@@ -359,6 +420,14 @@ pub fn cleanup_old_updates() {
     }
 }
 
+fn is_recent(path: &Path, max_age_secs: u64) -> bool {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age.as_secs() <= max_age_secs)
+}
+
 /// Load a previously downloaded & SHA-256 verified update if it is still newer than
 /// `CURRENT_VERSION` and still present on disk.
 pub fn load_cached_ready_update() -> Option<PendingUpdate> {
@@ -370,6 +439,9 @@ pub fn load_cached_ready_update() -> Option<PendingUpdate> {
         return None;
     }
     if !pending.file_path.is_file() || pending.sha256.len() != 64 {
+        return None;
+    }
+    if pending.delta_stage.as_ref().is_some_and(|d| !d.is_dir()) {
         return None;
     }
     Some(pending)
@@ -662,6 +734,7 @@ fn fetch_manifest_github_api(agent: &ureq::Agent) -> Result<ReleaseManifest, Str
         .collect();
 
     Ok(ReleaseManifest {
+        notes: Vec::new(),
         version,
         tag: rel.tag_name,
         release_url,
@@ -818,13 +891,22 @@ pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
         manifest.release_url
     };
 
+    let delta = find_delta_assets(
+        &agent,
+        &manifest.assets,
+        &manifest.version,
+        resolved_kind,
+        allow_local_test,
+    );
     Ok(Some(UpdateInfo {
         version: manifest.version,
         tag,
         release_url,
         published_at: manifest.published_at,
+        delta,
         asset,
         install_kind: resolved_kind,
+        notes: manifest.notes,
     }))
 }
 
@@ -849,12 +931,41 @@ pub fn download_and_verify_update(
     info: &UpdateInfo,
     tx: &mpsc::Sender<UpdaterEvent>,
 ) -> Result<PendingUpdate, String> {
+    if info.delta.is_some() {
+        match download_delta_update(info, tx) {
+            Ok(pending) => return Ok(pending),
+            Err(err) => eprintln!("[Updater] Small update not used, downloading the full package: {err}"),
+        }
+    }
+    let (final_path, sha256) = fetch_verified_asset(info, &info.asset, tx)?;
+    let pending = PendingUpdate {
+        version: info.version.clone(),
+        tag: info.tag.clone(),
+        release_url: info.release_url.clone(),
+        file_path: final_path,
+        sha256,
+        install_kind: info.install_kind,
+        notes: info.notes.clone(),
+        delta_stage: None,
+        delta_files: Vec::new(),
+    };
+    save_pending_meta(&pending)?;
+    Ok(pending)
+}
+
+/// Downloads one release asset into the updates folder (resuming a partial download) and
+/// checks its SHA-256. Returns the final path and the verified hash.
+fn fetch_verified_asset(
+    info: &UpdateInfo,
+    asset: &ReleaseAsset,
+    tx: &mpsc::Sender<UpdaterEvent>,
+) -> Result<(PathBuf, String), String> {
     let allow_local = std::env::var_os("IXO_UPDATE_MANIFEST_URL").is_some();
-    if !is_trusted_release_url(&info.asset.url, allow_local) {
-        return Err(format!("Untrusted download URL: {}", info.asset.url));
+    if !is_trusted_release_url(&asset.url, allow_local) {
+        return Err(format!("Untrusted download URL: {}", asset.url));
     }
 
-    let expected_sha = info.asset.sha256.trim().to_ascii_lowercase();
+    let expected_sha = asset.sha256.trim().to_ascii_lowercase();
     let allow_unverified = std::env::var("IXO_ALLOW_UNVERIFIED_UPDATE")
         .map(|v| v == "1")
         .unwrap_or(false);
@@ -867,7 +978,7 @@ pub fn download_and_verify_update(
     let dir = updates_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("Failed creating updates dir: {e}"))?;
 
-    let safe_name = sanitize_filename(&info.asset.name)?;
+    let safe_name = sanitize_filename(&asset.name)?;
     let final_path = dir.join(&safe_name);
     let part_path = dir.join(format!("{safe_name}.part"));
 
@@ -878,16 +989,7 @@ pub fn download_and_verify_update(
         });
         if let Ok(actual) = sha256_file(&final_path) {
             if actual == expected_sha {
-                let pending = PendingUpdate {
-                    version: info.version.clone(),
-                    tag: info.tag.clone(),
-                    release_url: info.release_url.clone(),
-                    file_path: final_path,
-                    sha256: actual,
-                    install_kind: info.install_kind,
-                };
-                save_pending_meta(&pending)?;
-                return Ok(pending);
+                return Ok((final_path, actual));
             }
         }
         let _ = fs::remove_file(&final_path);
@@ -899,23 +1001,58 @@ pub fn download_and_verify_update(
         .user_agent(&format!("Ixo-Browser/{CURRENT_VERSION}"))
         .build();
 
-    let resp = agent
-        .get(&info.asset.url)
+    // Continue a partial download left by an earlier run (app closed, network dropped)
+    // instead of starting the whole installer again.
+    let resume_from = fs::metadata(&part_path)
+        .map(|m| m.len())
+        .ok()
+        .filter(|&n| n > 0 && (asset.size == 0 || n < asset.size))
+        .unwrap_or(0);
+    let mut req = agent.get(&asset.url);
+    if resume_from > 0 {
+        req = req.set("Range", &format!("bytes={resume_from}-"));
+    }
+    let resp = req
         .call()
         .map_err(|e| format!("Update download failed: {e}"))?;
+    let resumed = resume_from > 0 && resp.status() == 206;
 
-    let total = resp
+    let remaining = resp
         .header("Content-Length")
         .and_then(|v| v.parse::<u64>().ok())
-        .filter(|&n| n > 0)
-        .unwrap_or(info.asset.size);
+        .filter(|&n| n > 0);
+    let total = match (resumed, remaining) {
+        (true, Some(rest)) => resume_from + rest,
+        (false, Some(all)) => all,
+        _ => asset.size,
+    };
 
     let mut reader = resp.into_reader();
-    let mut file =
-        fs::File::create(&part_path).map_err(|e| format!("Failed creating temp update file: {e}"))?;
     let mut hasher = Sha256Hasher::new();
     let mut buf = [0u8; 64 * 1024];
     let mut downloaded: u64 = 0;
+    let mut file = if resumed {
+        // Hash what is already on disk so the final SHA-256 covers the whole file.
+        let mut existing = fs::File::open(&part_path)
+            .map_err(|e| format!("Failed reading partial update file: {e}"))?;
+        loop {
+            match existing.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    hasher.update(&buf[..n]);
+                    downloaded += n as u64;
+                }
+                Err(e) => return Err(format!("Failed reading partial update file: {e}")),
+            }
+        }
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&part_path)
+            .map_err(|e| format!("Failed opening partial update file: {e}"))?
+    } else {
+        fs::File::create(&part_path)
+            .map_err(|e| format!("Failed creating temp update file: {e}"))?
+    };
     let mut last_emit = std::time::Instant::now();
 
     let _ = tx.send(UpdaterEvent::Progress {
@@ -929,7 +1066,7 @@ pub fn download_and_verify_update(
             Ok(0) => break,
             Ok(n) => n,
             Err(e) => {
-                let _ = fs::remove_file(&part_path);
+                // Keep the partial file; the next check continues from here.
                 return Err(format!("Download stream interrupted: {e}"));
             }
         };
@@ -975,16 +1112,7 @@ pub fn download_and_verify_update(
     fs::rename(&part_path, &final_path)
         .map_err(|e| format!("Failed finalizing update file: {e}"))?;
 
-    let pending = PendingUpdate {
-        version: info.version.clone(),
-        tag: info.tag.clone(),
-        release_url: info.release_url.clone(),
-        file_path: final_path,
-        sha256: actual_sha,
-        install_kind: info.install_kind,
-    };
-    save_pending_meta(&pending)?;
-    Ok(pending)
+    Ok((final_path, actual_sha))
 }
 
 fn save_pending_meta(pending: &PendingUpdate) -> Result<(), String> {
@@ -1078,6 +1206,10 @@ pub fn launch_ready_update(pending: &PendingUpdate) -> Result<bool, String> {
         }
     }
 
+    if let Some(stage) = pending.delta_stage.as_ref() {
+        return apply_delta_update(pending, stage);
+    }
+
     #[cfg(target_os = "windows")]
     {
         return apply_windows_update(pending);
@@ -1096,6 +1228,19 @@ pub fn launch_ready_update(pending: &PendingUpdate) -> Result<bool, String> {
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         Err("Auto-update apply is not supported on this platform".into())
+    }
+}
+
+/// Seconds to wait before the next background update check. Failed checks (no network yet
+/// right after boot, Wi-Fi still connecting, a GitHub hiccup) are retried soon instead of
+/// waiting the full 15 minutes.
+pub fn background_check_interval_secs(consecutive_failures: u32) -> u64 {
+    match consecutive_failures {
+        0 => 15 * 60,
+        1 => 30,
+        2 => 2 * 60,
+        3 => 5 * 60,
+        _ => 15 * 60,
     }
 }
 
@@ -1334,6 +1479,354 @@ fn sh_single_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+// ---------------------------------------------------------------------------------------
+// Small updates. Each release also publishes a list of every bundle file with its SHA-256
+// and a pack holding only Ixo's own files (the program and its icon, about 15 MB). When every
+// Chromium/CEF file on this machine already matches the list, only the pack is downloaded;
+// otherwise (a new Chromium version, a changed or missing file, a folder Ixo cannot write to)
+// the full installer is used as before. Files are unpacked and verified in a staging folder
+// first, and the swap keeps a backup so a failed copy is rolled back.
+// ---------------------------------------------------------------------------------------
+
+#[cfg(target_os = "windows")]
+const DELTA_PLATFORM: &str = "windows-x86_64";
+#[cfg(target_os = "linux")]
+const DELTA_PLATFORM: &str = "linux-x86_64";
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+const DELTA_PLATFORM: &str = "";
+
+/// Install types whose folder holds exactly the bundle files, so single files can be swapped.
+/// System packages (.deb/.rpm), the AppImage and the macOS app bundle keep full updates.
+fn supports_delta(kind: InstallKind) -> bool {
+    matches!(
+        kind,
+        InstallKind::WindowsInstaller | InstallKind::WindowsPortable | InstallKind::LinuxUserTarball
+    )
+}
+
+fn find_delta_assets(
+    agent: &ureq::Agent,
+    assets: &[ReleaseAsset],
+    version: &str,
+    kind: InstallKind,
+    allow_local_test: bool,
+) -> Option<DeltaAssets> {
+    if DELTA_PLATFORM.is_empty() || !supports_delta(kind) {
+        return None;
+    }
+    let files_name = format!("ixo-{version}-{DELTA_PLATFORM}-files.json");
+    let pack_name = format!("ixo-{version}-{DELTA_PLATFORM}.ixopack");
+    let mut files = assets.iter().find(|a| a.name == files_name)?.clone();
+    let mut pack = assets.iter().find(|a| a.name == pack_name)?.clone();
+    if let Some(public_key) = update_public_key() {
+        apply_signed_checksum(agent, &mut files, &public_key, allow_local_test).ok()?;
+        apply_signed_checksum(agent, &mut pack, &public_key, allow_local_test).ok()?;
+    }
+    if files.sha256.len() != 64 || pack.sha256.len() != 64 {
+        return None;
+    }
+    Some(DeltaAssets { files, pack })
+}
+
+/// A relative bundle path made only of normal components ("locales/en-US.pak"), never
+/// absolute and never climbing out with "..".
+fn safe_rel_path(rel: &str) -> Option<PathBuf> {
+    if rel.is_empty() || rel.contains('\\') || rel.contains('\0') {
+        return None;
+    }
+    let p = Path::new(rel);
+    if p.components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        Some(p.to_path_buf())
+    } else {
+        None
+    }
+}
+
+fn delta_failed_marker(version: &str) -> PathBuf {
+    updates_dir().join(format!("delta_failed_{version}"))
+}
+
+fn current_install_dir() -> Result<PathBuf, String> {
+    std::env::current_exe()
+        .map_err(|e| format!("Cannot find the running program: {e}"))?
+        .parent()
+        .map(|p| p.to_path_buf())
+        .ok_or_else(|| "Cannot find the install folder".to_string())
+}
+
+fn dir_is_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".ixo-write-test-{}", std::process::id()));
+    let ok = fs::write(&probe, b"x").is_ok();
+    let _ = fs::remove_file(&probe);
+    ok
+}
+
+/// Checks the runtime files in `install_dir` against the list. Returns the "app" entries to
+/// replace when every runtime file matches.
+fn plan_delta(install_dir: &Path, list: &DeltaFileList) -> Result<Vec<DeltaFileEntry>, String> {
+    let mut app = Vec::new();
+    for entry in &list.files {
+        let rel = safe_rel_path(&entry.path)
+            .ok_or_else(|| format!("Unsafe path in update file list: {}", entry.path))?;
+        if entry.sha256.len() != 64 {
+            return Err(format!("Missing hash for {}", entry.path));
+        }
+        if entry.pack == "app" {
+            app.push(entry.clone());
+            continue;
+        }
+        let local = install_dir.join(&rel);
+        let meta = fs::metadata(&local).map_err(|_| format!("{} is missing", entry.path))?;
+        if meta.len() != entry.size {
+            return Err(format!("{} differs", entry.path));
+        }
+        if !sha256_file(&local)?.eq_ignore_ascii_case(&entry.sha256) {
+            return Err(format!("{} differs", entry.path));
+        }
+    }
+    if app.is_empty() {
+        return Err("The update file list names no program files".into());
+    }
+    Ok(app)
+}
+
+/// Unpacks the .ixopack into `stage`, accepting only the listed app files, then checks each
+/// unpacked file's SHA-256.
+fn unpack_and_verify(pack: &Path, stage: &Path, app: &[DeltaFileEntry]) -> Result<(), String> {
+    if stage.exists() {
+        fs::remove_dir_all(stage).map_err(|e| format!("Cannot clear staging folder: {e}"))?;
+    }
+    fs::create_dir_all(stage).map_err(|e| format!("Cannot create staging folder: {e}"))?;
+    let wanted: HashMap<PathBuf, &DeltaFileEntry> = app
+        .iter()
+        .filter_map(|e| safe_rel_path(&e.path).map(|p| (p, e)))
+        .collect();
+    let file = fs::File::open(pack).map_err(|e| format!("Cannot open update pack: {e}"))?;
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
+    let entries = archive
+        .entries()
+        .map_err(|e| format!("Unreadable update pack: {e}"))?;
+    for item in entries {
+        let mut item = item.map_err(|e| format!("Unreadable update pack: {e}"))?;
+        if !item.header().entry_type().is_file() {
+            continue;
+        }
+        let rel = item
+            .path()
+            .map_err(|e| format!("Bad path in update pack: {e}"))?
+            .to_path_buf();
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        let Some(rel) = safe_rel_path(&rel_str) else {
+            return Err(format!("Unsafe path in update pack: {rel_str}"));
+        };
+        if !wanted.contains_key(&rel) {
+            return Err(format!("Unexpected file in update pack: {rel_str}"));
+        }
+        let out = stage.join(&rel);
+        if let Some(parent) = out.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("Cannot create folder: {e}"))?;
+        }
+        let mut f = fs::File::create(&out).map_err(|e| format!("Cannot write {rel_str}: {e}"))?;
+        std::io::copy(&mut item, &mut f).map_err(|e| format!("Cannot write {rel_str}: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = item.header().mode().unwrap_or(0o644) & 0o755;
+            let _ = fs::set_permissions(&out, fs::Permissions::from_mode(mode | 0o600));
+        }
+    }
+    verify_staged_files(stage, app)
+}
+
+fn verify_staged_files(stage: &Path, app: &[DeltaFileEntry]) -> Result<(), String> {
+    for entry in app {
+        let rel = safe_rel_path(&entry.path).ok_or_else(|| "Unsafe path".to_string())?;
+        let staged = stage.join(rel);
+        let actual = sha256_file(&staged).map_err(|_| format!("{} is missing from the update pack", entry.path))?;
+        if !actual.eq_ignore_ascii_case(&entry.sha256) {
+            return Err(format!("{} failed SHA-256 verification", entry.path));
+        }
+    }
+    Ok(())
+}
+
+fn download_delta_update(
+    info: &UpdateInfo,
+    tx: &mpsc::Sender<UpdaterEvent>,
+) -> Result<PendingUpdate, String> {
+    let delta = info.delta.as_ref().ok_or_else(|| "No small update".to_string())?;
+    if delta_failed_marker(&info.version).exists() {
+        return Err("a small update of this version failed before".into());
+    }
+    let install_dir = current_install_dir()?;
+    if !dir_is_writable(&install_dir) {
+        return Err("the install folder needs administrator rights".into());
+    }
+    let allow_local = std::env::var_os("IXO_UPDATE_MANIFEST_URL").is_some();
+    let raw = fetch_bytes(&http_agent(), &delta.files.url, allow_local, 4 << 20)?;
+    let mut hasher = Sha256Hasher::new();
+    hasher.update(&raw);
+    if !hasher.finalize_hex().eq_ignore_ascii_case(&delta.files.sha256) {
+        return Err("update file list failed SHA-256 verification".into());
+    }
+    let text = String::from_utf8_lossy(&raw);
+    let list: DeltaFileList = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .map_err(|e| format!("invalid update file list: {e}"))?;
+    if list.version != info.version {
+        return Err("update file list is for another version".into());
+    }
+    let app = plan_delta(&install_dir, &list)?;
+    let (pack_path, pack_sha) = fetch_verified_asset(info, &delta.pack, tx)?;
+    let _ = tx.send(UpdaterEvent::Verifying {
+        version: info.version.clone(),
+    });
+    let stage = updates_dir().join(format!("delta_stage_{}", info.version));
+    if let Err(err) = unpack_and_verify(&pack_path, &stage, &app) {
+        let _ = fs::remove_dir_all(&stage);
+        let _ = fs::remove_file(&pack_path);
+        return Err(err);
+    }
+    let pending = PendingUpdate {
+        version: info.version.clone(),
+        tag: info.tag.clone(),
+        release_url: info.release_url.clone(),
+        file_path: pack_path,
+        sha256: pack_sha,
+        install_kind: info.install_kind,
+        notes: info.notes.clone(),
+        delta_stage: Some(stage),
+        delta_files: app,
+    };
+    save_pending_meta(&pending)?;
+    Ok(pending)
+}
+
+/// Copies the staged files over the install after Ixo exits, keeping backups and restoring
+/// them if any copy fails. On failure the pending update is dropped and marked, so the next
+/// check downloads the full package instead.
+fn apply_delta_update(pending: &PendingUpdate, stage: &Path) -> Result<bool, String> {
+    verify_staged_files(stage, &pending.delta_files)?;
+    let install_dir = current_install_dir()?;
+    let exe = std::env::current_exe().map_err(|e| format!("Cannot find the running program: {e}"))?;
+    let pid = std::process::id();
+    let backup = updates_dir().join("delta_backup");
+    let marker = delta_failed_marker(&pending.version);
+    let meta = pending_meta_path();
+    let rels: Vec<String> = pending.delta_files.iter().map(|e| e.path.clone()).collect();
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        let list = rels
+            .iter()
+            .map(|r| format!("'{}'", r.replace('/', "\\").replace('\'', "''")))
+            .collect::<Vec<_>>()
+            .join(",");
+        let ps = format!(
+            "$ErrorActionPreference = 'Stop'\r\n\
+             for ($i = 0; $i -lt 100; $i++) {{ if (-not (Get-Process -Id {pid} -ErrorAction SilentlyContinue)) {{ break }}; Start-Sleep -Milliseconds 200 }}\r\n\
+             $stage = '{stage}'; $dest = '{dest}'; $backup = '{backup}'; $exe = '{exe}'\r\n\
+             $files = @({list})\r\n\
+             if (Test-Path $backup) {{ Remove-Item -Recurse -Force $backup }}\r\n\
+             $done = @()\r\n\
+             try {{\r\n\
+               foreach ($f in $files) {{\r\n\
+                 $dst = Join-Path $dest $f; $bak = Join-Path $backup $f\r\n\
+                 New-Item -ItemType Directory -Force -Path (Split-Path $bak) | Out-Null\r\n\
+                 New-Item -ItemType Directory -Force -Path (Split-Path $dst) | Out-Null\r\n\
+                 if (Test-Path $dst) {{ Copy-Item -Force $dst $bak }}\r\n\
+                 $done += $f\r\n\
+                 for ($t = 0; $t -lt 25; $t++) {{ try {{ Copy-Item -Force (Join-Path $stage $f) $dst; break }} catch {{ if ($t -eq 24) {{ throw }}; Start-Sleep -Milliseconds 300 }} }}\r\n\
+               }}\r\n\
+               foreach ($root in 'HKCU:', 'HKLM:') {{\r\n\
+                 $k = \"$root\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{{8E9F4B6A-5D3E-4C4B-9C64-1F2A7D9B3E10}}_is1\"\r\n\
+                 if (Test-Path $k) {{ Set-ItemProperty -Path $k -Name DisplayVersion -Value '{version}' -ErrorAction SilentlyContinue }}\r\n\
+               }}\r\n\
+             }} catch {{\r\n\
+               foreach ($f in $done) {{ $bak = Join-Path $backup $f; if (Test-Path $bak) {{ Copy-Item -Force $bak (Join-Path $dest $f) -ErrorAction SilentlyContinue }} }}\r\n\
+               New-Item -ItemType File -Force -Path '{marker}' | Out-Null\r\n\
+               Remove-Item -Force '{meta}' -ErrorAction SilentlyContinue\r\n\
+             }}\r\n\
+             Remove-Item -Recurse -Force $stage, $backup -ErrorAction SilentlyContinue\r\n\
+             Start-Process -FilePath $exe -WorkingDirectory $dest\r\n",
+            stage = ps_escape(stage),
+            dest = ps_escape(&install_dir),
+            backup = ps_escape(&backup),
+            exe = ps_escape(&exe),
+            marker = ps_escape(&marker),
+            meta = ps_escape(&meta),
+            version = pending.version.replace('\'', ""),
+        );
+        let helper = updates_dir().join("apply_small_update.ps1");
+        fs::write(&helper, ps).map_err(|e| format!("Failed creating update script: {e}"))?;
+        Command::new("powershell.exe")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&helper)
+            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+            .spawn()
+            .map_err(|e| format!("Failed launching update script: {e}"))?;
+        return Ok(true);
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let list = rels
+            .iter()
+            .map(|r| sh_single_quote(r))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let script = format!(
+            "#!/usr/bin/env bash\n\
+             set -u\n\
+             for _ in $(seq 1 100); do kill -0 {pid} 2>/dev/null || break; sleep 0.2; done\n\
+             STAGE={stage}; DEST={dest}; BACKUP={backup}; EXE={exe}\n\
+             rm -rf \"$BACKUP\"\n\
+             DONE=()\n\
+             ok=1\n\
+             for f in {list}; do\n\
+               mkdir -p \"$BACKUP/$(dirname \"$f\")\" \"$DEST/$(dirname \"$f\")\" || {{ ok=0; break; }}\n\
+               if [ -e \"$DEST/$f\" ]; then cp -p \"$DEST/$f\" \"$BACKUP/$f\" || {{ ok=0; break; }}; fi\n\
+               DONE+=(\"$f\")\n\
+               cp -p \"$STAGE/$f\" \"$DEST/$f.ixo-new\" && mv -f \"$DEST/$f.ixo-new\" \"$DEST/$f\" || {{ ok=0; break; }}\n\
+             done\n\
+             if [ \"$ok\" != 1 ]; then\n\
+               for f in \"${{DONE[@]}}\"; do [ -e \"$BACKUP/$f\" ] && cp -p \"$BACKUP/$f\" \"$DEST/$f\"; rm -f \"$DEST/$f.ixo-new\"; done\n\
+               touch {marker}; rm -f {meta}\n\
+             fi\n\
+             rm -rf \"$STAGE\" \"$BACKUP\"\n\
+             nohup \"$EXE\" >/dev/null 2>&1 &\n",
+            stage = sh_single_quote(&stage.to_string_lossy()),
+            dest = sh_single_quote(&install_dir.to_string_lossy()),
+            backup = sh_single_quote(&backup.to_string_lossy()),
+            exe = sh_single_quote(&exe.to_string_lossy()),
+            marker = sh_single_quote(&marker.to_string_lossy()),
+            meta = sh_single_quote(&meta.to_string_lossy()),
+        );
+        let helper = updates_dir().join("apply_small_update.sh");
+        fs::write(&helper, script).map_err(|e| format!("Failed writing update helper: {e}"))?;
+        let _ = fs::set_permissions(&helper, fs::Permissions::from_mode(0o700));
+        Command::new("bash")
+            .arg(&helper)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Failed launching update helper: {e}"))?;
+        return Ok(true);
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        let _ = (install_dir, exe, pid, backup, marker, meta, rels);
+        Err("Small updates are not used on this platform".into())
+    }
+}
+
 /// Streaming FIPS 180-4 SHA-256 hasher (zero external crate dependencies, constant 64-byte block buffer).
 pub struct Sha256Hasher {
     state: [u32; 8],
@@ -1493,6 +1986,100 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn full_package_choice_ignores_small_update_files() {
+        use super::*;
+        let a = |n: &str| ReleaseAsset { name: n.into(), url: String::new(), sha256: String::new(), size: 1 };
+        let assets = vec![
+            a("ixo-9.9.9-linux-x86_64-files.json"),
+            a("ixo-9.9.9-linux-x86_64.ixopack"),
+            a("ixo-9.9.9-linux-x86_64.tar.gz"),
+            a("ixo-9.9.9-windows-x86_64-files.json"),
+            a("ixo-9.9.9-windows-x86_64-portable.zip"),
+            a("ixo-9.9.9-windows-x86_64.ixopack"),
+        ];
+        let (t, _) = select_asset_for_kind(&assets, InstallKind::LinuxUserTarball, "x86_64").unwrap();
+        assert_eq!(t.name, "ixo-9.9.9-linux-x86_64.tar.gz");
+        let (z, _) = select_asset_for_kind(&assets, InstallKind::WindowsPortable, "x86_64").unwrap();
+        assert_eq!(z.name, "ixo-9.9.9-windows-x86_64-portable.zip");
+    }
+
+    #[test]
+    fn small_update_paths_stay_inside_the_install() {
+        use super::safe_rel_path as ok;
+        assert!(ok("ixo.exe").is_some());
+        assert!(ok("locales/en-US.pak").is_some());
+        assert!(ok("../evil").is_none());
+        assert!(ok("/etc/passwd").is_none());
+        assert!(ok("a/../../b").is_none());
+        assert!(ok("C:\\x").is_none());
+        assert!(ok("").is_none());
+    }
+
+    #[test]
+    fn small_update_plans_unpacks_and_verifies() {
+        use super::*;
+        let root = std::env::temp_dir().join(format!("ixo-delta-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let install = root.join("install");
+        fs::create_dir_all(install.join("locales")).unwrap();
+        fs::write(install.join("libcef.so"), b"runtime-1").unwrap();
+        fs::write(install.join("locales/en-US.pak"), b"strings").unwrap();
+        fs::write(install.join("ixo"), b"old program").unwrap();
+        let hash = |b: &[u8]| {
+            let mut h = Sha256Hasher::new();
+            h.update(b);
+            h.finalize_hex()
+        };
+        let new_prog = b"new program".to_vec();
+        let list = DeltaFileList {
+            version: "9.9.9".into(),
+            files: vec![
+                DeltaFileEntry { path: "libcef.so".into(), sha256: hash(b"runtime-1"), size: 9, pack: "runtime".into() },
+                DeltaFileEntry { path: "locales/en-US.pak".into(), sha256: hash(b"strings"), size: 7, pack: "runtime".into() },
+                DeltaFileEntry { path: "ixo".into(), sha256: hash(&new_prog), size: new_prog.len() as u64, pack: "app".into() },
+            ],
+        };
+        let app = plan_delta(&install, &list).expect("runtime matches");
+        assert_eq!(app.len(), 1);
+
+        // Pack with the new program.
+        let pack = root.join("p.ixopack");
+        {
+            let gz = flate2::write::GzEncoder::new(fs::File::create(&pack).unwrap(), flate2::Compression::fast());
+            let mut b = tar::Builder::new(gz);
+            let mut h = tar::Header::new_gnu();
+            h.set_size(new_prog.len() as u64);
+            h.set_mode(0o755);
+            h.set_cksum();
+            b.append_data(&mut h, "ixo", &new_prog[..]).unwrap();
+            b.into_inner().unwrap().finish().unwrap();
+        }
+        let stage = root.join("stage");
+        unpack_and_verify(&pack, &stage, &app).expect("pack verifies");
+        assert_eq!(fs::read(stage.join("ixo")).unwrap(), new_prog);
+
+        // A changed runtime file means the full package is needed.
+        fs::write(install.join("libcef.so"), b"runtime-2").unwrap();
+        assert!(plan_delta(&install, &list).is_err());
+
+        // A pack whose file does not match the list is refused.
+        let mut wrong = app.clone();
+        wrong[0].sha256 = hash(b"something else");
+        assert!(unpack_and_verify(&pack, &stage, &wrong).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_background_checks_retry_soon() {
+        use super::background_check_interval_secs as next;
+        assert_eq!(next(0), 900);
+        assert_eq!(next(1), 30);
+        assert_eq!(next(2), 120);
+        assert_eq!(next(3), 300);
+        assert_eq!(next(9), 900);
+    }
+
     use super::*;
 
     #[test]

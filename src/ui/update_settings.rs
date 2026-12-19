@@ -129,6 +129,27 @@ impl IxoApp {
                 }
                 Task::none()
             }
+            Message::UpdaterPromptLater => {
+                self.update_prompt_dismissed = true;
+                Task::none()
+            }
+            Message::UpdaterPromptUpdateNow => {
+                self.update_prompt_dismissed = true;
+                match &self.update_status {
+                    crate::browser::updater::UpdateStatus::Ready(_) => {
+                        return Ok(Task::done(Message::UpdaterApplyNow));
+                    }
+                    crate::browser::updater::UpdateStatus::Available(_) => {
+                        self.update_apply_when_ready = true;
+                        return Ok(Task::done(Message::UpdaterDownloadNow));
+                    }
+                    _ => {
+                        // Still downloading in the background: install once it is verified.
+                        self.update_apply_when_ready = true;
+                    }
+                }
+                Task::none()
+            }
             Message::UpdaterOpenReleaseNotes => {
                 self.app_menu_open = false;
                 let url = match &self.update_status {

@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.3.6</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
+  <strong>Status:</strong> <code>v1.3.7</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
 </p>
 
 <p align="center">
@@ -30,6 +30,11 @@
 </p>
 
 ---
+
+## What's New in v1.3.7
+
+- **Updates You Can See:** When a new version is found, Ixo shows a prompt with the version, its What's New notes and `Update now` / `Later` (Later hides it until the next start). The startup check retries after 30 seconds, 2 minutes and 5 minutes when the network is not ready yet (previously one failed check waited 15 minutes). A background download shows its progress in the toolbar (`Updating 42%`) and continues where it stopped if Ixo was closed or the connection dropped. Release builds now put the What's New notes into `latest.json`.
+- **Much Smaller Updates:** Windows (installer and portable) and Linux `.tar.gz` installs download a ~15 MB `.ixopack` with only Ixo's own files when every Chromium/CEF file already matches the release's per-file SHA-256 list, instead of the 151–214 MB full package. Files are unpacked and verified in a staging folder and swapped after Ixo exits, with backups and rollback; anything unusual falls back to the full package. `.deb`/`.rpm`, AppImage and macOS keep full updates.
 
 ## What's New in v1.3.6
 

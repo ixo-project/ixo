@@ -139,7 +139,11 @@ if ($env:WINDOWS_SIGN_PFX -and $env:WINDOWS_SIGN_PASSWORD) {
     }
 }
 
-# 3. Build portable .zip archive
+# 3. Small in-app update files: per-file list plus a pack with only ixo.exe and its icon.
+python (Join-Path $RootDir "scripts\make-update-pack.py") $StageDir $OutDir $Version "windows-x86_64" "ixo.exe" "ixo.ico"
+if ($LASTEXITCODE -ne 0) { throw "[Error] make-update-pack.py failed with exit code $LASTEXITCODE" }
+
+# 3b. Build portable .zip archive
 $ZipPath = Join-Path $OutDir "ixo-$Version-windows-x86_64-portable.zip"
 Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $ZipPath -Force
 Write-Host "[OK] Built $ZipPath"

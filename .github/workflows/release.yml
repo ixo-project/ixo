@@ -230,6 +230,17 @@ jobs:
               "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "assets": assets,
           }
+          # "What's New" items for the in-app update prompt.
+          try:
+              import tomllib
+              wn = tomllib.loads((pathlib.Path(os.environ["GITHUB_WORKSPACE"]) / "docs" / "WHATS_NEW.toml").read_text())
+              manifest["notes"] = [
+                  {"title": str(i.get("title", "")), "summary": str(i.get("summary", ""))}
+                  for i in (wn.get("new", []) + wn.get("fixes", []))
+                  if i.get("title")
+              ][:6]
+          except Exception as exc:
+              print(f"::warning::No update notes in latest.json: {exc}")
           pathlib.Path("latest.json").write_text(json.dumps(manifest, indent=2) + "\n")
           PY
 

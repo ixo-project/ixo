@@ -27,6 +27,15 @@ impl IxoApp {
                     }
                 }
                 self.drain_engine_events();
+                if self.update_apply_when_ready
+                    && matches!(
+                        self.update_status,
+                        crate::browser::updater::UpdateStatus::Ready(_)
+                    )
+                {
+                    self.update_apply_when_ready = false;
+                    return Task::done(Message::UpdaterApplyNow);
+                }
                 self.tick_sidebar_anim();
                 self.tick_workspace_slide();
 
@@ -105,7 +114,10 @@ impl IxoApp {
                     }
                 }
                 if self.config.general.auto_check_updates
-                    && self.last_update_check.elapsed().as_secs() >= 15 * 60
+                    && self.last_update_check.elapsed().as_secs()
+                        >= crate::browser::updater::background_check_interval_secs(
+                            self.update_check_failures,
+                        )
                     && matches!(
                         self.update_status,
                         crate::browser::updater::UpdateStatus::Idle

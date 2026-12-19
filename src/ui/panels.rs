@@ -1885,6 +1885,117 @@ impl IxoApp {
     }
 
     /// Warning shown when a finished download was flagged as malware.
+    /// Prompt shown when a new version is found (on start or by the background check):
+    /// the version, its "What's New" notes, and Update now / Later.
+    pub(super) fn view_update_prompt(&self) -> Option<Element<'_, Message>> {
+        use crate::browser::updater::UpdateStatus;
+        if self.update_prompt_dismissed || !self.config.general.auto_check_updates {
+            return None;
+        }
+        let (version, notes, ready) = match &self.update_status {
+            UpdateStatus::Ready(p) => (p.version.clone(), &p.notes, true),
+            // Without background downloads the prompt offers to download and install.
+            UpdateStatus::Available(i) if !self.config.general.auto_download_updates => {
+                (i.version.clone(), &i.notes, false)
+            }
+            _ => return None,
+        };
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let medium = iced::Font {
+            weight: iced::font::Weight::Semibold,
+            ..iced::Font::DEFAULT
+        };
+        let current = env!("CARGO_PKG_VERSION");
+        let mut body = column![
+            text(format!("Ixo v{version} is available"))
+                .size(17)
+                .font(medium)
+                .color(p.text),
+            text(if ready {
+                format!("You have v{current}. The update is downloaded and verified.")
+            } else {
+                format!("You have v{current}.")
+            })
+            .size(12.5)
+            .color(p.text_muted),
+        ]
+        .spacing(8);
+        if !notes.is_empty() {
+            let mut list = column![text("What's New").size(12.5).font(medium).color(accent)]
+                .spacing(8);
+            for note in notes.iter().take(4) {
+                let mut item = column![text(note.title.clone()).size(13).color(p.text)].spacing(2);
+                if !note.summary.is_empty() {
+                    item = item.push(text(note.summary.clone()).size(12).color(p.text_muted));
+                }
+                list = list.push(item);
+            }
+            body = body.push(Space::new().height(Length::Fixed(4.0))).push(list);
+        }
+        let buttons = row![
+            button(text("Release notes").size(12.5).color(p.text_muted))
+                .on_press(Message::UpdaterOpenReleaseNotes)
+                .padding([7, 12])
+                .style(|_, _| button::Style::default()),
+            Space::new().width(Length::Fill),
+            button(text("Later").size(12.5).color(p.text))
+                .on_press(Message::UpdaterPromptLater)
+                .padding([7, 14])
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                        p.card_hover
+                    } else {
+                        Color::TRANSPARENT
+                    })),
+                    border: Border {
+                        color: p.border_strong,
+                        width: 1.0,
+                        radius: 999.0.into(),
+                    },
+                    ..button::Style::default()
+                }),
+            button(text("Update now").size(12.5).color(Color::BLACK))
+                .on_press(Message::UpdaterPromptUpdateNow)
+                .padding([7, 18])
+                .style(move |_, status| Self::themed_accent_btn_style(accent, status, 999.0)),
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center);
+        body = body
+            .push(Space::new().height(Length::Fixed(6.0)))
+            .push(
+                text("Ixo closes and reopens to finish the update.")
+                    .size(11.5)
+                    .color(p.text_muted),
+            )
+            .push(buttons);
+
+        let card = container(body.padding(22))
+            .width(Length::Fixed(480.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.menu)),
+                border: Border {
+                    color: p.border_strong,
+                    width: 1.0,
+                    radius: 14.0.into(),
+                },
+                ..container::Style::default()
+            });
+        Some(
+            container(card)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.5))),
+                    ..container::Style::default()
+                })
+                .into(),
+        )
+    }
+
     pub(super) fn view_dangerous_download_modal(&self) -> Option<Element<'_, Message>> {
         use crate::browser::download_scan::ScanState;
         let id = self.pending_dangerous_download?;
