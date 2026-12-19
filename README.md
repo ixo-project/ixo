@@ -52,7 +52,30 @@
 
 > See [GitHub Releases](https://github.com/ryhndastra/ixo/releases) for full version-by-version changelogs.
 
+## How it works
+
+<p align="center">
+  <img src="docs/images/how-it-works.png" alt="How Ixo works: websites pass through the privacy layer into the Chromium engine, which paints pages straight into the native Rust interface" width="900" />
+</p>
+
+Web pages run in Chromium (CEF 158) in its own processes. Ixo's interface is a separate native Rust app that shows those pages without copying frames through the CPU.
+
+```mermaid
+flowchart LR
+    Web["Websites"] --> Shield["Privacy layer<br/>adblock-rust Shield, local phishing/malware lists, DoH"]
+    Shield --> CEF["Chromium engine<br/>CEF 158, off-screen rendering"]
+    CEF -- "shared GPU texture<br/>(DMA-BUF / DX12 / IOSurface)" --> UI["Ixo interface<br/>Rust, iced 0.14 + wgpu 27"]
+    Web -- "finished downloads" --> Scan["Download check<br/>disguised files, Defender / ClamAV, optional VirusTotal"]
+    CEF <--> Pipe["Private DevTools pipe"]
+    UI -.-> Pipe
+    UI --> Data["Your data<br/>SQLite history & bookmarks, AES-256-GCM vault, signed updates"]
+```
+
 ## Highlights
+
+<p align="center">
+  <img src="docs/images/hero.png" alt="Ixo: light, private, native" width="900" />
+</p>
 
 - **Pure-Rust GPU UI (`iced 0.14` + `wgpu 27`):** Every piece of browser chrome (tabs, vertical/horizontal/compact/zen sidebar, URL bar, startpage, popovers, settings, onboarding, Command Palette, and Glance) is rendered natively in Rust.
 - **Cross-Platform True Zero-Copy GPU Rendering (`on_accelerated_paint`):**
@@ -142,6 +165,27 @@ Measured on Windows 11 (RTX 3050 Laptop GPU, 1920×1080 @ 144 Hz, CPU seconds pe
 - **Media Codecs & DRM:** Official release packages ship with a CEF 158 build compiled with `proprietary_codecs=true` and `ffmpeg_branding="Chrome"` (H.264, AAC, HEVC, MP4, HLS/MSE playback work across web video players and messaging apps). DRM-protected streaming (Widevine CDM) is not bundled in the installer due to third-party licensing restrictions.
 - **Chrome Extension UI:** Extension toolbar icons and popups are not shown yet, and the Web Store "Add to Chrome" button does not work. Install by pasting the Web Store link in `ixo://extensions`.
 - **Unsigned Community Binaries:** Release binaries are not yet signed with paid Windows EV/OV or Apple Developer ID certificates, so Windows SmartScreen or macOS Gatekeeper may show a first-run warning. Every release includes a `SHA256SUMS.txt` checksum file.
+
+---
+
+## Ixo compared
+
+<p align="center">
+  <img src="docs/images/compared.png" alt="Ixo compared with Chrome, Brave and Edge" width="900" />
+</p>
+
+| | Ixo | Chrome | Brave | Edge |
+|---|---|---|---|---|
+| **Open source** | Yes (MIT) | No, built on open-source Chromium | Yes (MPL 2.0) | No |
+| **Engine** | Chromium (CEF 158) | Chromium | Chromium | Chromium |
+| **Interface** | Native Rust (`iced` + `wgpu`) | Chromium's own UI | Chromium's own UI | Chromium's own UI |
+| **Ad and tracker blocking** | Built in: adblock-rust Shield with EasyList and EasyPrivacy | Only ads on sites that fail the Better Ads Standards | Built in: Brave Shields | Tracking prevention, no ad blocker |
+| **Phishing and malware warnings** | Public lists checked on your device | Google Safe Browsing | Google Safe Browsing through a Brave proxy | Microsoft Defender SmartScreen |
+| **Download check** | Disguised-file check plus Windows Defender or ClamAV, optional VirusTotal | Google Safe Browsing | Google Safe Browsing | Microsoft Defender SmartScreen |
+| **Platforms** | Windows, macOS (Apple Silicon), Linux | Windows, macOS, Linux, ChromeOS, Android, iOS | Windows, macOS, Linux, Android, iOS | Windows, macOS, Linux, Android, iOS |
+| **Price** | Free | Free | Free | Free |
+
+<sub>Details for other browsers as of December 2026.</sub>
 
 ---
 
@@ -243,6 +287,19 @@ vendor/winit/          # Minimal winit 0.30 patch adding native Wayland wl_data_
 scripts/               # Cross-platform SHA-256 verified CEF proprietary-codecs SDK fetcher
 packaging/             # Clean-room Linux (.rpm/.deb/.tar.gz/.AppImage), Windows (Inno Setup), macOS (.dmg)
 ```
+
+---
+
+## Contributing
+
+Bug reports and pull requests are welcome.
+
+1. Fork the repository and create a branch from `main`.
+2. Fetch the CEF SDK once: `python3 scripts/fetch-cef-codecs.py`.
+3. Make your change, then run `cargo test --locked` and `cargo build --release --locked`.
+4. Open a pull request to `main`. CI builds and smoke-tests Ixo on Windows, macOS and Linux.
+
+For bugs, open an [issue](https://github.com/ryhndastra/ixo/issues) with your OS, Ixo version and steps to reproduce.
 
 ---
 
