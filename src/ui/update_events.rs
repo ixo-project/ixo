@@ -18,6 +18,9 @@ impl IxoApp {
     }
 
     fn handle_tick(&mut self) -> Task<Message> {
+                if crate::engine::take_direct_input_seen() {
+                    self.last_activity_at = Instant::now();
+                }
                 {
                     // First ticks of the window's event loop, so the run log shows it ran.
                     static TICKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
