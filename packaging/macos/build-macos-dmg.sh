@@ -68,6 +68,23 @@ if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
     rm -rf "$ICONSET"
 fi
 
+# CI only: prove the bundled app starts Chromium and answers over the private DevTools pipe.
+if [[ "${IXO_CI_SMOKE:-}" == "1" ]]; then
+    echo "[Smoke] Private DevTools pipe self-test"
+    SMOKE_HOME="$(mktemp -d)"
+    HOME="$SMOKE_HOME" "$APP_DIR/Contents/MacOS/ixo" --cdp-self-test &
+    SMOKE_PID=$!
+    ( sleep 120; kill -9 "$SMOKE_PID" 2>/dev/null ) &
+    WATCHDOG_PID=$!
+    if wait "$SMOKE_PID"; then
+        kill "$WATCHDOG_PID" 2>/dev/null || true
+    else
+        echo "[FATAL] Private DevTools pipe self-test failed" >&2
+        exit 1
+    fi
+    rm -rf "$SMOKE_HOME"
+fi
+
 # 2. Clean-room privacy audit
 FORBIDDEN_PATTERNS=(
     "ixo.db*" "config.toml" "history.json*" "bookmarks.json*"

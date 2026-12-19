@@ -645,7 +645,11 @@ fn fetch_manifest_github_api(agent: &ureq::Agent) -> Result<ReleaseManifest, Str
     let assets = rel
         .assets
         .into_iter()
-        .filter(|a| !a.name.eq_ignore_ascii_case("SHA256SUMS.txt") && a.name != "latest.json")
+        .filter(|a| {
+            !a.name.eq_ignore_ascii_case("SHA256SUMS.txt")
+                && !a.name.eq_ignore_ascii_case("SHA256SUMS.txt.sig")
+                && a.name != "latest.json"
+        })
         .map(|a| {
             let sha256 = hashes.get(&a.name).cloned().unwrap_or_default();
             ReleaseAsset {
@@ -664,6 +668,94 @@ fn fetch_manifest_github_api(agent: &ureq::Agent) -> Result<ReleaseManifest, Str
         published_at: rel.published_at,
         assets,
     })
+}
+
+/// Ed25519 public key (base64 of the raw 32 bytes) that release checksums must be signed with.
+/// Baked in at build time from the `IXO_UPDATE_PUBKEY` repository variable. When it is set, an
+/// update is only offered if `SHA256SUMS.txt.sig` is a valid signature over `SHA256SUMS.txt`
+/// and the installer's hash matches the signed list, so a tampered release, mirror or manifest
+/// can no longer push code to users. Builds without a key keep the SHA-256 check alone.
+const UPDATE_PUBKEY_B64: Option<&str> = option_env!("IXO_UPDATE_PUBKEY");
+
+fn update_public_key() -> Option<Vec<u8>> {
+    decode_update_public_key(UPDATE_PUBKEY_B64?)
+}
+
+fn decode_update_public_key(b64: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    let trimmed = b64.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let raw = base64::engine::general_purpose::STANDARD.decode(trimmed).ok()?;
+    // Accept the raw key or the 44-byte DER SubjectPublicKeyInfo that `openssl pkey -pubout`
+    // writes, whose last 32 bytes are the key.
+    match raw.len() {
+        32 => Some(raw),
+        44 => Some(raw[12..].to_vec()),
+        _ => None,
+    }
+}
+
+/// Checks `sig_b64` (base64 Ed25519 signature) over `sums` and returns the parsed checksum list.
+fn verify_signed_sums(
+    public_key: &[u8],
+    sums: &[u8],
+    sig_b64: &str,
+) -> Result<HashMap<String, String>, String> {
+    use base64::Engine as _;
+    let sig = base64::engine::general_purpose::STANDARD
+        .decode(sig_b64.trim())
+        .map_err(|_| "Update signature is not valid base64".to_string())?;
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public_key)
+        .verify(sums, &sig)
+        .map_err(|_| "Update signature does not match Ixo's release key".to_string())?;
+    let text = std::str::from_utf8(sums).map_err(|_| "Signed checksum list is not UTF-8".to_string())?;
+    Ok(parse_sha256sums(text))
+}
+
+fn fetch_bytes(agent: &ureq::Agent, url: &str, allow_local_test: bool, limit: u64) -> Result<Vec<u8>, String> {
+    if !is_trusted_release_url(url, allow_local_test) {
+        return Err(format!("Untrusted update URL: {url}"));
+    }
+    let resp = agent
+        .get(url)
+        .call()
+        .map_err(|e| format!("Request failed for {url}: {e}"))?;
+    let mut buf = Vec::new();
+    resp.into_reader()
+        .take(limit)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed reading {url}: {e}"))?;
+    Ok(buf)
+}
+
+/// Replaces the asset's expected hash with the one from the signed checksum list published
+/// next to it. Fails closed: no signature, a bad signature or a missing entry refuses the update.
+fn apply_signed_checksum(
+    agent: &ureq::Agent,
+    asset: &mut ReleaseAsset,
+    public_key: &[u8],
+    allow_local_test: bool,
+) -> Result<(), String> {
+    let base = asset
+        .url
+        .rsplit_once('/')
+        .map(|(b, _)| b.to_string())
+        .ok_or_else(|| "Malformed update URL".to_string())?;
+    let sums = fetch_bytes(agent, &format!("{base}/SHA256SUMS.txt"), allow_local_test, 1 << 20)?;
+    let sig = fetch_bytes(agent, &format!("{base}/SHA256SUMS.txt.sig"), allow_local_test, 4096)
+        .map_err(|_| "This release is not signed, so Ixo will not install it automatically".to_string())?;
+    let sig_text = String::from_utf8(sig).map_err(|_| "Update signature is not text".to_string())?;
+    let hashes = verify_signed_sums(public_key, &sums, &sig_text)?;
+    let signed = hashes
+        .get(&asset.name)
+        .ok_or_else(|| format!("{} is missing from the signed checksum list", asset.name))?;
+    if !asset.sha256.is_empty() && !asset.sha256.eq_ignore_ascii_case(signed) {
+        return Err("Update manifest hash differs from the signed checksum list".to_string());
+    }
+    asset.sha256 = signed.clone();
+    Ok(())
 }
 
 /// Synchronously check GitHub Releases for a newer version matching the running platform.
@@ -709,6 +801,10 @@ pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
 
     if !is_trusted_release_url(&asset.url, allow_local_test) {
         return Err(format!("Refused untrusted update download URL: {}", asset.url));
+    }
+    let mut asset = asset;
+    if let Some(public_key) = update_public_key() {
+        apply_signed_checksum(&agent, &mut asset, &public_key, allow_local_test)?;
     }
 
     let tag = if manifest.tag.is_empty() {
@@ -1398,6 +1494,56 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_checksums_verify_and_reject_tampering() {
+        use base64::Engine as _;
+        use ring::signature::KeyPair as _;
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let pair = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let public = pair.public_key().as_ref().to_vec();
+        let sums = b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  ixo-1.4.0.deb\n";
+        let sig = base64::engine::general_purpose::STANDARD.encode(pair.sign(sums).as_ref());
+
+        let map = verify_signed_sums(&public, sums, &sig).unwrap();
+        assert_eq!(map.get("ixo-1.4.0.deb").map(String::len), Some(64));
+
+        let mut tampered = sums.to_vec();
+        tampered[0] = b'b';
+        assert!(verify_signed_sums(&public, &tampered, &sig).is_err());
+        assert!(verify_signed_sums(&public, sums, "not base64!").is_err());
+
+        let other = ring::signature::Ed25519KeyPair::from_pkcs8(
+            ring::signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap().as_ref(),
+        )
+        .unwrap();
+        assert!(verify_signed_sums(other.public_key().as_ref(), sums, &sig).is_err());
+    }
+
+    #[test]
+    fn openssl_ci_signature_verifies() {
+        // Produced exactly like the release workflow does: `openssl pkeyutl -sign -rawin`
+        // with a throwaway key, then base64. Proves the CI format matches the verifier.
+        let public = decode_update_public_key("MCowBQYDK2VwAyEAQju9ApPaAmsZ3Uef030rohVALrRCYSbyFjgfRO/s5U4=").unwrap();
+        let sums = b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  ixo-1.4.0.deb\n";
+        let sig = "09MJ+uPnmQl/2mLBnby4+fJ5hQpNaVrZTVZsDVOcAF4Tdbk/MGZIShiv0JaL/1KexszE+Z6fXcO6auz2K8dwAw==";
+        assert!(verify_signed_sums(&public, sums, sig).is_ok());
+    }
+
+    #[test]
+    fn update_public_key_accepts_raw_and_der_forms() {
+        use base64::Engine as _;
+        let raw = [7u8; 32];
+        let mut der = vec![0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
+        der.extend_from_slice(&raw);
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        assert_eq!(decode_update_public_key(&b64(&raw)), Some(raw.to_vec()));
+        assert_eq!(decode_update_public_key(&b64(&der)), Some(raw.to_vec()));
+        assert_eq!(decode_update_public_key(""), None);
+        assert_eq!(decode_update_public_key("  "), None);
+        assert_eq!(decode_update_public_key(&b64(&[1u8; 10])), None);
+    }
 
     #[test]
     fn test_semver_parse_and_ordering() {

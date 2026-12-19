@@ -80,6 +80,26 @@ if (Test-Path $LocalesSrc) {
     Copy-Item -Recurse $LocalesSrc (Join-Path $StageDir "locales")
 }
 
+# CI only: prove the staged build starts Chromium and answers over the private DevTools pipe.
+if ($env:IXO_CI_SMOKE -eq "1") {
+    Write-Host "[Smoke] Private DevTools pipe self-test"
+    $SmokeOut = Join-Path $env:RUNNER_TEMP "ixo-smoke-out.txt"
+    $SmokeErr = Join-Path $env:RUNNER_TEMP "ixo-smoke-err.txt"
+    $Smoke = Start-Process -FilePath (Join-Path $StageDir "ixo.exe") -ArgumentList "--cdp-self-test" `
+        -WorkingDirectory $StageDir -PassThru -RedirectStandardOutput $SmokeOut -RedirectStandardError $SmokeErr
+    $null = $Smoke.Handle
+    if (-not $Smoke.WaitForExit(120000)) {
+        Stop-Process -Id $Smoke.Id -Force -ErrorAction SilentlyContinue
+        Get-Content $SmokeOut, $SmokeErr -ErrorAction SilentlyContinue
+        throw "[FATAL] Private DevTools pipe self-test timed out"
+    }
+    $Smoke.WaitForExit()
+    Get-Content $SmokeOut, $SmokeErr -ErrorAction SilentlyContinue | Select-String -Pattern "CDP" | ForEach-Object { $_.Line }
+    if ($Smoke.ExitCode -ne 0) {
+        throw "[FATAL] Private DevTools pipe self-test failed (exit $($Smoke.ExitCode))"
+    }
+}
+
 # 2. Clean-room privacy audit: abort if ANY user/test data leaked into stage
 $Forbidden = @(
     "ixo.db*", "config.toml", "history.json*", "bookmarks.json*",

@@ -90,6 +90,17 @@ if command -v strip >/dev/null 2>&1; then
     fi
 fi
 
+# CI only: prove the staged build starts Chromium and answers over the private DevTools pipe.
+if [[ "${IXO_CI_SMOKE:-}" == "1" ]]; then
+    echo "[Smoke] Private DevTools pipe self-test"
+    SMOKE_HOME="$(mktemp -d)"
+    if ! HOME="$SMOKE_HOME" IXO_NO_SANDBOX=1 timeout 120 xvfb-run -a "$STAGE_DIR/ixo" --cdp-self-test; then
+        echo "[FATAL] Private DevTools pipe self-test failed" >&2
+        exit 1
+    fi
+    rm -rf "$SMOKE_HOME"
+fi
+
 # 2. Clean-room privacy audit: abort if ANY personal/test data leaked into stage
 FORBIDDEN_PATTERNS=(
     "ixo.db*"

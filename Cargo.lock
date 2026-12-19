@@ -2628,6 +2628,7 @@ dependencies = [
  "pollster",
  "resvg 0.42.0",
  "rfd",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",
