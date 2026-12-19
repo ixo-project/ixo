@@ -1700,6 +1700,36 @@ impl IxoApp {
                 self.external_proto_always_allow = false;
                 Task::none()
             }
+            Message::DangerousDownloadDelete => {
+                if let Some(id) = self.pending_dangerous_download.take() {
+                    if let Some(dl) = self.downloads.entries.iter().find(|d| d.id == id) {
+                        if !dl.destination.is_empty() {
+                            match std::fs::remove_file(&dl.destination) {
+                                Ok(()) => {
+                                    self.settings_status_toast =
+                                        Some(format!("Deleted {}", dl.filename));
+                                }
+                                Err(e) => {
+                                    self.settings_status_toast =
+                                        Some(format!("Could not delete {}: {e}", dl.filename));
+                                }
+                            }
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::DangerousDownloadKeep => {
+                self.pending_dangerous_download = None;
+                Task::none()
+            }
+            Message::OpenDownloadScanReport(id) => {
+                self.pending_dangerous_download = None;
+                if let Some(url) = self.download_scans.get(&id).and_then(|s| s.report_url()) {
+                    self.open_tab_with_url(&url);
+                }
+                Task::none()
+            }
             Message::DangerousSiteGoBack => {
                 self.pending_dangerous_site = None;
                 Task::none()

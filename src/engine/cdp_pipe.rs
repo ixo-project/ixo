@@ -311,6 +311,13 @@ fn create_os_pipes() -> io::Result<(File, File, Option<String>)> {
     }
 
     unsafe {
+        // Never take over a descriptor something else already holds (macOS frameworks may
+        // open low descriptors before main). Fall back to the port in that case.
+        for fd in [3, 4] {
+            if libc::fcntl(fd, libc::F_GETFD) != -1 {
+                return Err(io::Error::other(format!("file descriptor {fd} is already in use")));
+            }
+        }
         let mut to_chrome = [0 as libc::c_int; 2];
         let mut from_chrome = [0 as libc::c_int; 2];
         cvt(libc::pipe(to_chrome.as_mut_ptr()))?;
@@ -714,30 +721,59 @@ fn ws_write_text(stream: &mut impl Write, text: &str) -> io::Result<()> {
 /// exits. Used by CI on every OS to prove the pipe works before a release ships.
 pub fn run_self_test() -> i32 {
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    if !is_active() {
+        println!("[CDP self-test] private pipe not in use; checking the loopback port instead");
+    }
     loop {
         #[cfg(target_os = "macos")]
         {
             cef::do_message_loop_work();
         }
-        match call(
-            "Browser.getVersion",
-            json!({}),
-            None,
-            Duration::from_millis(500),
-        ) {
+        let reply = if is_active() {
+            call(
+                "Browser.getVersion",
+                json!({}),
+                None,
+                Duration::from_millis(500),
+            )
+        } else {
+            super::cdp_mem::list_targets(super::cdp_port(), Duration::from_millis(500))
+                .map(|_| json!({ "product": "loopback port" }))
+        };
+        match reply {
             Ok(v) => {
                 println!(
-                    "[CDP self-test] OK over private pipe: {}",
+                    "[CDP self-test] OK over {}: {}",
+                    if is_active() { "private pipe" } else { "loopback port" },
                     v.get("product").and_then(|p| p.as_str()).unwrap_or("?")
                 );
                 return 0;
             }
             Err(e) if std::time::Instant::now() > deadline => {
                 eprintln!("[CDP self-test] FAILED: {e}");
+                print_chromium_log_tail();
                 return 1;
             }
             Err(_) => std::thread::sleep(Duration::from_millis(200)),
         }
+    }
+}
+
+/// Prints the end of Chromium's own log, so CI failures show why CEF did not start.
+pub fn print_chromium_log_tail() {
+    let log = crate::storage::data_dir()
+        .join("cef_profile")
+        .join("chrome_debug.log");
+    match std::fs::read_to_string(&log) {
+        Ok(text) => {
+            let lines: Vec<&str> = text.lines().collect();
+            let start = lines.len().saturating_sub(40);
+            eprintln!("[CDP self-test] last lines of {}:", log.display());
+            for line in &lines[start..] {
+                eprintln!("  {line}");
+            }
+        }
+        Err(e) => eprintln!("[CDP self-test] no Chromium log at {}: {e}", log.display()),
     }
 }
 

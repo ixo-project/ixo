@@ -1541,6 +1541,38 @@ impl IxoApp {
                 .into(),
             ),
             self.settings_card(
+                "Download Protection",
+                column![
+                    self.toggle_row(
+                        "Check downloaded files for malware",
+                        "Warns you when a finished download is dangerous, such as a virus sent over WhatsApp",
+                        self.config.privacy.scan_downloads,
+                        Message::SettingScanDownloads,
+                    ),
+                    text("VirusTotal API key (optional). With a key, Ixo asks VirusTotal's ~70 antivirus engines about each download. Only the file's fingerprint (SHA-256) is sent, never the file. Get a free key at virustotal.com: sign in, open your profile menu, choose API key. Free keys allow 4 checks a minute and 500 a day.")
+                        .size(12)
+                        .color(p.text_muted),
+                    row![
+                        text_input("Paste your VirusTotal API key", &self.settings_vt_key_input)
+                            .on_input(Message::SettingVtKeyChanged)
+                            .on_submit(Message::SettingSaveVtKey)
+                            .secure(true)
+                            .padding([8, 12])
+                            .size(12.5)
+                            .width(Length::Fill)
+                            .style(settings_input_style(p, accent)),
+                        button(text("Save").size(12.5).color(p.text))
+                            .on_press(Message::SettingSaveVtKey)
+                            .padding([8, 14])
+                            .style(subtle_btn_style(p, 8.0)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(10)
+                .into(),
+            ),
+            self.settings_card(
                 "Protected Media (DRM / Widevine)",
                 self.view_settings_drm_card(p, accent),
             ),

@@ -359,6 +359,12 @@ pub struct PrivacyConfig {
     /// Warn before opening sites on the public phishing / malware blocklists.
     #[serde(default = "default_true")]
     pub threat_protection: bool,
+    /// Check finished downloads for malware.
+    #[serde(default = "default_true")]
+    pub scan_downloads: bool,
+    /// The user's own VirusTotal API key. Empty means local checks only.
+    #[serde(default)]
+    pub virustotal_api_key: String,
 }
 
 impl Default for PrivacyConfig {
@@ -378,6 +384,8 @@ impl Default for PrivacyConfig {
             primary_password_hash: String::new(),
             enable_drm: true,
             threat_protection: true,
+            scan_downloads: true,
+            virustotal_api_key: String::new(),
         }
     }
 }

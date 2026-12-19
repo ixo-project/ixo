@@ -164,8 +164,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if std::env::args().any(|a| a == "--cdp-self-test") {
+        println!(
+            "[CDP self-test] transport: {}",
+            if engine::cdp_pipe::is_reserved() { "private pipe" } else { "loopback port" }
+        );
         if let Err(err) = engine::initialize_cef() {
             eprintln!("[CDP self-test] CEF failed to start: {err}");
+            engine::cdp_pipe::print_chromium_log_tail();
             std::process::exit(2);
         }
         std::process::exit(engine::cdp_pipe::run_self_test());

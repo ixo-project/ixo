@@ -1,4 +1,4 @@
-use crate::ipc::NoConsole;
+use crate::ipc::{CurlDoh, NoConsole};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
@@ -332,6 +332,9 @@ pub enum Message {
     ConfirmExternalProtocol,
     DangerousSiteGoBack,
     DangerousSiteVisitAnyway,
+    DangerousDownloadDelete,
+    DangerousDownloadKeep,
+    OpenDownloadScanReport(u64),
     DismissExternalProtocol,
     ToggleExternalProtoAlwaysAllow(bool),
     TogglePermissionRemember(bool),
@@ -405,6 +408,9 @@ pub enum Message {
     SettingAdblock(bool),
     SettingDntGpc(bool),
     SettingThreatProtection(bool),
+    SettingScanDownloads(bool),
+    SettingVtKeyChanged(String),
+    SettingSaveVtKey,
     SettingHttpsOnly(bool),
     SettingTracking(String),
     SettingDoh(String),
@@ -778,6 +784,11 @@ pub struct IxoApp {
     pub(super) pending_password_offer: Option<PendingPasswordOffer>,
     pub(super) pending_external_protocol: Option<PendingExternalProtocol>,
     pub(super) pending_dangerous_site: Option<PendingDangerousSite>,
+    pub(super) download_scans: HashMap<u64, crate::browser::download_scan::ScanResult>,
+    pub(super) pending_dangerous_download: Option<u64>,
+    pub(super) scan_tx: mpsc::Sender<crate::browser::download_scan::ScanResult>,
+    pub(super) scan_rx: mpsc::Receiver<crate::browser::download_scan::ScanResult>,
+    pub(super) settings_vt_key_input: String,
     pub(super) external_proto_always_allow: bool,
     pub(super) allowed_external_protocols: HashSet<(String, String)>,
     pub(super) pending_site_permission: Option<PendingSitePermission>,
@@ -1357,7 +1368,7 @@ fn fetch_web_search_suggestions(query: &str, use_ddg: bool) -> Vec<String> {
         cmd.args(["--data-urlencode", "client=firefox"]);
     }
     cmd.args(["--data-urlencode", &format!("q={}", query)]);
-    let Ok(out) = cmd.no_console().output() else {
+    let Ok(out) = cmd.with_doh().no_console().output() else {
         return Vec::new();
     };
     if !out.status.success() {
@@ -1404,6 +1415,7 @@ impl IxoApp {
         let (engine_tx, engine_rx) = mpsc::channel();
         let (suggest_tx, suggest_rx) = mpsc::channel();
         let (devtools_tx, devtools_rx) = mpsc::channel();
+        let (scan_tx, scan_rx) = mpsc::channel();
         let saved_raw = SessionState::load_raw();
         let init_closed_tabs = saved_raw
             .as_ref()
@@ -1576,6 +1588,7 @@ impl IxoApp {
         let settings_homepage_input = config.general.homepage.clone();
         let settings_search_tmpl_input = config.general.search_engine.clone();
         let settings_doh_custom_input = config.privacy.doh_custom_url.clone();
+        let settings_vt_key_input = config.privacy.virustotal_api_key.clone();
         let settings_kb_palette = config.keybindings.command_palette.clone();
         let settings_kb_new_tab = config.keybindings.new_tab.clone();
         let settings_kb_close_tab = config.keybindings.close_tab.clone();
@@ -1682,6 +1695,11 @@ impl IxoApp {
             pending_password_offer: None,
             pending_external_protocol: None,
             pending_dangerous_site: None,
+            download_scans: HashMap::new(),
+            pending_dangerous_download: None,
+            scan_tx,
+            scan_rx,
+            settings_vt_key_input,
             external_proto_always_allow: false,
             allowed_external_protocols: HashSet::new(),
             pending_site_permission: None,
@@ -3410,6 +3428,15 @@ impl IxoApp {
             }
             self.pending_focus_window = true;
         }
+        while let Ok(scan) = self.scan_rx.try_recv() {
+            if matches!(
+                scan.state,
+                crate::browser::download_scan::ScanState::Dangerous { .. }
+            ) {
+                self.pending_dangerous_download = Some(scan.id);
+            }
+            self.download_scans.insert(scan.id, scan);
+        }
         while let Ok(maybe_dt) = self.devtools_rx.try_recv() {
             if self.devtools_open {
                 if let Some(dt_url) = maybe_dt {
@@ -3680,6 +3707,24 @@ impl IxoApp {
                         && entry.status == crate::storage::DownloadStatus::Completed
                     {
                         self.dl_completed_at = Some(Instant::now());
+                        if self.config.privacy.scan_downloads && !entry.destination.is_empty() {
+                            self.download_scans.insert(
+                                entry.id,
+                                crate::browser::download_scan::ScanResult {
+                                    id: entry.id,
+                                    sha256: String::new(),
+                                    state: crate::browser::download_scan::ScanState::Scanning,
+                                },
+                            );
+                            let key = self.config.privacy.virustotal_api_key.trim().to_string();
+                            crate::browser::download_scan::spawn_scan(
+                                entry.id,
+                                entry.destination.clone(),
+                                entry.url.clone(),
+                                (!key.is_empty()).then_some(key),
+                                self.scan_tx.clone(),
+                            );
+                        }
                     }
                     self.downloads.upsert(entry);
                 }
@@ -4090,6 +4135,9 @@ impl IxoApp {
         }
         if let Some(danger_modal) = self.view_dangerous_site_modal() {
             layers = layers.push(danger_modal);
+        }
+        if let Some(dl_modal) = self.view_dangerous_download_modal() {
+            layers = layers.push(dl_modal);
         }
         if let Some(ext_modal) = self.view_external_protocol_modal() {
             layers = layers.push(ext_modal);
