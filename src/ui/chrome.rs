@@ -885,6 +885,49 @@ impl IxoApp {
                 left: 8.0,
             }
         });
+        // On a Chrome Web Store extension page, offer to add it to Ixo (the store's own
+        // button only works in Google Chrome).
+        if let Some(store_id) = self
+            .tabs
+            .active_tab()
+            .and_then(|t| crate::browser::extensions::web_store_detail_id(&t.url))
+        {
+            let installed = self.extensions_list.iter().any(|e| e.id == store_id);
+            let adding = self.extensions_installing.as_deref() == Some(store_id.as_str());
+            let label = if installed {
+                "Added to Ixo"
+            } else if adding {
+                "Adding to Ixo…"
+            } else {
+                "Add to Ixo"
+            };
+            let mut pill = button(text(label).size(11.0).color(accent))
+                .padding([3, 8])
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(Color::from_rgba(
+                        accent.r,
+                        accent.g,
+                        accent.b,
+                        if matches!(status, button::Status::Hovered) {
+                            0.20
+                        } else {
+                            0.11
+                        },
+                    ))),
+                    border: Border {
+                        color: Color::from_rgba(accent.r, accent.g, accent.b, 0.42),
+                        width: 1.0,
+                        radius: 999.0.into(),
+                    },
+                    ..button::Style::default()
+                });
+            if installed {
+                pill = pill.on_press(Message::OpenInternalPage("ixo://extensions".to_string()));
+            } else if self.extensions_installing.is_none() {
+                pill = pill.on_press(Message::AddCurrentStorePageExtension);
+            }
+            bar = bar.push(pill);
+        }
         if let Some(pill) = update_pill {
             bar = bar.push(pill);
         }

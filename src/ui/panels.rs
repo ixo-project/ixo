@@ -3762,6 +3762,32 @@ impl IxoApp {
                     format!("{} · Matches: {}", ext.description.trim(), matches_txt)
                 };
                 let enabled = ext.enabled;
+                // Ixo has no extension toolbar, so a Chrome extension's popup or options page
+                // opens in a tab from here.
+                let open_btn: Element<'_, Message> =
+                    if ext.kind == crate::browser::extensions::ExtensionKind::Chrome {
+                        button(text("Open").size(12).color(p.text))
+                            .on_press(Message::OpenExtensionPage(ext.id.clone()))
+                            .padding([6, 10])
+                            .style(move |_, status| button::Style {
+                                background: Some(Background::Color(
+                                    if matches!(status, button::Status::Hovered) {
+                                        p.surface_hover
+                                    } else {
+                                        Color::TRANSPARENT
+                                    },
+                                )),
+                                border: Border {
+                                    color: p.border,
+                                    width: 1.0,
+                                    radius: 7.0.into(),
+                                },
+                                ..button::Style::default()
+                            })
+                            .into()
+                    } else {
+                        Space::new().width(0).into()
+                    };
 
                 let card = container(
                     row![
@@ -3788,6 +3814,7 @@ impl IxoApp {
                         ]
                         .spacing(4)
                         .width(Length::Fill),
+                        open_btn,
                         iced::widget::toggler(enabled)
                             .on_toggle(move |v| Message::ToggleExtension(id_toggle.clone(), v))
                             .size(18.0),
@@ -3903,6 +3930,165 @@ impl IxoApp {
             );
         }
 
+        // Search the lists below, or the whole Chrome Web Store in a tab.
+        let query = self.extensions_search.trim().to_lowercase();
+        let matches_query = |name: &str, category: &str, description: &str| {
+            query.is_empty()
+                || name.to_lowercase().contains(&query)
+                || category.to_lowercase().contains(&query)
+                || description.to_lowercase().contains(&query)
+        };
+        let search_row = row![
+            text_input("Search extensions…", &self.extensions_search)
+                .on_input(Message::ExtensionSearchChanged)
+                .on_submit(Message::SearchWebStore)
+                .padding([8, 12])
+                .size(12.5)
+                .width(Length::Fill)
+                .style(move |_, status| {
+                    let focused = matches!(status, text_input::Status::Focused { .. });
+                    text_input::Style {
+                        background: Background::Color(p.pill_bg),
+                        border: Border {
+                            color: if focused { accent } else { p.border },
+                            width: 1.0,
+                            radius: 8.0.into(),
+                        },
+                        icon: p.text_muted,
+                        placeholder: p.text_muted,
+                        value: p.text,
+                        selection: Color::from_rgba(accent.r, accent.g, accent.b, 0.35),
+                    }
+                }),
+            button(text("Search Chrome Web Store").size(12.5).color(p.text))
+                .on_press(Message::SearchWebStore)
+                .padding([8, 14])
+                .style(move |_, status| {
+                    let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                    button::Style {
+                        background: Some(Background::Color(if hov {
+                            p.surface_hover
+                        } else {
+                            p.pill_bg
+                        })),
+                        border: Border {
+                            color: if hov { accent } else { p.border },
+                            width: 1.0,
+                            radius: 8.0.into(),
+                        },
+                        ..button::Style::default()
+                    }
+                }),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let mut store = column![
+            Space::new().height(6),
+            text("Popular on the Chrome Web Store").size(15).color(p.text),
+            text("Opening an extension's page on the Web Store shows an Add to Ixo button in the toolbar. Chrome extensions start after Ixo restarts; their pages open from Open above.")
+                .size(12)
+                .color(p.text_muted),
+            search_row,
+        ]
+        .spacing(8);
+        let busy = self.extensions_installing.clone();
+        let mut shown = 0;
+        for item in crate::browser::extensions::STORE_PICKS {
+            if !matches_query(item.name, item.category, item.description) {
+                continue;
+            }
+            shown += 1;
+            let already = self.extensions_list.iter().any(|e| e.id == item.store_id);
+            let action: Element<'_, Message> = if already {
+                container(text("Installed").size(11.5).color(p.text_muted))
+                    .padding([6, 12])
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(p.pill_bg)),
+                        border: Border {
+                            color: p.border,
+                            width: 1.0,
+                            radius: 7.0.into(),
+                        },
+                        ..container::Style::default()
+                    })
+                    .into()
+            } else {
+                let this_busy = busy.as_deref() == Some(item.store_id);
+                let mut b = button(
+                    text(if this_busy { "Adding…" } else { "Add" })
+                        .size(12)
+                        .color(Color::WHITE),
+                )
+                .padding([6, 14])
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(if matches!(
+                        status,
+                        button::Status::Hovered | button::Status::Pressed
+                    ) {
+                        Color::from_rgba(accent.r, accent.g, accent.b, 0.88)
+                    } else {
+                        accent
+                    })),
+                    border: Border {
+                        radius: 7.0.into(),
+                        ..Border::default()
+                    },
+                    ..button::Style::default()
+                });
+                if busy.is_none() {
+                    b = b.on_press(Message::InstallStorePick(item.store_id.to_string()));
+                }
+                b.into()
+            };
+            store = store.push(
+                container(
+                    row![
+                        column![
+                            row![
+                                text(item.name).size(13.5).color(p.text),
+                                container(text(item.category).size(10.0).color(p.text_muted))
+                                    .padding([2, 6])
+                                    .style(move |_| container::Style {
+                                        background: Some(Background::Color(p.pill_bg)),
+                                        border: Border {
+                                            radius: 5.0.into(),
+                                            ..Border::default()
+                                        },
+                                        ..container::Style::default()
+                                    }),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                            text(item.description).size(12).color(p.text_muted),
+                        ]
+                        .spacing(4)
+                        .width(Length::Fill),
+                        action,
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                )
+                .padding([12, 16])
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(p.card)),
+                    border: Border {
+                        color: p.border,
+                        width: 1.0,
+                        radius: 12.0.into(),
+                    },
+                    ..container::Style::default()
+                }),
+            );
+        }
+        if shown == 0 {
+            store = store.push(
+                text("No match in this list. Press Enter or Search Chrome Web Store to look on the Web Store.")
+                    .size(12)
+                    .color(p.text_muted),
+            );
+        }
         // Built-in Curated Gallery (1-Click Install, 0 MB idle)
         let mut gallery = column![
             Space::new().height(6),
@@ -3913,6 +4099,9 @@ impl IxoApp {
         .spacing(8);
 
         for item in crate::browser::extensions::CURATED_EXTENSIONS {
+            if !matches_query(item.name, item.category, item.description) {
+                continue;
+            }
             let already = self.extensions_list.iter().any(|e| e.id == item.id);
             let cid = item.id.to_string();
             let action: Element<'_, Message> = if already {
@@ -3992,7 +4181,7 @@ impl IxoApp {
             );
         }
 
-        let scroll_content = column![list, gallery].spacing(14).width(Length::Fill);
+        let scroll_content = column![list, store, gallery].spacing(14).width(Length::Fill);
 
         body = body.push(
             scrollable(scroll_content)

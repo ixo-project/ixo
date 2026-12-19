@@ -1212,12 +1212,17 @@ impl IxoApp {
                 self.drawer_anim = None;
                 Task::none()
             }
-            Message::InstallUserscriptFile => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .set_title("Install Userscript (.user.js)")
-                    .add_filter("Userscript", &["js"])
-                    .pick_file()
-                {
+            Message::InstallUserscriptFile => super::app::open_file_dialog(
+                super::app::FileDialogPurpose::Userscript,
+                || {
+                    rfd::FileDialog::new()
+                        .set_title("Install Userscript (.user.js)")
+                        .add_filter("Userscript", &["js"])
+                        .pick_file()
+                },
+            ),
+            Message::FileDialogPicked(super::app::FileDialogPurpose::Userscript, picked) => {
+                if let Some(path) = picked {
                     match crate::browser::extensions::ExtensionStore::install_userscript(&path) {
                         Ok(rec) => {
                             self.extensions_list =
@@ -1234,24 +1239,27 @@ impl IxoApp {
                 }
                 Task::none()
             }
-            Message::InstallUnpackedExtension => {
-                if let Some(dir) = rfd::FileDialog::new()
-                    .set_title("Load Unpacked Extension (folder with manifest.json)")
-                    .pick_folder()
-                {
-                    match crate::browser::extensions::ExtensionStore::install_chrome_unpacked(&dir) {
-                        Ok(rec) => {
-                            self.extensions_list =
-                                crate::browser::extensions::ExtensionStore::snapshot();
-                            self.extensions_status_msg = Some(format!(
-                                "Loaded '{}' — restart Ixo to activate it.",
-                                rec.name
-                            ));
-                        }
-                        Err(e) => {
-                            self.extensions_status_msg = Some(e);
-                        }
-                    }
+            Message::InstallUnpackedExtension => super::app::open_file_dialog(
+                super::app::FileDialogPurpose::UnpackedExtension,
+                || {
+                    rfd::FileDialog::new()
+                        .set_title("Load Unpacked Extension (folder with manifest.json)")
+                        .pick_folder()
+                },
+            ),
+            Message::FileDialogPicked(super::app::FileDialogPurpose::UnpackedExtension, picked) => {
+                if let Some(dir) = picked {
+                    // Copying the folder can take a while (big extensions, slow disks), so it
+                    // runs off the UI thread like Web Store installs.
+                    self.extensions_status_msg = Some("Loading unpacked extension…".to_string());
+                    let tx_c = self.engine_tx.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("ixo-ext-unpacked-install".to_string())
+                        .spawn(move || {
+                            let res = crate::browser::extensions::ExtensionStore::install_chrome_unpacked(&dir)
+                                .map(|r| r.name);
+                            let _ = tx_c.send(crate::engine::EngineEvent::ChromeExtensionInstalled(res));
+                        });
                 }
                 Task::none()
             }
@@ -1313,6 +1321,46 @@ impl IxoApp {
                                 .map(|r| r.name);
                             let _ = tx_c.send(crate::engine::EngineEvent::UserscriptInstalled(res));
                         });
+                }
+                Task::none()
+            }
+            Message::ExtensionSearchChanged(v) => {
+                self.extensions_search = v;
+                Task::none()
+            }
+            Message::SearchWebStore => {
+                let url = crate::browser::extensions::web_store_search_url(&self.extensions_search);
+                self.open_tab_with_url(&url);
+                Task::none()
+            }
+            Message::InstallStorePick(store_id) => {
+                self.start_store_install(store_id, true);
+                Task::none()
+            }
+            Message::AddCurrentStorePageExtension => {
+                if let Some(id) = self
+                    .tabs
+                    .active_tab()
+                    .and_then(|t| crate::browser::extensions::web_store_detail_id(&t.url))
+                {
+                    self.start_store_install(id, false);
+                    // The progress and the result show on the Extensions page.
+                    return Ok(self.update(Message::OpenInternalPage("ixo://extensions".to_string())));
+                }
+                Task::none()
+            }
+            Message::OpenExtensionPage(id) => {
+                let page = self
+                    .extensions_list
+                    .iter()
+                    .find(|e| e.id == id)
+                    .and_then(crate::browser::extensions::chrome_extension_page);
+                match page {
+                    Some(url) => self.open_tab_with_url(&url),
+                    None => {
+                        self.extensions_status_msg =
+                            Some("This extension has no page Ixo can open.".to_string());
+                    }
                 }
                 Task::none()
             }
@@ -1605,11 +1653,16 @@ impl IxoApp {
                 self.pw_adding = false;
                 Task::none()
             }
-            Message::ImportBookmarksHtml => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("HTML Bookmarks", &["html", "htm"])
-                    .pick_file()
-                {
+            Message::ImportBookmarksHtml => super::app::open_file_dialog(
+                super::app::FileDialogPurpose::ImportBookmarks,
+                || {
+                    rfd::FileDialog::new()
+                        .add_filter("HTML Bookmarks", &["html", "htm"])
+                        .pick_file()
+                },
+            ),
+            Message::FileDialogPicked(super::app::FileDialogPurpose::ImportBookmarks, picked) => {
+                if let Some(path) = picked {
                     let now = chrono::Local::now().format("%Y-%m-%d").to_string();
                     match self.bookmarks.import_html(&path, now) {
                         Ok(n) => {
@@ -1624,11 +1677,12 @@ impl IxoApp {
                 }
                 Task::none()
             }
-            Message::ImportPasswordsCsv => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("CSV", &["csv"])
-                    .pick_file()
-                {
+            Message::ImportPasswordsCsv => super::app::open_file_dialog(
+                super::app::FileDialogPurpose::ImportPasswords,
+                || rfd::FileDialog::new().add_filter("CSV", &["csv"]).pick_file(),
+            ),
+            Message::FileDialogPicked(super::app::FileDialogPurpose::ImportPasswords, picked) => {
+                if let Some(path) = picked {
                     let now = chrono::Local::now().format("%Y-%m-%d").to_string();
                     match self.passwords.import_csv(&path, now) {
                         Ok(n) => {
@@ -1643,12 +1697,17 @@ impl IxoApp {
                 }
                 Task::none()
             }
-            Message::ExportPasswordsCsv => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .set_file_name("ixo_passwords.csv")
-                    .add_filter("CSV", &["csv"])
-                    .save_file()
-                {
+            Message::ExportPasswordsCsv => super::app::open_file_dialog(
+                super::app::FileDialogPurpose::ExportPasswords,
+                || {
+                    rfd::FileDialog::new()
+                        .set_file_name("ixo_passwords.csv")
+                        .add_filter("CSV", &["csv"])
+                        .save_file()
+                },
+            ),
+            Message::FileDialogPicked(super::app::FileDialogPurpose::ExportPasswords, picked) => {
+                if let Some(path) = picked {
                     let _ = self.passwords.export_csv(&path);
                 }
                 Task::none()

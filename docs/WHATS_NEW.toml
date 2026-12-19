@@ -16,6 +16,14 @@ summary = "On Windows and with the Linux .tar.gz install, Ixo now downloads only
 title = "Trackpad Swipe to Go Back"
 summary = "Swipe right with two fingers to go back and left to go forward. An arrow at the edge of the page shows when it will happen, and pages you can scroll sideways keep scrolling."
 
+[[new]]
+title = "Find Chrome Extensions"
+summary = "The Extensions page lists popular Chrome Web Store extensions you can add with one click, and has a search box. On any extension's Web Store page, an Add to Ixo button appears in the toolbar. Open shows an extension's own page in a tab, since Ixo has no extension toolbar."
+
+[[fixes]]
+title = "Load Unpacked No Longer Freezes Ixo"
+summary = "Load Unpacked (MV3) and the other file and folder pickers now open without freezing the window, and Ixo also finds manifest.json one folder down. Web Store packages are now checked against the extension's own signature before they are installed."
+
 [[fixes]]
 title = "Nothing Sent to Google"
 summary = "Chromium's built-in Google Safe Browsing is now switched off, so finished downloads are no longer reported to Google, and site icons are no longer looked up through Google. Ixo's own on-device site warnings and download check stay on."

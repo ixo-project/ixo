@@ -178,7 +178,12 @@ impl ExtensionStore {
         Ok(record)
     }
 
-    pub fn install_chrome_unpacked(dir: &Path) -> Result<ExtensionRecord, String> {
+    pub fn install_chrome_unpacked(picked: &Path) -> Result<ExtensionRecord, String> {
+        let dir = find_manifest_dir(picked).ok_or_else(|| {
+            "Selected folder does not contain a manifest.json (pick the folder that has it)"
+                .to_string()
+        })?;
+        let dir = dir.as_path();
         let raw = fs::read_to_string(dir.join("manifest.json"))
             .map_err(|_| "Selected folder does not contain a readable manifest.json".to_string())?;
         let manifest = read_chrome_manifest(&raw, dir)?;
@@ -187,9 +192,35 @@ impl ExtensionStore {
         if dest_dir.exists() {
             let _ = fs::remove_dir_all(&dest_dir);
         }
-        copy_dir_recursive(dir, &dest_dir)
-            .map_err(|e| format!("Failed to copy extension: {e}"))?;
+        let mut budget = MAX_UNZIPPED_BYTES;
+        if let Err(e) = copy_dir_limited(dir, &dest_dir, &mut budget, 0) {
+            let _ = fs::remove_dir_all(&dest_dir);
+            return Err(format!("Failed to copy extension: {e}"));
+        }
         Ok(Self::register_chrome(id, dest_dir, manifest))
+    }
+
+    /// Installs one of the popular Web Store extensions listed in [`STORE_PICKS`], and refuses
+    /// it if the package's name does not match the listing.
+    pub fn install_store_pick(store_id: &str) -> Result<ExtensionRecord, String> {
+        let pick = STORE_PICKS
+            .iter()
+            .find(|p| p.store_id == store_id)
+            .ok_or_else(|| "Unknown extension".to_string())?;
+        let rec = Self::install_chrome_store(store_id)?;
+        if !rec
+            .name
+            .to_ascii_lowercase()
+            .contains(&pick.name_check.to_ascii_lowercase())
+        {
+            Self::remove(&rec.id);
+            let _ = fs::remove_dir_all(&rec.dir_path);
+            return Err(format!(
+                "The Web Store returned '{}' instead of {}, so Ixo did not install it",
+                rec.name, pick.name
+            ));
+        }
+        Ok(rec)
     }
 
     pub fn install_chrome_store(input: &str) -> Result<ExtensionRecord, String> {
@@ -223,6 +254,8 @@ impl ExtensionStore {
             return Err("Extension package is too large".to_string());
         }
         let zip = crx_zip_payload(&crx)?;
+        // Check the package really is this extension, signed by its own key, before unpacking.
+        let public_key = verify_crx3(&crx, &store_id)?;
         let dest_dir = extensions_root().join(&store_id);
         if dest_dir.exists() {
             let _ = fs::remove_dir_all(&dest_dir);
@@ -234,6 +267,13 @@ impl ExtensionStore {
         let raw = fs::read_to_string(dest_dir.join("manifest.json"))
             .map_err(|_| "Package has no manifest.json".to_string())?;
         let manifest = read_chrome_manifest(&raw, &dest_dir)?;
+        // Chromium gives an unpacked extension an ID from its folder path unless the manifest
+        // carries its public key. Writing the store key keeps the real Web Store ID, which
+        // extensions rely on for messaging and sign-in, and lets Ixo open its pages.
+        if let Err(e) = write_manifest_key(&dest_dir, &raw, &public_key) {
+            let _ = fs::remove_dir_all(&dest_dir);
+            return Err(e);
+        }
         Ok(Self::register_chrome(store_id, dest_dir, manifest))
     }
 
@@ -612,6 +652,307 @@ fn localize_manifest_string(raw: &str, manifest: &serde_json::Value, dir: &Path)
         .map(str::to_string)
 }
 
+/// A popular Manifest V3 extension from the Chrome Web Store that the Extensions page lists
+/// for one-click install. `name_check` must appear in the downloaded package's name.
+pub struct StorePick {
+    pub store_id: &'static str,
+    pub name: &'static str,
+    pub name_check: &'static str,
+    pub category: &'static str,
+    pub description: &'static str,
+}
+
+pub const STORE_PICKS: &[StorePick] = &[
+    StorePick { store_id: "ddkjiahejlhfcafbddmgiahcphecmpfh", name: "uBlock Origin Lite", name_check: "ublock", category: "Privacy", description: "Content blocker that needs no broad permissions." },
+    StorePick { store_id: "eimadpbcbfnmbkopoojfekhnkhdbieeh", name: "Dark Reader", name_check: "dark reader", category: "Appearance", description: "Dark mode for every website." },
+    StorePick { store_id: "nngceckbapebfimnlniiiahkandclblb", name: "Bitwarden Password Manager", name_check: "bitwarden", category: "Passwords", description: "Open source password manager." },
+    StorePick { store_id: "aeblfdkhhhdcdjpifhhbdiojplfjncoa", name: "1Password", name_check: "1password", category: "Passwords", description: "Password manager and autofill." },
+    StorePick { store_id: "pkehgijcmpdhfbdbbnkijodmdjhbjlgp", name: "Privacy Badger", name_check: "privacy badger", category: "Privacy", description: "Learns to block invisible trackers." },
+    StorePick { store_id: "bkdgflcldnnnapblkhphbgpggdiikppg", name: "DuckDuckGo Privacy Essentials", name_check: "duckduckgo", category: "Privacy", description: "Tracker blocking and private search." },
+    StorePick { store_id: "mnjggcdmjocbbbhaepdhchncahnbgone", name: "SponsorBlock for YouTube", name_check: "sponsorblock", category: "Video", description: "Skips sponsor segments in YouTube videos." },
+    StorePick { store_id: "gebbhagfogifgggkldgodflihgfeippi", name: "Return YouTube Dislike", name_check: "dislike", category: "Video", description: "Shows the dislike count on YouTube again." },
+    StorePick { store_id: "nffaoalbilbmmfgbnbgppjihopabppdk", name: "Video Speed Controller", name_check: "speed", category: "Video", description: "Speed up or slow down any HTML5 video." },
+    StorePick { store_id: "kbfnbcaeplbcioakkpcpgfkobkghlhen", name: "Grammarly", name_check: "grammarly", category: "Writing", description: "Grammar and spelling help as you type." },
+    StorePick { store_id: "aapbdbdomjkkjkaonfhkkikfgjllcleb", name: "Google Translate", name_check: "translate", category: "Language", description: "Translate words and pages." },
+    StorePick { store_id: "bhlhnicpbhignbdhedgjhgdocnmhomnp", name: "ColorZilla", name_check: "colorzilla", category: "Developer", description: "Eyedropper and color picker." },
+    StorePick { store_id: "nkbihfbeogaeaoehlefnkodbefgpgknn", name: "MetaMask", name_check: "metamask", category: "Crypto", description: "Ethereum wallet." },
+];
+
+/// The Chrome Web Store page for a search, opened when the user searches beyond the list.
+pub fn web_store_search_url(query: &str) -> String {
+    let q = query.trim();
+    if q.is_empty() {
+        "https://chromewebstore.google.com/".to_string()
+    } else {
+        let enc = percent_encoding::utf8_percent_encode(q, percent_encoding::NON_ALPHANUMERIC);
+        format!("https://chromewebstore.google.com/search/{enc}")
+    }
+}
+
+/// The extension ID of a Chrome Web Store detail page, so Ixo can offer "Add to Ixo" there.
+pub fn web_store_detail_id(url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("https://chromewebstore.google.com/detail/")
+        .or_else(|| url.strip_prefix("https://chrome.google.com/webstore/detail/"))?;
+    let path = rest.split(['?', '#']).next().unwrap_or("");
+    path.split('/')
+        .find(|t| t.len() == 32 && t.bytes().all(|b| (b'a'..=b'p').contains(&b)))
+        .map(str::to_string)
+}
+
+/// Chromium's extension ID for a public key: the first 16 bytes of its SHA-256, written with
+/// the letters a to p.
+fn extension_id_for_key(public_key_der: &[u8]) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, public_key_der);
+    digest.as_ref()[..16]
+        .iter()
+        .flat_map(|b| [b >> 4, b & 0x0f])
+        .map(|n| (b'a' + n) as char)
+        .collect()
+}
+
+/// The page of an installed Chrome extension that Ixo can open in a tab (its toolbar popup,
+/// or else its options page). Ixo has no extension toolbar, so this is how users reach them.
+/// Only extensions with a fixed ID (a `key` in the manifest, which Web Store installs get)
+/// have a known address.
+pub fn chrome_extension_page(rec: &ExtensionRecord) -> Option<String> {
+    if rec.kind != ExtensionKind::Chrome {
+        return None;
+    }
+    let raw = fs::read_to_string(Path::new(&rec.dir_path).join("manifest.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()?;
+    use base64::Engine as _;
+    let key = base64::engine::general_purpose::STANDARD
+        .decode(v.get("key")?.as_str()?.trim())
+        .ok()?;
+    let id = extension_id_for_key(&key);
+    let page = v
+        .pointer("/action/default_popup")
+        .or_else(|| v.pointer("/options_ui/page"))
+        .or_else(|| v.get("options_page"))
+        .and_then(|x| x.as_str())?
+        .trim()
+        .trim_start_matches('/');
+    if page.is_empty() || page.contains("..") || page.contains("://") {
+        return None;
+    }
+    Some(format!("chrome-extension://{id}/{page}"))
+}
+
+fn write_manifest_key(dir: &Path, raw: &str, public_key_der: &[u8]) -> Result<(), String> {
+    use base64::Engine as _;
+    let mut v: serde_json::Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+        .map_err(|e| format!("Invalid manifest.json: {e}"))?;
+    let obj = v
+        .as_object_mut()
+        .ok_or_else(|| "Invalid manifest.json".to_string())?;
+    obj.insert(
+        "key".to_string(),
+        serde_json::Value::String(base64::engine::general_purpose::STANDARD.encode(public_key_der)),
+    );
+    let out = serde_json::to_string_pretty(&v).map_err(|e| format!("Invalid manifest.json: {e}"))?;
+    fs::write(dir.join("manifest.json"), out).map_err(|e| format!("Failed to write manifest: {e}"))
+}
+
+/// Reads one protobuf field (number, wire type, payload) for the small CRX3 header format.
+fn pb_next<'a>(buf: &'a [u8], pos: &mut usize) -> Option<(u64, u8, &'a [u8])> {
+    fn varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
+        let mut v = 0u64;
+        for shift in (0..64).step_by(7) {
+            let b = *buf.get(*pos)?;
+            *pos += 1;
+            v |= u64::from(b & 0x7f) << shift;
+            if b & 0x80 == 0 {
+                return Some(v);
+            }
+        }
+        None
+    }
+    let key = varint(buf, pos)?;
+    let wire = (key & 7) as u8;
+    let empty: &'a [u8] = &[];
+    match wire {
+        0 => {
+            varint(buf, pos)?;
+            Some((key >> 3, 0, empty))
+        }
+        2 => {
+            let len = usize::try_from(varint(buf, pos)?).ok()?;
+            let start = *pos;
+            let end = start.checked_add(len)?;
+            let slice = buf.get(start..end)?;
+            *pos = end;
+            Some((key >> 3, 2, slice))
+        }
+        5 | 1 => {
+            let n = if wire == 5 { 4 } else { 8 };
+            let end = pos.checked_add(n)?;
+            if end > buf.len() {
+                return None;
+            }
+            *pos = end;
+            Some((key >> 3, wire, empty))
+        }
+        _ => None,
+    }
+}
+
+/// The RSAPublicKey inside a DER SubjectPublicKeyInfo (what `ring` verifies with).
+fn spki_rsa_public_key(spki: &[u8]) -> Option<&[u8]> {
+    fn tlv(buf: &[u8], pos: usize) -> Option<(u8, usize, usize)> {
+        let tag = *buf.get(pos)?;
+        let first = *buf.get(pos + 1)? as usize;
+        let (len, hdr) = if first < 0x80 {
+            (first, 2)
+        } else {
+            let n = first & 0x7f;
+            if n == 0 || n > 4 {
+                return None;
+            }
+            let mut len = 0usize;
+            for i in 0..n {
+                len = (len << 8) | *buf.get(pos + 2 + i)? as usize;
+            }
+            (len, 2 + n)
+        };
+        let start = pos + hdr;
+        if start.checked_add(len)? > buf.len() {
+            return None;
+        }
+        Some((tag, start, len))
+    }
+    let (t, body, blen) = tlv(spki, 0)?;
+    if t != 0x30 || body + blen != spki.len() {
+        return None;
+    }
+    let (t_alg, alg_start, alg_len) = tlv(spki, body)?;
+    if t_alg != 0x30 {
+        return None;
+    }
+    let (t_bits, bits_start, bits_len) = tlv(spki, alg_start + alg_len)?;
+    if t_bits != 0x03 || bits_len < 2 || spki[bits_start] != 0 {
+        return None;
+    }
+    Some(&spki[bits_start + 1..bits_start + bits_len])
+}
+
+/// Verifies a CRX3 package for `expected_id`: one of its RSA proofs must come from the key
+/// whose ID is `expected_id` and must sign this exact package. Returns that public key.
+pub(crate) fn verify_crx3(crx: &[u8], expected_id: &str) -> Result<Vec<u8>, String> {
+    let bad = |m: &str| format!("Extension package failed verification: {m}");
+    let u32_at = |i: usize| crx.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    if crx.get(..4) != Some(b"Cr24") || u32_at(4) != Some(3) {
+        return Err(bad("not a CRX3 package"));
+    }
+    let header_len = u32_at(8).ok_or_else(|| bad("truncated"))?;
+    let header = crx.get(12..12 + header_len).ok_or_else(|| bad("truncated"))?;
+    let archive = &crx[12 + header_len..];
+
+    let mut rsa_proofs: Vec<(&[u8], &[u8])> = Vec::new();
+    let mut signed_header_data: Option<&[u8]> = None;
+    let mut pos = 0;
+    while pos < header.len() {
+        let (field, wire, payload) = pb_next(header, &mut pos).ok_or_else(|| bad("bad header"))?;
+        match (field, wire) {
+            (2, 2) => {
+                let (mut key, mut sig) = (None, None);
+                let mut p = 0;
+                while p < payload.len() {
+                    let (f, w, val) = pb_next(payload, &mut p).ok_or_else(|| bad("bad proof"))?;
+                    match (f, w) {
+                        (1, 2) => key = Some(val),
+                        (2, 2) => sig = Some(val),
+                        _ => {}
+                    }
+                }
+                if let (Some(k), Some(s)) = (key, sig) {
+                    rsa_proofs.push((k, s));
+                }
+            }
+            (10000, 2) => signed_header_data = Some(payload),
+            _ => {}
+        }
+    }
+    let shd = signed_header_data.ok_or_else(|| bad("no signed header"))?;
+    let mut crx_id: Option<&[u8]> = None;
+    let mut p = 0;
+    while p < shd.len() {
+        let (f, w, val) = pb_next(shd, &mut p).ok_or_else(|| bad("bad signed header"))?;
+        if (f, w) == (1, 2) {
+            crx_id = Some(val);
+        }
+    }
+    let expected_bytes: Vec<u8> = expected_id
+        .as_bytes()
+        .chunks(2)
+        .map(|c| ((c[0] - b'a') << 4) | (c[1] - b'a'))
+        .collect();
+    if expected_id.len() != 32 || crx_id != Some(expected_bytes.as_slice()) {
+        return Err(bad("package is for a different extension"));
+    }
+    let mut message = Vec::with_capacity(20 + shd.len() + archive.len());
+    message.extend_from_slice(b"CRX3 SignedData\x00");
+    message.extend_from_slice(&(shd.len() as u32).to_le_bytes());
+    message.extend_from_slice(shd);
+    message.extend_from_slice(archive);
+    for (key, sig) in rsa_proofs {
+        if extension_id_for_key(key) != expected_id {
+            continue;
+        }
+        let rsa = spki_rsa_public_key(key).ok_or_else(|| bad("unreadable key"))?;
+        let verifier =
+            ring::signature::UnparsedPublicKey::new(&ring::signature::RSA_PKCS1_2048_8192_SHA256, rsa);
+        if verifier.verify(&message, sig).is_ok() {
+            return Ok(key.to_vec());
+        }
+        return Err(bad("signature does not match"));
+    }
+    Err(bad("not signed by the extension's own key"))
+}
+
+/// The folder that holds manifest.json: the picked folder, or its only subfolder with one
+/// (a downloaded zip usually unpacks into a folder inside the folder).
+fn find_manifest_dir(picked: &Path) -> Option<PathBuf> {
+    if picked.join("manifest.json").is_file() {
+        return Some(picked.to_path_buf());
+    }
+    let mut found = None;
+    for entry in fs::read_dir(picked).ok()?.flatten().take(200) {
+        let path = entry.path();
+        if path.is_dir() && path.join("manifest.json").is_file() {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(path);
+        }
+    }
+    found
+}
+
+fn copy_dir_limited(src: &Path, dst: &Path, budget: &mut u64, depth: u32) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    if depth > 24 {
+        return Err(Error::new(ErrorKind::Other, "folder is nested too deeply"));
+    }
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let dst_path = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_limited(&entry.path(), &dst_path, budget, depth + 1)?;
+        } else if ty.is_file() {
+            let len = entry.metadata()?.len();
+            if len > *budget {
+                return Err(Error::new(ErrorKind::Other, "folder is larger than 256 MB"));
+            }
+            *budget -= len;
+            fs::copy(entry.path(), dst_path)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn crx_zip_payload(crx: &[u8]) -> Result<&[u8], String> {
     let u32_at = |i: usize| crx.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
     if crx.get(..4) != Some(b"Cr24") {
@@ -837,24 +1178,132 @@ fn make_extension_id(name: &str) -> String {
     }
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let ty = entry.file_type()?;
-        let dst_path = dst.join(entry.file_name());
-        if ty.is_dir() {
-            copy_dir_recursive(&entry.path(), &dst_path)?;
-        } else if ty.is_file() {
-            fs::copy(entry.path(), dst_path)?;
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Throwaway RSA key used only to build test packages.
+    const TEST_PK8_B64: &str = "MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDpTr07akbVLw26D0RAlpG/4uGyqha+0MVVA7oY+kIs3nsAQ3O5TO7clMVbFqONLM7IzrH6LKdMVXPufUT9oJBXw7gGvC6x/I+7pFiPe9yv2MHx60pqHa2OGLTclTrgL3hSnApi2QbgUPGF0XIAHzRCjnL5LLNV18094dheKO2dVOwx9LhAUCc/qY7PyeIiL8JxRf3VIgsypIMassdZTWBIZFk6Kiqs/7eSEjdicul9No8w1f1VXe1wD4V14FQUxWHM6SlEThW3iHRl9Za+HNSzBNlz1XZF3dAfPByKiopwI+oxBZwlNFPaXzoYzxhHLSjTe850o15jtiLcJzG3g82jAgMBAAECggEACcUH/DadaWHuCOOIxSJI+ihjBnCZlpCheBzkLGrrsyX3L/H4ekL0IafX19JL3lEzsN75lEijEiQ7QDpeADeQCSIjUPeNBluqx9MVo58uhO07ud3+ILwbahQzcU/icO7WnVxMEbWVfyEvQUjy+s7+Xjx0KLusICUdmBYepwVpuykgZIQFs4VjCAO/zWpoZgHRK+SOKfJngVq8ACltgLIoZiwWvN2lXyUp51g1dF6NVTdvNk+PXjqX6lPytR4F7iU4IteqafTJ7JVI3L2sQbSkGUF0HAa1EGQQUNi68cZa6fOxVdGgsMymasbTNw/te0fn5x6tphxCMmJrmDLohdf7QQKBgQD/nyQeTZfK6fd/J4Zd0SgB/+2J8OzLFrjmPNxRCNwFw3GtbxdzTNYrcaQUHJUbrjagC8bgDCVfW1Mdip2W1emK64l6fLSj2IaXESEZABvZHoZIFuNTdIvCJX30LhAbAiyJ2HeeU9RWi5uQJMfyePm1jDrllsKdjRX8n7RY3eWkAwKBgQDppySZHr3YDYvFG9JpsS9hYhqJ3AIexG31Vvj6JJG2xtKPGO3BCMyiADS5p1DJoedMa6oeZN4Okf8xf2tgCjutVSAiDPuu3+uvD4B5cmxGzpbhctKBLhApcLShlQrF97hSPlh2LOqGnJofYEkEXAxo4/IzQ6CbptaRBMYc2HON4QKBgQD5Q5Mx5ZImcZ5BpSY2p/VudcWJpKETrVWiVii08IG1MQ/SAqmIap3SAV/xqKmSM4Da8oD9C3sKEIDtJrVjV7cEG4iVI7P2rfcYqsBuo5eEUmq5M3B7egOqz2qSSLS10Zni1W5XuwEtX7fTiLpdbLB744GvTiL7BZAyJv3zRnZfRwKBgFMxr0dR+di+4gB56o61hyBOlRJ3Is4ftONBZ39xm+yPmJNZFfbAklQwbJWaLJrOqhO81iLiWWqos0vFic71ddA+2iUlqEvY8QsxItabVlBT6Mc3Yhqa8yg+OCK8dcyNarTl/At/7LWndv0rBHSn7cc/OpLkRoCFhCq4n23P6D0hAoGBANGi05DcTpb8ozqnVhVomOe6wsheBgp1CP3tj7aPcMeHZ9hEMRfbx4SNbugREg6XuSg9Xok9nZ/XN69TA9WWCfyCQPiUnnvfxw3FMzr+pn/w/KYvotPwMA5MizE9U0E9Cg2Ip02dY054g/CtXQTRFTr4mTg26T5tLTFWEGQ/HwGk";
+    const TEST_SPKI_B64: &str = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA6U69O2pG1S8Nug9EQJaRv+LhsqoWvtDFVQO6GPpCLN57AENzuUzu3JTFWxajjSzOyM6x+iynTFVz7n1E/aCQV8O4BrwusfyPu6RYj3vcr9jB8etKah2tjhi03JU64C94UpwKYtkG4FDxhdFyAB80Qo5y+SyzVdfNPeHYXijtnVTsMfS4QFAnP6mOz8niIi/CcUX91SILMqSDGrLHWU1gSGRZOioqrP+3khI3YnLpfTaPMNX9VV3tcA+FdeBUFMVhzOkpRE4Vt4h0ZfWWvhzUswTZc9V2Rd3QHzwcioqKcCPqMQWcJTRT2l86GM8YRy0o03vOdKNeY7Yi3Ccxt4PNowIDAQAB";
+
+    fn pb_bytes(field: u64, data: &[u8]) -> Vec<u8> {
+        fn varint(mut v: u64, out: &mut Vec<u8>) {
+            loop {
+                let b = (v & 0x7f) as u8;
+                v >>= 7;
+                if v == 0 {
+                    out.push(b);
+                    break;
+                }
+                out.push(b | 0x80);
+            }
+        }
+        let mut out = Vec::new();
+        varint((field << 3) | 2, &mut out);
+        varint(data.len() as u64, &mut out);
+        out.extend_from_slice(data);
+        out
+    }
+
+    fn build_test_crx(archive: &[u8]) -> (Vec<u8>, String) {
+        use base64::Engine as _;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let pk8 = b64.decode(TEST_PK8_B64).unwrap();
+        let spki = b64.decode(TEST_SPKI_B64).unwrap();
+        let id = extension_id_for_key(&spki);
+        let id_bytes: Vec<u8> = id
+            .as_bytes()
+            .chunks(2)
+            .map(|c| ((c[0] - b'a') << 4) | (c[1] - b'a'))
+            .collect();
+        let shd = pb_bytes(1, &id_bytes);
+        let mut msg = b"CRX3 SignedData\x00".to_vec();
+        msg.extend_from_slice(&(shd.len() as u32).to_le_bytes());
+        msg.extend_from_slice(&shd);
+        msg.extend_from_slice(archive);
+        let kp = ring::signature::RsaKeyPair::from_pkcs8(&pk8).unwrap();
+        let mut sig = vec![0u8; kp.public().modulus_len()];
+        kp.sign(
+            &ring::signature::RSA_PKCS1_SHA256,
+            &ring::rand::SystemRandom::new(),
+            &msg,
+            &mut sig,
+        )
+        .unwrap();
+        let mut proof = pb_bytes(1, &spki);
+        proof.extend(pb_bytes(2, &sig));
+        let mut header = pb_bytes(2, &proof);
+        header.extend(pb_bytes(10000, &shd));
+        let mut crx = b"Cr24".to_vec();
+        crx.extend_from_slice(&3u32.to_le_bytes());
+        crx.extend_from_slice(&(header.len() as u32).to_le_bytes());
+        crx.extend_from_slice(&header);
+        crx.extend_from_slice(archive);
+        (crx, id)
+    }
+
+    #[test]
+    fn crx3_verifies_and_returns_key() {
+        let (crx, id) = build_test_crx(b"PK\x03\x04 test archive");
+        let key = verify_crx3(&crx, &id).expect("valid package");
+        assert_eq!(extension_id_for_key(&key), id);
+        assert!(crx_zip_payload(&crx).is_ok());
+    }
+
+    #[test]
+    fn crx3_rejects_tampered_or_wrong_id() {
+        let (mut crx, id) = build_test_crx(b"PK\x03\x04 test archive");
+        assert!(verify_crx3(&crx, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").is_err());
+        let last = crx.len() - 1;
+        crx[last] ^= 1;
+        assert!(verify_crx3(&crx, &id).is_err());
+        assert!(verify_crx3(b"Cr24", &id).is_err());
+    }
+
+    #[test]
+    fn web_store_detail_urls() {
+        assert_eq!(
+            web_store_detail_id("https://chromewebstore.google.com/detail/dark-reader/eimadpbcbfnmbkopoojfekhnkhdbieeh?hl=en"),
+            Some("eimadpbcbfnmbkopoojfekhnkhdbieeh".to_string())
+        );
+        assert_eq!(
+            web_store_detail_id("https://chrome.google.com/webstore/detail/eimadpbcbfnmbkopoojfekhnkhdbieeh"),
+            Some("eimadpbcbfnmbkopoojfekhnkhdbieeh".to_string())
+        );
+        assert_eq!(web_store_detail_id("https://chromewebstore.google.com/search/dark"), None);
+        assert_eq!(web_store_detail_id("https://evil.example/detail/eimadpbcbfnmbkopoojfekhnkhdbieeh"), None);
+        assert!(web_store_search_url("dark mode").ends_with("/search/dark%20mode"));
+        for p in STORE_PICKS {
+            assert!(parse_store_extension_id(p.store_id).as_deref() == Some(p.store_id));
+        }
+    }
+
+    #[test]
+    fn extension_page_uses_key_id() {
+        use base64::Engine as _;
+        let dir = std::env::temp_dir().join(format!("ixo-ext-page-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("inner")).unwrap();
+        let spki = base64::engine::general_purpose::STANDARD.decode(TEST_SPKI_B64).unwrap();
+        let id = extension_id_for_key(&spki);
+        let manifest = format!(
+            r#"{{"manifest_version":3,"name":"T","version":"1","key":"{TEST_SPKI_B64}","action":{{"default_popup":"popup.html"}}}}"#
+        );
+        fs::write(dir.join("inner").join("manifest.json"), &manifest).unwrap();
+        assert_eq!(find_manifest_dir(&dir), Some(dir.join("inner")));
+        let rec = ExtensionRecord {
+            id: "x".into(),
+            name: "T".into(),
+            version: "1".into(),
+            description: String::new(),
+            kind: ExtensionKind::Chrome,
+            enabled: true,
+            dir_path: dir.join("inner").to_string_lossy().to_string(),
+            rules: Vec::new(),
+        };
+        assert_eq!(chrome_extension_page(&rec), Some(format!("chrome-extension://{id}/popup.html")));
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn test_parse_userscript_metadata() {
