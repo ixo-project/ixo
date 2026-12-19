@@ -141,11 +141,7 @@ pub fn process_tree_memory_bytes() -> u64 {
     for pid in pids {
         let smaps = format!("/proc/{pid}/smaps_rollup");
         if let Ok(txt) = fs::read_to_string(&smaps) {
-            if let Some(kb) = txt.lines().find_map(|l| {
-                l.strip_prefix("Pss:")
-                    .and_then(|v| v.split_whitespace().next())
-                    .and_then(|n| n.parse::<u64>().ok())
-            }) {
+            if let Some(kb) = linux_footprint_kb(&txt) {
                 total_kb = total_kb.saturating_add(kb);
                 continue;
             }
@@ -639,16 +635,33 @@ fn linux_descendant_tree() -> (Vec<(u32, u32, u64)>, std::collections::HashSet<u
     (list, seen)
 }
 
+/// A process's own memory from `/proc/<pid>/smaps_rollup`, in kB: its anonymous memory (heap,
+/// page buffers, JS heaps) plus its share of shared memory, the same thing Windows reports as a
+/// private working set and Chrome's task manager as the memory footprint. Plain PSS also counts
+/// each process's share of mapped program files such as `libcef.so`, which are read-only code
+/// the kernel can drop and reload at any time; on Linux that made Ixo look several times larger
+/// than on Windows. Kernels older than 5.8 have no `Pss_Anon`, so they keep PSS.
+#[cfg(target_os = "linux")]
+fn linux_footprint_kb(smaps_rollup: &str) -> Option<u64> {
+    let field = |name: &str| {
+        smaps_rollup.lines().find_map(|l| {
+            l.strip_prefix(name)
+                .and_then(|v| v.split_whitespace().next())
+                .and_then(|n| n.parse::<u64>().ok())
+        })
+    };
+    match field("Pss_Anon:") {
+        Some(anon) => Some(anon.saturating_add(field("Pss_Shmem:").unwrap_or(0))),
+        None => field("Pss:"),
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn read_linux_pid_mem_bytes(pid: u32) -> u64 {
     use std::fs;
     let smaps = format!("/proc/{pid}/smaps_rollup");
     if let Ok(txt) = fs::read_to_string(&smaps) {
-        if let Some(kb) = txt.lines().find_map(|l| {
-            l.strip_prefix("Pss:")
-                .and_then(|v| v.split_whitespace().next())
-                .and_then(|n| n.parse::<u64>().ok())
-        }) {
+        if let Some(kb) = linux_footprint_kb(&txt) {
             return kb.saturating_mul(1024);
         }
     }
@@ -1102,6 +1115,16 @@ pub fn terminate_child_process(pid: u32) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_footprint_leaves_out_program_files() {
+        let modern = "Rss: 358452 kB\nPss: 235697 kB\nPss_Anon: 112436 kB\nPss_File: 120708 kB\nPss_Shmem: 2553 kB\n";
+        assert_eq!(linux_footprint_kb(modern), Some(112436 + 2553));
+        let old_kernel = "Rss: 358452 kB\nPss: 235697 kB\n";
+        assert_eq!(linux_footprint_kb(old_kernel), Some(235697));
+        assert_eq!(linux_footprint_kb(""), None);
+    }
 
     #[test]
     fn classify_chromium_cmdline_identifies_roles() {
