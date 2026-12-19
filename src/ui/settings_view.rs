@@ -1458,6 +1458,12 @@ impl IxoApp {
                     ]
                     .spacing(10),
                     self.toggle_row(
+                        "Warn me about dangerous sites",
+                        "Checks pages against public phishing and malware lists on this device; nothing is sent anywhere",
+                        self.config.privacy.threat_protection,
+                        Message::SettingThreatProtection,
+                    ),
+                    self.toggle_row(
                         "Send DNT & Global Privacy Control (Sec-GPC: 1) headers",
                         "Requests websites not to sell or track your personal data",
                         self.config.privacy.send_dnt_gpc,

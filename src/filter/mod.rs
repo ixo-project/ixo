@@ -1,4 +1,6 @@
 use crate::ipc::NoConsole;
+
+pub mod threats;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
@@ -490,6 +492,40 @@ pub fn start_filter_list_sync() {
             }
             let _ = std::fs::remove_file(&tmp);
         }
+        let mut threats_updated = false;
+        for (fname, urls) in threats::SOURCES {
+            let dest = filters_dir.join(fname);
+            let needs_fetch = std::fs::metadata(&dest)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .map(|age| age > max_age)
+                .unwrap_or(true);
+            if !needs_fetch {
+                continue;
+            }
+            let tmp = filters_dir.join(format!("{}.tmp", fname));
+            for url in urls.iter() {
+                let ok = std::process::Command::new("curl")
+                    .args(["-fsSL", "--max-time", "40", "-o"])
+                    .arg(&tmp)
+                    .arg(url)
+                    .no_console()
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                let len = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
+                if ok && len > 512 && std::fs::rename(&tmp, &dest).is_ok() {
+                    threats_updated = true;
+                    break;
+                }
+            }
+            let _ = std::fs::remove_file(&tmp);
+        }
+        if threats_updated {
+            threats::reload();
+        }
+
         if updated {
             let fresh = build_adblock_engine();
             if let Ok(mut guard) = adblock_engine().write() {

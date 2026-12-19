@@ -383,6 +383,12 @@ impl IxoApp {
                 let _ = self.config.save();
                 Task::none()
             }
+            Message::SettingThreatProtection(v) => {
+                self.config.privacy.threat_protection = v;
+                crate::filter::threats::set_enabled(v);
+                let _ = self.config.save();
+                Task::none()
+            }
             Message::SettingDntGpc(v) => {
                 self.config.privacy.send_dnt_gpc = v;
                 crate::filter::set_send_dnt_gpc(v);

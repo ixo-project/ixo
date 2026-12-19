@@ -356,6 +356,9 @@ pub struct PrivacyConfig {
     pub primary_password_hash: String,
     #[serde(default = "default_true")]
     pub enable_drm: bool,
+    /// Warn before opening sites on the public phishing / malware blocklists.
+    #[serde(default = "default_true")]
+    pub threat_protection: bool,
 }
 
 impl Default for PrivacyConfig {
@@ -374,6 +377,7 @@ impl Default for PrivacyConfig {
             never_save_origins: Vec::new(),
             primary_password_hash: String::new(),
             enable_drm: true,
+            threat_protection: true,
         }
     }
 }

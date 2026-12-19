@@ -124,6 +124,14 @@ pub(super) struct PendingPasswordOffer {
 }
 
 #[derive(Debug, Clone)]
+pub(super) struct PendingDangerousSite {
+    pub(super) tab_id: u64,
+    pub(super) url: String,
+    pub(super) host: String,
+    pub(super) kind: &'static str,
+}
+
+#[derive(Debug, Clone)]
 pub(super) struct PendingExternalProtocol {
     pub(super) scheme: String,
     pub(super) url: String,
@@ -322,6 +330,8 @@ pub enum Message {
     AcceptPasswordOffer,
     DismissPasswordOffer,
     ConfirmExternalProtocol,
+    DangerousSiteGoBack,
+    DangerousSiteVisitAnyway,
     DismissExternalProtocol,
     ToggleExternalProtoAlwaysAllow(bool),
     TogglePermissionRemember(bool),
@@ -394,6 +404,7 @@ pub enum Message {
     SettingSuggestShortcuts(bool),
     SettingAdblock(bool),
     SettingDntGpc(bool),
+    SettingThreatProtection(bool),
     SettingHttpsOnly(bool),
     SettingTracking(String),
     SettingDoh(String),
@@ -766,6 +777,7 @@ pub struct IxoApp {
     pub(super) web_ctx_menu: Option<WebContextMenuState>,
     pub(super) pending_password_offer: Option<PendingPasswordOffer>,
     pub(super) pending_external_protocol: Option<PendingExternalProtocol>,
+    pub(super) pending_dangerous_site: Option<PendingDangerousSite>,
     pub(super) external_proto_always_allow: bool,
     pub(super) allowed_external_protocols: HashSet<(String, String)>,
     pub(super) pending_site_permission: Option<PendingSitePermission>,
@@ -1371,6 +1383,8 @@ impl IxoApp {
         crate::filter::set_global_shield_enabled(config.privacy.adblock_enabled);
         crate::filter::set_tracking_level(&config.privacy.tracking_protection);
         crate::filter::set_send_dnt_gpc(config.privacy.send_dnt_gpc);
+        crate::filter::threats::set_enabled(config.privacy.threat_protection);
+        crate::filter::threats::warm_up();
         crate::storage::set_custom_downloads_dir(&config.downloads.directory);
         crate::storage::set_ask_where_to_save(config.downloads.ask_where_to_save);
         crate::browser::turbo_download::set_turbo_config(
@@ -1667,6 +1681,7 @@ impl IxoApp {
             web_ctx_menu: None,
             pending_password_offer: None,
             pending_external_protocol: None,
+            pending_dangerous_site: None,
             external_proto_always_allow: false,
             allowed_external_protocols: HashSet::new(),
             pending_site_permission: None,
@@ -3668,6 +3683,19 @@ impl IxoApp {
                     }
                     self.downloads.upsert(entry);
                 }
+                EngineEvent::DangerousSiteBlocked {
+                    tab_id,
+                    url,
+                    host,
+                    kind,
+                } => {
+                    self.pending_dangerous_site = Some(PendingDangerousSite {
+                        tab_id,
+                        url,
+                        host,
+                        kind,
+                    });
+                }
                 EngineEvent::ConfirmExternalProtocol {
                     scheme,
                     url,
@@ -4059,6 +4087,9 @@ impl IxoApp {
         }
         if let Some(glance_modal) = self.view_glance_overlay() {
             layers = layers.push(glance_modal);
+        }
+        if let Some(danger_modal) = self.view_dangerous_site_modal() {
+            layers = layers.push(danger_modal);
         }
         if let Some(ext_modal) = self.view_external_protocol_modal() {
             layers = layers.push(ext_modal);

@@ -126,6 +126,13 @@ pub enum EngineEvent {
         url: String,
         origin: String,
     },
+    /// A top-level navigation hit the phishing / malware list and was stopped.
+    DangerousSiteBlocked {
+        tab_id: u64,
+        url: String,
+        host: String,
+        kind: &'static str,
+    },
     RequestSitePermission {
         prompt_id: u64,
         host: String,
@@ -3359,6 +3366,18 @@ wrap_request_handler! {
                 return 0;
             };
             let url = CefString::from(&req.url()).to_string();
+            if let Some(kind) = crate::filter::threats::check_url(&url) {
+                let is_main = frame.as_ref().map(|f| f.is_main() != 0).unwrap_or(true);
+                if is_main {
+                    let _ = self.tx.send(EngineEvent::DangerousSiteBlocked {
+                        tab_id: self.tab_id,
+                        url: url.clone(),
+                        host: crate::filter::threats::host_of(&url).unwrap_or_default(),
+                        kind: kind.as_str(),
+                    });
+                }
+                return 1;
+            }
             if let Some((raw_scheme, _)) = url.split_once(':') {
                 let scheme = raw_scheme.trim().to_ascii_lowercase();
                 if !scheme.is_empty()

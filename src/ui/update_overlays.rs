@@ -1700,6 +1700,23 @@ impl IxoApp {
                 self.external_proto_always_allow = false;
                 Task::none()
             }
+            Message::DangerousSiteGoBack => {
+                self.pending_dangerous_site = None;
+                Task::none()
+            }
+            Message::DangerousSiteVisitAnyway => {
+                if let Some(req) = self.pending_dangerous_site.take() {
+                    crate::filter::threats::allow_for_session(&req.host);
+                    if let Some(wv) = self
+                        .tabs
+                        .get_tab(req.tab_id)
+                        .and_then(|t| t.webview.as_ref())
+                    {
+                        wv.load_url(&req.url);
+                    }
+                }
+                Task::none()
+            }
             Message::DismissExternalProtocol => {
                 self.pending_external_protocol = None;
                 self.external_proto_always_allow = false;

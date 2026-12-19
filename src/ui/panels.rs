@@ -1852,6 +1852,88 @@ impl IxoApp {
         )
     }
 
+    /// Warning shown when a page on the phishing / malware list was stopped from loading.
+    pub(super) fn view_dangerous_site_modal(&self) -> Option<Element<'_, Message>> {
+        let req = self.pending_dangerous_site.as_ref()?;
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let (headline, detail) = if req.kind == "malware" {
+            (
+                "Dangerous site blocked",
+                "This site is on a public list of sites that spread malware. It may try to install harmful programs on your computer.",
+            )
+        } else {
+            (
+                "Deceptive site blocked",
+                "This site is on a public list of phishing sites. It may try to trick you into giving away passwords or card details.",
+            )
+        };
+        let danger = Color::from_rgb(0.92, 0.33, 0.30);
+
+        let card = container(
+            column![
+                text(headline).size(17).color(danger),
+                text(format!("Ixo stopped {} from loading.", req.host))
+                    .size(13.5)
+                    .color(p.text),
+                text(detail).size(12.5).color(p.text_muted),
+                row![
+                    button(text("Visit anyway").size(12.5).color(p.text_muted))
+                        .on_press(Message::DangerousSiteVisitAnyway)
+                        .padding([7, 12])
+                        .style(move |_, status| button::Style {
+                            background: Some(Background::Color(if matches!(
+                                status,
+                                button::Status::Hovered
+                            ) {
+                                p.card_hover
+                            } else {
+                                Color::TRANSPARENT
+                            })),
+                            border: Border {
+                                color: Color::TRANSPARENT,
+                                width: 0.0,
+                                radius: 999.0.into(),
+                            },
+                            ..button::Style::default()
+                        }),
+                    Space::new().width(Length::Fill),
+                    button(text("Go back to safety").size(12.5).color(Color::BLACK))
+                        .on_press(Message::DangerousSiteGoBack)
+                        .padding([7, 18])
+                        .style(move |_, status| Self::themed_accent_btn_style(accent, status, 999.0)),
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center),
+            ]
+            .spacing(12)
+            .padding(22),
+        )
+        .width(Length::Fixed(480.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.menu)),
+            border: Border {
+                color: danger,
+                width: 1.0,
+                radius: 14.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+        Some(
+            container(card)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.6))),
+                    ..container::Style::default()
+                })
+                .into(),
+        )
+    }
+
     /// External Protocol Permission Modal (`vscode://`, `antigravity://`, `mailto:`, etc.).
     pub(super) fn view_external_protocol_modal(&self) -> Option<Element<'_, Message>> {
         let req = self.pending_external_protocol.as_ref()?;
