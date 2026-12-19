@@ -124,6 +124,8 @@ pub enum EngineEvent {
     },
     OpenUrlInNewTab(String),
     OpenInGlance(String),
+    /// The Chrome Web Store page's own install button was pressed for this extension id.
+    WebStoreInstall(String),
     UserscriptInstalled(Result<String, String>),
     ChromeExtensionInstalled(Result<String, String>),
     WidevineInstalled(Result<widevine::WidevineStatus, String>),
@@ -2006,6 +2008,19 @@ wrap_display_handler! {
                 }
                 return 1;
             }
+            if let Some(store_id) = text.strip_prefix("__IXO_WEBSTORE_INSTALL__:") {
+                // Only the store's own detail page may start an install, and only for the
+                // extension that page shows.
+                let page_url = browser
+                    .and_then(|b| b.main_frame())
+                    .map(|f| CefString::from(&f.url()).to_string())
+                    .unwrap_or_default();
+                let page_id = crate::browser::extensions::web_store_detail_id(&page_url);
+                if page_id.as_deref() == Some(store_id.trim()) {
+                    let _ = self.tx.send(EngineEvent::WebStoreInstall(store_id.trim().to_string()));
+                }
+                return 1;
+            }
             if let Some(clip_payload) = text.strip_prefix("__IXO_CLIP__:") {
                 if let Ok(clip_text) = serde_json::from_str::<String>(clip_payload) {
                     if !clip_text.is_empty() {
@@ -2451,6 +2466,16 @@ fn install_early_document_scripts(tab_id: u64, host: &BrowserHost) {
             }
         }
     }
+    let store_msg = serde_json::json!({
+        "id": 4,
+        "method": "Page.addScriptToEvaluateOnNewDocument",
+        "params": {
+            "source": include_str!("webstore_shim.js"),
+            "runImmediately": true
+        }
+    })
+    .to_string();
+    host.send_dev_tools_message(Some(store_msg.as_bytes()));
     if crate::filter::is_global_shield_enabled() {
         let ad_msg = serde_json::json!({
             "id": 3,
