@@ -777,7 +777,7 @@ pub struct IxoApp {
     pub(super) favicons: FaviconCache,
     pub(super) engine_tx: mpsc::Sender<EngineEvent>,
     pub(super) engine_rx: mpsc::Receiver<EngineEvent>,
-    pub(super) ipc_rx: mpsc::Receiver<String>,
+    pub(super) ipc_rx: mpsc::Receiver<crate::ipc::Forwarded>,
     pub(super) devtools_tx: mpsc::Sender<Option<String>>,
     pub(super) devtools_rx: mpsc::Receiver<Option<String>>,
     pub(super) suggest_tx: mpsc::Sender<(String, Vec<String>)>,
@@ -1455,6 +1455,7 @@ fn fetch_web_search_suggestions(query: &str, use_ddg: bool) -> Vec<String> {
 
 impl IxoApp {
     pub fn boot(initial_cli_url: Option<String>) -> (Self, Task<Message>) {
+        crate::diag::note("Window created; restoring tabs");
         let mut config = Config::load();
         crate::filter::set_global_shield_enabled(config.privacy.adblock_enabled);
         crate::filter::set_tracking_level(&config.privacy.tracking_protection);
@@ -3518,11 +3519,12 @@ impl IxoApp {
         if let Some((_reason, needs_recreate)) = crate::engine::take_zero_copy_fallback_pending() {
             self.apply_zero_copy_fallback(needs_recreate);
         }
-        while let Ok(ext_url) = self.ipc_rx.try_recv() {
-            if ext_url != crate::ipc::FOCUS_WINDOW_SIGNAL {
-                self.open_tab_with_url(&ext_url);
+        while let Ok(fwd) = self.ipc_rx.try_recv() {
+            if fwd.target != crate::ipc::FOCUS_WINDOW_SIGNAL {
+                self.open_tab_with_url(&fwd.target);
             }
             self.pending_focus_window = true;
+            fwd.done();
         }
         while let Ok(scan) = self.scan_rx.try_recv() {
             if matches!(
@@ -3799,6 +3801,7 @@ impl IxoApp {
                     }
                 }
                 EngineEvent::PageClosedTab { tab_id } => {
+                    crate::diag::note(&format!("A page closed its own popup tab {tab_id}"));
                     if self.tabs.get_tab(tab_id).is_some() {
                         let _ = self.update(Message::CloseTab(tab_id));
                     }

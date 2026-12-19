@@ -249,6 +249,7 @@ impl IxoApp {
                     return Task::none();
                 }
                 if let Event::Window(window::Event::CloseRequested) = ev {
+                    crate::diag::note("Exit: the window was closed");
                     if self.config.privacy.clear_cookies_on_close {
                         crate::engine::clear_all_cookies();
                     }

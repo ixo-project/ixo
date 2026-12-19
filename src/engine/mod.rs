@@ -1563,6 +1563,11 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         LogSeverity::WARNING
     };
+    // Chromium's own log. Left unset it goes next to ixo.exe, which is not writable in
+    // Program Files, so a failed start left no trace there.
+    let chromium_log = crate::storage::data_dir().join("chromium.log");
+    let _ = std::fs::remove_file(&chromium_log);
+    settings.log_file = CefString::from(chromium_log.to_string_lossy().as_ref());
     settings.root_cache_path = CefString::from(profile_str.as_str());
     settings.cache_path = CefString::from(profile_str.as_str());
 
