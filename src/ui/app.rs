@@ -3751,6 +3751,13 @@ impl IxoApp {
                 EngineEvent::OpenInGlance(url) => {
                     self.open_glance(&url);
                 }
+                EngineEvent::WebStoreInstall(store_id) => {
+                    // Same path as the "Add to Ixo" toolbar button.
+                    if !self.extensions_list.iter().any(|e| e.id == store_id) {
+                        self.start_store_install(store_id, false);
+                    }
+                    self.open_tab_with_url("ixo://extensions");
+                }
                 EngineEvent::UserscriptInstalled(res) => {
                     self.extensions_list = crate::browser::extensions::ExtensionStore::snapshot();
                     self.extensions_status_msg = Some(match res {
