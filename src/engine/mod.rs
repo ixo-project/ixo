@@ -1339,6 +1339,48 @@ pub fn apply_doh_preference_live(doh_mode: &str, custom_url: &str) {
     });
 }
 
+/// Turns off Chromium's own Google Safe Browsing in the profile before CEF starts. Left on,
+/// Chromium downloads Google's lists and sends details of finished downloads (the file's
+/// address and hash) to sb-ssl.google.com. Ixo checks sites against public lists on the
+/// device and checks downloads locally instead, so nothing about browsing goes to Google.
+fn disable_google_safe_browsing(profile_dir: &std::path::Path) {
+    let dir = profile_dir.join("Default");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("Preferences");
+    let mut root: serde_json::Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    let Some(obj) = root.as_object_mut() else {
+        return;
+    };
+    let sb = obj
+        .entry("safebrowsing".to_string())
+        .or_insert_with(|| serde_json::json!({}));
+    if let Some(sb) = sb.as_object_mut() {
+        let wanted = [
+            ("enabled", false),
+            ("enhanced", false),
+            ("scout_reporting_enabled", false),
+        ];
+        let already = wanted
+            .iter()
+            .all(|(k, v)| sb.get(*k).and_then(|x| x.as_bool()) == Some(*v));
+        if already {
+            return;
+        }
+        for (k, v) in wanted {
+            sb.insert(k.to_string(), serde_json::json!(v));
+        }
+    }
+    if let Ok(serialized) = serde_json::to_string(&root) {
+        let tmp = path.with_extension("ixo-tmp");
+        if std::fs::write(&tmp, serialized).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+}
+
 fn sync_chromium_doh_local_state(profile_dir: &std::path::Path) {
     let cfg = crate::config::Config::load();
     let (mode, templates) = match cfg.privacy.doh_mode.as_str() {
@@ -1461,6 +1503,7 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
     let cfg = crate::config::Config::load();
     widevine::prepare_on_startup(&profile_dir, cfg.privacy.enable_drm);
     sync_chromium_doh_local_state(&profile_dir);
+    disable_google_safe_browsing(&profile_dir);
     let profile_str = profile_dir.to_string_lossy().to_string();
 
     let mut settings = Settings::default();

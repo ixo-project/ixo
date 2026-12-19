@@ -277,13 +277,11 @@ impl FaviconCache {
             if let Some(u) = explicit_url {
                 candidates.push(u);
             }
-            // Prefer transparent PNG/ICO favicons & Google S2 before opaque iOS apple-touch-icon
+            // Only the site's own icons. (Google's favicon service was a fallback here; it told
+            // Google which sites were open, so it was removed. Tiles without an icon show
+            // their letter.)
             candidates.push(format!("https://{}/favicon.png", host_owned));
             candidates.push(format!("https://{}/favicon.ico", host_owned));
-            candidates.push(format!(
-                "https://www.google.com/s2/favicons?domain={}&sz=64",
-                host_owned
-            ));
             candidates.push(format!("https://{}/apple-touch-icon.png", host_owned));
             let referer = format!("https://{}/", host_owned);
             for target in candidates {

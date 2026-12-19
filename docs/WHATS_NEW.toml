@@ -17,5 +17,9 @@ title = "Trackpad Swipe to Go Back"
 summary = "Swipe right with two fingers to go back and left to go forward. An arrow at the edge of the page shows when it will happen, and pages you can scroll sideways keep scrolling."
 
 [[fixes]]
+title = "Nothing Sent to Google"
+summary = "Chromium's built-in Google Safe Browsing is now switched off, so finished downloads are no longer reported to Google, and site icons are no longer looked up through Google. Ixo's own on-device site warnings and download check stay on."
+
+[[fixes]]
 title = "Includes all v1.3.6 and v1.3.5 Improvements"
 summary = "The on-device malware check for downloads, warnings for dangerous sites, a private DevTools connection, memory limits that fit your laptop, and the one-click hand-off for Netflix."
