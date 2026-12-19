@@ -7,6 +7,25 @@ same pull request that changes the version in `Cargo.toml`.
 Versions follow `major.minor.patch`: new features raise the minor number, fixes only raise the
 patch number.
 
+## [1.4.2] - 2026-12-19
+
+Fixes typing lag in pages such as WhatsApp Web, and Ixo failing to open after an interrupted update.
+
+### Fixes
+
+- **No More Typing Lag:** Each key used to pass through Ixo's own window as two or three messages, and every one of them rebuilt the whole browser interface before the page saw the key. Typing in heavy pages such as WhatsApp Web lagged on slower laptops. Plain typing now goes straight to the page, the same way the mouse wheel already did, and the page's answer is drawn as soon as it paints. Shortcuts, copy and paste are unchanged.
+- **Ixo Always Opens:** Opening Ixo first hands off to an Ixo that is already running, and the new start exited as soon as anything accepted the connection. After Ixo was closed by force (for example by the installer during an update), its leftover port file could point at another program or at a stuck Ixo, so every start closed at once without a window. The running Ixo now answers once it has taken the request, a new start only exits on that answer, and a stale port file is removed.
+- **Installer Restarts Ixo as You:** For an install for all users the update installer runs as administrator, and its silent restart opened Ixo as administrator too, where later starts from the Start menu could not reach it. The restart now runs as the signed-in user.
+- **Arch Linux (AUR):** On Arch with the `rpm` tool installed, an `ixo-bin` install from the AUR was taken for an `.rpm` install, so Ixo downloaded the 172 MB `.rpm` and would have installed it over files pacman owns. Ixo now asks pacman first; AUR installs show the new version with the command to update (`yay -Syu ixo-bin` or paru) and never download or install anything themselves.
+
+### Diagnostics
+
+- **Run Log:** `ixo.log` in Ixo's data folder (`%LOCALAPPDATA%\ixo` on Windows) records how far a start got, why Ixo closed and any crash with its details; the previous run is kept as `ixo.prev.log`. Chromium's own log is now written to `chromium.log` there too, because the folder next to `ixo.exe` is not writable in Program Files. If Chromium cannot start, Ixo shows a message saying how to end a leftover `ixo.exe` instead of closing without a word.
+
+### Build
+
+- **CI on Node 24:** The cache and artifact actions moved to their Node 24 versions, which ends the `punycode` deprecation warnings in the CI logs, and the unused-import warnings in the Windows and macOS builds are gone.
+
 ## [1.4.1] - 2026-12-19
 
 Fixes Google sign-in and sign-in popups such as Google Colab's.

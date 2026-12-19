@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.4.1</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
+  <strong>Status:</strong> <code>v1.4.2</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
 </p>
 
 <p align="center">
@@ -28,6 +28,13 @@
 </p>
 
 ---
+
+## What's New in v1.4.2
+
+- **No More Typing Lag:** Typing in pages such as WhatsApp Web goes straight to the page instead of through Ixo's interface first, so letters appear without a delay, also on slower laptops.
+- **Ixo Always Opens:** A leftover from an Ixo that was closed by force (for example during an update) could make every new start close at once without a window. A new start now only hands over to a running Ixo that answers, and otherwise opens normally.
+- **Easier to Diagnose:** Ixo writes `ixo.log` and `chromium.log` in its data folder (`%LOCALAPPDATA%\ixo` on Windows), recording how far a start got and why Ixo closed, and shows a message instead of vanishing when it cannot start.
+- **Arch Linux (AUR):** Installs from the AUR no longer download the `.rpm`; Ixo shows the new version with the command to update it through your AUR helper.
 
 ## What's New in v1.4.1
 
