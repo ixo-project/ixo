@@ -937,10 +937,22 @@ wrap_app! {
                         Some(&CefString::from("devtools://devtools")),
                     );
                 }
-                cmd.append_switch_with_value(
-                    Some(&CefString::from("password-store")),
-                    Some(&CefString::from("basic")),
-                );
+                // Linux: let Chromium pick the desktop keyring (GNOME Keyring / KWallet via
+                // Secret Service) so cookies and saved site data are encrypted with a key the
+                // OS protects. Chromium falls back to its built-in key when no keyring runs, and
+                // still reads data written with that key, so nobody gets logged out by this.
+                // IXO_BASIC_PASSWORD_STORE=1 keeps the old built-in key (e.g. for kiosk setups).
+                #[cfg(target_os = "linux")]
+                if std::env::var_os("IXO_BASIC_PASSWORD_STORE").is_some() {
+                    cmd.append_switch_with_value(
+                        Some(&CefString::from("password-store")),
+                        Some(&CefString::from("basic")),
+                    );
+                }
+                // macOS: unsigned builds would ask for Keychain access after every update, and
+                // switching keys would make existing cookies unreadable, so the mock keychain
+                // stays until releases are signed with a Developer ID.
+                #[cfg(target_os = "macos")]
                 cmd.append_switch(Some(&CefString::from("use-mock-keychain")));
                 cmd.append_switch_with_value(
                     Some(&CefString::from("force-webrtc-ip-handling-policy")),
