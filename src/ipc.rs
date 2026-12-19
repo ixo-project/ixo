@@ -117,8 +117,10 @@ fn wait_for_ack<S: Read>(mut stream: S) -> bool {
     let mut got = 0;
     loop {
         match stream.read(&mut buf[got..]) {
-            // Ixo 1.4.1 and older close the connection without answering.
-            Ok(0) => return got == 0,
+            // Closed without the answer: not a window that took the request. Ixo 1.4.1 and
+            // older also close without answering, but so does almost any other program that
+            // picked up a stale port, and treating that as Ixo made every launch vanish.
+            Ok(0) => return false,
             Ok(n) => {
                 got += n;
                 if got >= IPC_ACK.len() {
@@ -327,8 +329,8 @@ mod tests {
     #[test]
     fn launch_exits_only_when_ixo_answers() {
         assert!(wait_for_ack(Cursor::new(IPC_ACK.to_vec())));
-        // Ixo 1.4.1 and older close without a word.
-        assert!(wait_for_ack(Cursor::new(Vec::new())));
+        // A program that just hangs up (as one on a reused port does) is not Ixo.
+        assert!(!wait_for_ack(Cursor::new(Vec::new())));
         // Another program on a reused port, or a cut-off answer.
         assert!(!wait_for_ack(Cursor::new(b"HTTP/1.1 400 Bad Request\r\n".to_vec())));
         assert!(!wait_for_ack(Cursor::new(b"ixo".to_vec())));
