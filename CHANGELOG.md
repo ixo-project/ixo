@@ -1,0 +1,53 @@
+# Changelog
+
+Every release has a section here. The release workflow publishes the section for the tag as the
+GitHub Release notes and refuses to release a version without one, so add the section in the
+same pull request that changes the version in `Cargo.toml`.
+
+Versions follow `major.minor.patch`: new features raise the minor number, fixes only raise the
+patch number.
+
+## [1.4.0] - 2026-12-19
+
+The biggest update since 1.3: updates you can see and that are about 10x smaller, Chrome Web
+Store extensions you can find and add from Ixo, trackpad swipe navigation, and nothing sent to
+Google.
+
+### New
+
+- **Updates You Can See:** When a new version is found, Ixo shows a prompt with the version, its What's New notes and `Update now` / `Later` (Later hides it until the next start). The startup check retries after 30 seconds, 2 minutes and 5 minutes when the network is not ready yet (previously one failed check waited 15 minutes). A background download shows its progress in the toolbar (`Updating 42%`) and continues where it stopped if Ixo was closed or the connection dropped. Release builds now put the What's New notes into `latest.json`.
+- **Much Smaller Updates:** Windows (installer and portable) and Linux `.tar.gz` installs download a ~15 MB `.ixopack` with only Ixo's own files when every Chromium/CEF file already matches the release's per-file SHA-256 list, instead of the 151–214 MB full package. Files are unpacked and verified in a staging folder and swapped after Ixo exits, with backups and rollback; anything unusual falls back to the full package. `.deb`/`.rpm`, AppImage and macOS keep full updates.
+- **Trackpad Swipe Navigation:** Two-finger swipe right goes Back and swipe left goes Forward, with an arrow at the page edge. It only navigates when nothing under the pointer can scroll further that way, so wide tables, carousels and sideways-scrolling pages keep working. Pinch zoom and mouse wheel notches are ignored.
+- **Find and Add Chrome Extensions:** The Extensions page lists popular Chrome Web Store extensions (uBlock Origin Lite, Dark Reader, Bitwarden, 1Password, Privacy Badger, SponsorBlock and more) with one-click `Add`, and a search box that filters them and the built-in gallery. `Search Chrome Web Store` opens the store in a tab, and on any extension's store page an `Add to Ixo` button appears in the toolbar. Ixo has no extension toolbar, so each Chrome extension gets an `Open` button that shows its popup or options page in a tab. Chrome extensions start after Ixo restarts.
+- **Verified Web Store Installs:** Before unpacking, Ixo checks that a Web Store package is for the requested extension and is signed by that extension's own key (CRX3). The key is kept in the manifest so the extension keeps its real Web Store ID, which extensions need for messaging and sign-in.
+
+### Privacy
+
+- **Nothing Sent to Google:** Chromium's built-in Google Safe Browsing is switched off in the profile (it reported finished downloads to `sb-ssl.google.com`), and the favicon fallback through `www.google.com/s2/favicons` is removed. Ixo's on-device site lists and local download check stay on.
+
+### Fixes
+
+- **Load Unpacked No Longer Freezes Ixo:** `Load Unpacked (MV3)` opened its folder picker inside the window's update loop, which froze Ixo. The picker, and the ones for userscripts, wallpaper, the downloads folder and bookmark and password import/export, now run on their own thread. Unpacked extensions are copied in the background, `manifest.json` is found one folder down, and copies stop at 256 MB.
+
+### Docs
+
+- **Sharper README and Launch Film:** README badges, How it works, Ixo compared, Contributing, an animated banner and a 40-second 1080p60 launch film built from real Ixo screens.
+
+## [1.3.6] - 2026-12-19
+
+- **Malware Check Without an API Key:** Finished downloads are checked on-device. Ixo flags programs disguised as documents or photos (double extensions like `foto.jpg.apk`, a `.pdf`/`.jpg` whose bytes are a Windows program or Android app, right-to-left filename tricks) and asks the installed antivirus for a verdict: Microsoft Defender (`MpCmdRun.exe`) on Windows, ClamAV (`clamdscan`, or `clamscan` for files that can carry code) on Linux. macOS files get the quarantine flag so Gatekeeper/XProtect check them on first open. Nothing leaves the machine; the VirusTotal key is optional.
+
+## [1.3.5] - 2026-12-19
+
+- **Dangerous Site Warnings:** Phishing and malware sites from the Phishing URL Blocklist and URLhaus (the lists uBlock Origin offers) are stopped before they load, with a `Visit anyway` option. Matching happens on-device; no URL is sent anywhere.
+- **Malware Check for Downloads:** Finished downloads are hashed in the background. Program files (`.exe`, `.apk`, `.bat`, ...) get a caution label, and with your own VirusTotal API key (Settings > Privacy > Download Protection) the SHA-256 is looked up on VirusTotal and dangerous files open a warning with the threat name and a `Delete file` button. Only the hash leaves the machine.
+- **Private DevTools Connection:** Chromium's remote-debugging TCP port is replaced by `--remote-debugging-pipe`; the built-in DevTools panel connects through a token-protected loopback bridge. Set `IXO_CDP_PORT=1` to get the old port back for external tools.
+- **Signed Updates (opt-in for maintainers):** With the `IXO_UPDATE_PUBKEY` variable and `IXO_UPDATE_SIGNING_KEY` secret set (see `scripts/gen-update-signing-key.sh`), releases ship an Ed25519-signed `SHA256SUMS.txt` and the updater refuses unsigned or altered installers.
+- **Fullscreen Tab-Switch Fix:** Switching tabs with `Alt+1..9` (or any other way) while a video is fullscreen now exits that video's fullscreen and restores the topbar and sidebar.
+- **Ixo Identity in Media Controls:** Linux MPRIS media widgets (KDE, GNOME, Hyprland) show Ixo's name and icon instead of Chromium (`CHROME_DESKTOP=ixo.desktop` + rebranded CEF locale product name via `scripts/rebrand-cef-locales.py`).
+- **Open DRM Sites in Another Browser:** Netflix, Prime Video, Disney+ and similar sites show an `Open in Edge` button in the address bar (Safari on macOS, another installed browser on Linux) when Widevine playback isn't available in Ixo. The address bar's right-click menu can open any page there too.
+- **Fewer Background Wake-ups:** The per-tab JS heap poller re-measures hidden tabs every 60 s instead of every 15 s, so always-on apps like WhatsApp Web are not woken just to be measured.
+- **Memory Limits That Fit Your Laptop:** The per-tab JS heap limit scales with installed RAM (384 MB to 1 GB) instead of a fixed 320 MB, and process memory is sampled off the UI thread.
+- **Fewer Ad-Tracking APIs:** Topics, Protected Audience (FLEDGE), Attribution Reporting, Shared Storage and Private Aggregation are disabled; DNS over HTTPS changes apply live.
+- **Cross-Platform Fixes:** `Cmd` shortcuts on macOS (`Cmd+[` / `Cmd+]` for Back/Forward), AltGr typing on Windows non-US layouts, valid `file://` URLs for files opened from Explorer, atomic config writes, no lost logins on Linux when `XDG_DATA_HOME` is empty, cookie encryption through the desktop keyring on Linux, and DoH for ixo's own background requests.
+- **Includes all `v1.3.4` improvements:** HTML5 in-page drag-and-drop, public package manager distribution, safe idle reclaim and the built-in Ixo Task Manager (`Shift+Esc`).

@@ -2,7 +2,7 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Updates now download on their own and ask you before installing, even on a slow connection."
+tagline = "Updates you can see and about 10x smaller, Chrome extensions you can find and add, and trackpad swipe to go back."
 
 [[new]]
 title = "Updates You Can See"
