@@ -401,6 +401,18 @@ fn query_cdp_process_roles(port: u16) -> HashMap<u32, String> {
     out
 }
 
+/// PIDs of Chromium's camera and screen capture service, if it is running.
+pub fn video_capture_service_pids(port: u16) -> Vec<u32> {
+    if !transport_available(port) {
+        return Vec::new();
+    }
+    query_cdp_process_roles(port)
+        .into_iter()
+        .filter(|(_, ty)| ty.to_ascii_lowercase().contains("videocapture"))
+        .map(|(pid, _)| pid)
+        .collect()
+}
+
 /// Fetches all live Chromium CDP targets (pages, OOPIF iframes, workers, service workers)
 /// and real process role metadata on demand for the Task Manager.
 pub fn fetch_task_manager_cdp(port: u16) -> (Vec<CdpTargetInfo>, HashMap<u32, String>) {
