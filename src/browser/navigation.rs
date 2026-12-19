@@ -28,6 +28,7 @@ pub fn normalize_url(input: &str, search_template: &str) -> String {
         || trimmed.starts_with("file://")
         || trimmed.starts_with("about:")
         || trimmed.starts_with("ixo://")
+        || trimmed.starts_with("chrome-extension://")
     {
         return trimmed.to_string();
     }
@@ -208,6 +209,10 @@ mod tests {
     #[test]
     fn test_empty_input_defaults_to_blank() {
         assert_eq!(normalize_url("", DUCKDUCKGO), "about:blank");
+        assert_eq!(
+            normalize_url("chrome-extension://abc/popup.html", DUCKDUCKGO),
+            "chrome-extension://abc/popup.html"
+        );
         assert_eq!(normalize_url("   ", DUCKDUCKGO), "about:blank");
     }
 }

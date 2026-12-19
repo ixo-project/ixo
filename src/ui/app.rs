@@ -191,6 +191,54 @@ pub(super) struct SuggestItem {
     pub(super) action: SuggestAction,
 }
 
+/// What a native file dialog was opened for; its result comes back as
+/// `Message::FileDialogPicked`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileDialogPurpose {
+    Userscript,
+    UnpackedExtension,
+    Wallpaper,
+    DownloadsDir,
+    ImportBookmarks,
+    ImportPasswords,
+    ExportPasswords,
+}
+
+static FILE_DIALOG_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// Opens a native file dialog without blocking the UI thread.
+///
+/// A dialog run inside the UI update froze Ixo: on Windows the shell dialog can hang when the
+/// UI thread's COM apartment is not the one it needs, and on every OS the window stops
+/// painting while a modal dialog runs there. The dialog now runs on its own thread (the same
+/// way page upload dialogs already do) and its result comes back as a message. Only one
+/// dialog is open at a time, so repeated clicks don't stack dialogs.
+pub(crate) fn open_file_dialog(
+    purpose: FileDialogPurpose,
+    pick: impl FnOnce() -> Option<std::path::PathBuf> + Send + 'static,
+) -> Task<Message> {
+    if FILE_DIALOG_OPEN.swap(true, Ordering::AcqRel) {
+        return Task::none();
+    }
+    let (tx, rx) = iced::futures::channel::oneshot::channel();
+    let spawned = std::thread::Builder::new()
+        .name("ixo-file-dialog".to_string())
+        .spawn(move || {
+            let picked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(pick))
+                .ok()
+                .flatten();
+            let _ = tx.send(picked);
+        });
+    if spawned.is_err() {
+        FILE_DIALOG_OPEN.store(false, Ordering::Release);
+        return Task::none();
+    }
+    Task::perform(async move { rx.await.ok().flatten() }, move |picked| {
+        FILE_DIALOG_OPEN.store(false, Ordering::Release);
+        Message::FileDialogPicked(purpose, picked)
+    })
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     Tick,
@@ -290,10 +338,16 @@ pub enum Message {
     StartWebPanelResize,
     WebPanelViewport(ViewportInput),
     InstallUserscriptFile,
+    FileDialogPicked(FileDialogPurpose, Option<std::path::PathBuf>),
     InstallUnpackedExtension,
     ExtensionUrlInputChanged(String),
     InstallExtensionFromUrl,
     InstallCuratedExtension(String),
+    ExtensionSearchChanged(String),
+    SearchWebStore,
+    InstallStorePick(String),
+    AddCurrentStorePageExtension,
+    OpenExtensionPage(String),
     ToggleExtension(String, bool),
     RemoveExtension(String),
     ToggleBookmarkTreeFolder(String),
@@ -769,6 +823,9 @@ pub struct IxoApp {
     pub(super) extensions_list: Vec<crate::browser::extensions::ExtensionRecord>,
     pub(super) extensions_status_msg: Option<String>,
     pub(super) extensions_url_input: String,
+    pub(super) extensions_search: String,
+    /// Web Store ID being downloaded, so its buttons show progress and can't be pressed twice.
+    pub(super) extensions_installing: Option<String>,
     pub(super) bookmarks_search: String,
     pub(super) expanded_bm_folders: HashSet<String>,
     pub(super) history_search: String,
@@ -1686,6 +1743,8 @@ impl IxoApp {
             extensions_list: crate::browser::extensions::ExtensionStore::snapshot(),
             extensions_status_msg: None,
             extensions_url_input: String::new(),
+            extensions_search: String::new(),
+            extensions_installing: None,
             bookmarks_search: String::new(),
             expanded_bm_folders,
             history_search: String::new(),
@@ -2695,6 +2754,32 @@ impl IxoApp {
         }
     }
 
+    /// Downloads and installs a Chrome Web Store extension off the UI thread. `pick` limits it
+    /// to the built-in list, whose names are checked against the package.
+    pub(super) fn start_store_install(&mut self, store_id: String, pick: bool) {
+        if self.extensions_installing.is_some() {
+            return;
+        }
+        self.extensions_installing = Some(store_id.clone());
+        self.extensions_status_msg =
+            Some("Downloading Chrome extension from the Web Store…".to_string());
+        let tx_c = self.engine_tx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ixo-ext-store-install".to_string())
+            .spawn(move || {
+                let res = if pick {
+                    crate::browser::extensions::ExtensionStore::install_store_pick(&store_id)
+                } else {
+                    crate::browser::extensions::ExtensionStore::install_chrome_store(&store_id)
+                }
+                .map(|r| r.name);
+                let _ = tx_c.send(EngineEvent::ChromeExtensionInstalled(res));
+            });
+        if spawned.is_err() {
+            self.extensions_installing = None;
+        }
+    }
+
     pub(super) fn is_chrome_extension(&self, id: &str) -> bool {
         self.extensions_list
             .iter()
@@ -3673,6 +3758,7 @@ impl IxoApp {
                     self.open_tab_with_url("ixo://extensions");
                 }
                 EngineEvent::ChromeExtensionInstalled(res) => {
+                    self.extensions_installing = None;
                     self.extensions_list = crate::browser::extensions::ExtensionStore::snapshot();
                     self.extensions_status_msg = Some(match res {
                         Ok(name) => format!("Installed '{name}' — restart Ixo to activate it."),

@@ -270,11 +270,16 @@ impl IxoApp {
                 self.wallpaper_handle = load_wallpaper_handle(&self.config);
                 Task::none()
             }
-            Message::SettingPickWallpaper => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
-                    .pick_file()
-                {
+            Message::SettingPickWallpaper => super::app::open_file_dialog(
+                super::app::FileDialogPurpose::Wallpaper,
+                || {
+                    rfd::FileDialog::new()
+                        .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+                        .pick_file()
+                },
+            ),
+            Message::FileDialogPicked(super::app::FileDialogPurpose::Wallpaper, picked) => {
+                if let Some(path) = picked {
                     let p_str = path.to_string_lossy().to_string();
                     if !self
                         .config
@@ -761,8 +766,12 @@ impl IxoApp {
                 let _ = self.config.save();
                 Task::none()
             }
-            Message::SettingPickDownloadsDir => {
-                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+            Message::SettingPickDownloadsDir => super::app::open_file_dialog(
+                super::app::FileDialogPurpose::DownloadsDir,
+                || rfd::FileDialog::new().pick_folder(),
+            ),
+            Message::FileDialogPicked(super::app::FileDialogPurpose::DownloadsDir, picked) => {
+                if let Some(dir) = picked {
                     let s = dir.to_string_lossy().to_string();
                     self.config.downloads.directory = s.clone();
                     set_custom_downloads_dir(&s);
