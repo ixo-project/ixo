@@ -12,6 +12,23 @@
   <strong>Status:</strong> <code>v1.3.6</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
 </p>
 
+<p align="center">
+  <a href="https://www.rust-lang.org/"><img alt="Rust 2021" src="https://img.shields.io/badge/Rust-2021_edition-CE422B?logo=rust&logoColor=white" /></a>
+  <a href="https://iced.rs/"><img alt="iced 0.14" src="https://img.shields.io/badge/iced-0.14-3645FF" /></a>
+  <a href="https://wgpu.rs/"><img alt="wgpu 27" src="https://img.shields.io/badge/wgpu-27-005A9C?logo=webgpu&logoColor=white" /></a>
+  <a href="https://bitbucket.org/chromiumembedded/cef"><img alt="Chromium CEF 158" src="https://img.shields.io/badge/Chromium-CEF_158-4285F4?logo=googlechrome&logoColor=white" /></a>
+  <a href="https://github.com/brave/adblock-rust"><img alt="adblock-rust 0.13" src="https://img.shields.io/badge/adblock--rust-0.13-FB542B?logo=brave&logoColor=white" /></a>
+  <a href="https://www.sqlite.org/"><img alt="SQLite" src="https://img.shields.io/badge/SQLite-bundled-003B57?logo=sqlite&logoColor=white" /></a>
+</p>
+
+<p align="center">
+  <img alt="Platform Windows" src="https://img.shields.io/badge/Platform-Windows_x64-0078D4" />
+  <img alt="Platform macOS" src="https://img.shields.io/badge/Platform-macOS_Apple_Silicon-000000?logo=apple&logoColor=white" />
+  <img alt="Platform Linux" src="https://img.shields.io/badge/Platform-Linux_x86__64-FCC624?logo=linux&logoColor=black" />
+  <a href="https://github.com/ryhndastra/ixo/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/ryhndastra/ixo?label=Release&color=2EA44F" /></a>
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-blue" /></a>
+</p>
+
 ---
 
 ## What's New in v1.3.6
