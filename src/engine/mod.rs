@@ -1172,6 +1172,7 @@ fn resolve_cef_runtime_dir() -> Option<std::path::PathBuf> {
 }
 
 pub fn apply_doh_preference_live(doh_mode: &str, custom_url: &str) {
+    crate::ipc::set_curl_doh(doh_mode, custom_url);
     let profile_dir = crate::storage::data_dir().join("cef_profile");
     let _ = std::fs::create_dir_all(&profile_dir);
     let (mode, templates) = match doh_mode {

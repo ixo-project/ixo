@@ -1,4 +1,4 @@
-use crate::ipc::NoConsole;
+use crate::ipc::{CurlDoh, NoConsole};
 
 pub mod threats;
 use std::collections::{HashMap, HashSet};
@@ -479,6 +479,7 @@ pub fn start_filter_list_sync() {
                 .args(["-fsSL", "--max-time", "25", "-o"])
                 .arg(&tmp)
                 .arg(url)
+                .with_doh()
                 .no_console()
                 .status()
                 .map(|s| s.success())
@@ -510,6 +511,7 @@ pub fn start_filter_list_sync() {
                     .args(["-fsSL", "--max-time", "40", "-o"])
                     .arg(&tmp)
                     .arg(url)
+                    .with_doh()
                     .no_console()
                     .status()
                     .map(|s| s.success())

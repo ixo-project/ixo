@@ -19,6 +19,71 @@ impl NoConsole for std::process::Command {
     }
 }
 
+/// DNS-over-HTTPS endpoint that Ixo's own background `curl` calls (favicons, search
+/// suggestions, filter lists) should use, so they do not leak hostnames to the system resolver
+/// while the browser itself resolves over DoH.
+static CURL_DOH_URL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Keeps `curl` in step with the browser's DoH setting (same mode names as the config).
+pub fn set_curl_doh(doh_mode: &str, custom_url: &str) {
+    let url = match doh_mode {
+        "off" => None,
+        "quad9" => Some("https://dns.quad9.net/dns-query".to_string()),
+        "google" => Some("https://dns.google/dns-query".to_string()),
+        "custom" => {
+            let u = custom_url.trim().replace("{?dns}", "");
+            (u.starts_with("https://") && !u.chars().any(|c| c.is_whitespace() || c == '{'))
+                .then_some(u)
+        }
+        _ => Some("https://chrome.cloudflare-dns.com/dns-query".to_string()),
+    };
+    if let Ok(mut g) = CURL_DOH_URL.lock() {
+        *g = url;
+    }
+}
+
+/// `curl --doh-url` exists since curl 7.62 (Windows 10 1803 shipped 7.55).
+fn curl_supports_doh() -> bool {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        let Ok(out) = std::process::Command::new("curl")
+            .arg("--version")
+            .no_console()
+            .output()
+        else {
+            return false;
+        };
+        parse_curl_version(&String::from_utf8_lossy(&out.stdout))
+            .map(|v| v >= (7, 62))
+            .unwrap_or(false)
+    })
+}
+
+fn parse_curl_version(text: &str) -> Option<(u32, u32)> {
+    let ver = text.split_whitespace().nth(1)?;
+    let mut parts = ver.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.trim_end_matches(|c: char| !c.is_ascii_digit()).parse().ok()?;
+    Some((major, minor))
+}
+
+pub trait CurlDoh {
+    /// Adds `--doh-url` when the browser uses DNS-over-HTTPS and curl supports it.
+    fn with_doh(&mut self) -> &mut Self;
+}
+
+impl CurlDoh for std::process::Command {
+    fn with_doh(&mut self) -> &mut Self {
+        let url = CURL_DOH_URL.lock().ok().and_then(|g| g.clone());
+        if let Some(url) = url {
+            if curl_supports_doh() {
+                self.args(["--doh-url", url.as_str()]);
+            }
+        }
+        self
+    }
+}
+
 const MAX_IPC_LINE_BYTES: u64 = 4096;
 const IPC_READ_TIMEOUT: Duration = Duration::from_secs(2);
 const ACCEPTED_SCHEMES: [&str; 5] = ["http://", "https://", "file://", "ixo://", "view-source:"];
@@ -157,6 +222,16 @@ pub fn reveal_file_in_folder(path: &str) {
 #[cfg(test)]
 mod tests {
     use super::read_forwarded_target;
+
+    #[test]
+    fn parses_curl_version_line() {
+        assert_eq!(
+            super::parse_curl_version("curl 8.5.0 (x86_64-pc-linux-gnu) libcurl/8.5.0"),
+            Some((8, 5))
+        );
+        assert_eq!(super::parse_curl_version("curl 7.55.1 (Windows) libcurl/7.55.1"), Some((7, 55)));
+        assert_eq!(super::parse_curl_version("garbage"), None);
+    }
     use std::io::Cursor;
 
     #[test]
