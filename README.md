@@ -9,10 +9,14 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.3.5</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
+  <strong>Status:</strong> <code>v1.3.6</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a>
 </p>
 
 ---
+
+## What's New in v1.3.6
+
+- **Malware Check Without an API Key:** Finished downloads are checked on-device. Ixo flags programs disguised as documents or photos (double extensions like `foto.jpg.apk`, a `.pdf`/`.jpg` whose bytes are a Windows program or Android app, right-to-left filename tricks) and asks the installed antivirus for a verdict: Microsoft Defender (`MpCmdRun.exe`) on Windows, ClamAV (`clamdscan`, or `clamscan` for files that can carry code) on Linux. macOS files get the quarantine flag so Gatekeeper/XProtect check them on first open. Nothing leaves the machine; the VirusTotal key is optional.
 
 ## What's New in v1.3.5
 
