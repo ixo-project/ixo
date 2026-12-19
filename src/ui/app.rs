@@ -945,6 +945,9 @@ pub struct IxoApp {
     pub(super) pending_resize: Option<(Instant, i32, i32)>,
     pub(super) pending_split_resize: Option<(Instant, i32, i32)>,
     pub(super) dl_anim_started_at: Option<Instant>,
+    /// A download that just started: when, and its file type label, for the icon that
+    /// flies from the page to the download button.
+    pub(super) dl_flight: Option<(Instant, String, u64)>,
     pub(super) dl_completed_at: Option<Instant>,
     pub(super) chrome_ctx_menu: Option<(ChromeContextMenu, f32, f32)>,
     pub(super) closed_tabs: Vec<String>,
@@ -1863,6 +1866,7 @@ impl IxoApp {
             pending_resize: None,
             pending_split_resize: None,
             dl_anim_started_at: None,
+            dl_flight: None,
             dl_completed_at: None,
             chrome_ctx_menu: None,
             closed_tabs: init_closed_tabs,
@@ -2700,6 +2704,10 @@ impl IxoApp {
             || self.sidebar_anim.is_some()
             || self.drawer_anim.is_some()
             || self.dl_pop_anim.is_some()
+            || self.dl_flight.is_some()
+            || self
+                .dl_anim_started_at
+                .is_some_and(|t| t.elapsed().as_secs_f32() < 0.5)
             || self.workspace_slide_anim.is_some()
             || self.whats_new_anim.is_some()
             || self.dragging_tab.is_some()
@@ -3384,6 +3392,11 @@ impl IxoApp {
                 self.sync_viewport_after_layout_change();
             }
         }
+        if let Some((start, _, _)) = self.dl_flight {
+            if start.elapsed().as_secs_f32() >= crate::ui::loading::DL_FLIGHT_TOTAL {
+                self.dl_flight = None;
+            }
+        }
         if let Some((start, opening)) = self.dl_pop_anim {
             let t = (start.elapsed().as_secs_f32() / 0.14).clamp(0.0, 1.0);
             if opening {
@@ -3837,8 +3850,32 @@ impl IxoApp {
                         .iter()
                         .find(|d| d.id == entry.id)
                         .map(|d| d.status.clone());
+                    // The real file name often arrives a moment after the download starts.
+                    if let Some((_, label, id)) = self.dl_flight.as_mut() {
+                        if *id == entry.id {
+                            let fresh = crate::ui::loading::file_kind_label(&entry.filename);
+                            if !fresh.is_empty() {
+                                *label = fresh;
+                            }
+                        }
+                    }
                     if prev_status.is_none() && entry.status == crate::storage::DownloadStatus::InProgress {
-                        self.dl_anim_started_at = Some(Instant::now());
+                        let now = Instant::now();
+                        if self.window_minimized {
+                            self.dl_anim_started_at = Some(now);
+                        } else {
+                            // The ring on the button starts when the flying icon lands there.
+                            self.dl_flight = Some((
+                                now,
+                                crate::ui::loading::file_kind_label(&entry.filename),
+                                entry.id,
+                            ));
+                            self.dl_anim_started_at = Some(
+                                now + std::time::Duration::from_secs_f32(
+                                    crate::ui::loading::DL_FLIGHT_LAND,
+                                ),
+                            );
+                        }
                     }
                     if prev_status != Some(crate::storage::DownloadStatus::Completed)
                         && entry.status == crate::storage::DownloadStatus::Completed
@@ -4215,6 +4252,24 @@ impl IxoApp {
         chrome = chrome.push(body);
 
         let mut layers = stack![chrome];
+        if let Some((started, label, _)) = &self.dl_flight {
+            let p = self.palette();
+            let side = if self.config.tabs.tab_layout == TabLayout::Horizontal {
+                0.0
+            } else {
+                self.sidebar_width * 0.5
+            };
+            layers = layers.push(
+                crate::ui::loading::DownloadFlightCanvas {
+                    t: started.elapsed().as_secs_f32(),
+                    label: label.clone(),
+                    origin_dx: if self.config.sidebar.position_right { -side } else { side },
+                    accent: self.ui_accent(),
+                    surface: p.surface,
+                }
+                .view(),
+            );
+        }
         if let Some(preview) = self.view_tab_hover_preview() {
             layers = layers.push(preview);
         }
