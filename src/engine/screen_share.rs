@@ -7,8 +7,12 @@
 //! (zero build-time C header or libclang dependency), encodes captured frames to JPEG, and
 //! pushes them into the requesting page's `getDisplayMedia()` `CanvasCaptureMediaStream`.
 
-use cef::{Browser, CefString, ImplBrowser, ImplFrame};
+use cef::Browser;
+// Only the Linux portal capture talks to the page, so the rest of CEF is Linux-only here.
+#[cfg(target_os = "linux")]
+use cef::{CefString, ImplBrowser, ImplFrame};
 
+#[cfg(target_os = "linux")]
 use super::post_to_cef_ui;
 
 #[cfg(target_os = "linux")]
