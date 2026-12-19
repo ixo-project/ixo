@@ -1105,6 +1105,88 @@ pub fn set_website_color_scheme(mode: &str) {
     WEBSITE_COLOR_SCHEME.store(val, Ordering::Relaxed);
 }
 
+/// Page script for trackpad swipe navigation. Chromium receives two-finger horizontal swipes
+/// as horizontal wheel events; this turns a long, mostly horizontal swipe into Back/Forward,
+/// but only when nothing under the pointer (a wide table, a carousel, the page itself) can
+/// still scroll that way, so normal horizontal scrolling keeps working. Ctrl+wheel (pinch
+/// zoom) and short flicks are ignored. An arrow at the page edge shows the swipe's progress.
+fn swipe_nav_js(can_back: bool, can_fwd: bool) -> String {
+    format!(
+        r#"(function(){{
+  window.__ixoNav = {{ b: {can_back}, f: {can_fwd} }};
+  if (window.__ixoSwipeHooked) return;
+  window.__ixoSwipeHooked = true;
+  var THRESHOLD = 170, MIN_EVENTS = 4, GAP_MS = 180;
+  var acc = 0, count = 0, last = 0, blocked = false, done = false, dir = 0, ind = null, hideT = 0;
+  function canScroll(el, d) {{
+    for (; el && el.nodeType === 1; el = el.parentElement) {{
+      var root = el === document.scrollingElement || el === document.documentElement || el === document.body;
+      var ox = root ? 'auto' : getComputedStyle(el).overflowX;
+      if ((ox === 'auto' || ox === 'scroll' || ox === 'overlay') && el.scrollWidth > el.clientWidth + 1) {{
+        if (d < 0 ? el.scrollLeft > 0 : el.scrollLeft + el.clientWidth < el.scrollWidth - 1) return true;
+      }}
+    }}
+    var se = document.scrollingElement;
+    return !!se && (d < 0 ? se.scrollLeft > 0 : se.scrollLeft + se.clientWidth < se.scrollWidth - 1);
+  }}
+  function allowed(d) {{
+    // __ixoNav is set when the page loads; a page restored from the back/forward cache keeps
+    // its old value, so also ask the Navigation API. Ixo checks again before navigating.
+    var n = window.__ixoNav || {{}}, nav = window.navigation;
+    if (d < 0) return !!(n.b || history.length > 1 || (nav && nav.canGoBack));
+    return !!(n.f || (nav && nav.canGoForward));
+  }}
+  function indicator() {{
+    if (ind && ind.isConnected) return ind;
+    var host = document.createElement('div');
+    host.style.cssText = 'position:fixed;top:0;left:0;width:0;height:0;z-index:2147483647;pointer-events:none;';
+    var sh = host.attachShadow ? host.attachShadow({{ mode: 'closed' }}) : host;
+    var c = document.createElement('div');
+    c.style.cssText = 'position:fixed;top:50%;width:44px;height:44px;margin-top:-22px;border-radius:50%;' +
+      'display:flex;align-items:center;justify-content:center;font:600 22px system-ui,sans-serif;' +
+      'color:#fff;background:rgba(30,32,40,.82);box-shadow:0 4px 18px rgba(0,0,0,.35);opacity:0;' +
+      'transition:opacity .12s, background .12s;';
+    sh.appendChild(c);
+    (document.body || document.documentElement).appendChild(host);
+    ind = host; ind.__c = c;
+    return ind;
+  }}
+  function show(d, p) {{
+    var c = indicator().__c;
+    c.textContent = d < 0 ? '\u2190' : '\u2192';
+    var off = Math.round(-44 + 64 * Math.min(p, 1));
+    c.style.left = d < 0 ? off + 'px' : '';
+    c.style.right = d < 0 ? '' : off + 'px';
+    c.style.opacity = String(Math.min(p, 1));
+    c.style.background = p >= 1 ? 'rgba(242,107,42,.95)' : 'rgba(30,32,40,.82)';
+    clearTimeout(hideT);
+    hideT = setTimeout(function () {{ c.style.opacity = '0'; }}, 260);
+  }}
+  window.addEventListener('wheel', function (e) {{
+    var now = Date.now();
+    if (now - last > GAP_MS) {{ acc = 0; count = 0; blocked = false; done = false; dir = 0; }}
+    last = now;
+    if (e.ctrlKey || done || blocked) return;
+    var dx = e.deltaX, dy = e.deltaY;
+    if (e.deltaMode === 1) {{ dx *= 40; dy *= 40; }}
+    if (Math.abs(dx) < 0.5 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+    var d = dx < 0 ? -1 : 1;
+    if (dir !== d) {{
+      dir = d; acc = 0; count = 0;
+      if (canScroll(e.target, d) || !allowed(d)) {{ blocked = true; return; }}
+    }}
+    acc += Math.abs(dx); count++;
+    var p = acc / THRESHOLD;
+    show(d, p);
+    if (p >= 1 && count >= MIN_EVENTS) {{
+      done = true;
+      (window.__ixoLog || console.log)('__IXO_SWIPE__:' + (d < 0 ? 'back' : 'forward'));
+    }}
+  }}, {{ capture: true, passive: true }});
+}})();"#
+    )
+}
+
 fn color_scheme_js(mode: &str) -> &'static str {
     if mode.eq_ignore_ascii_case("light") {
         "(function(){var r=document.documentElement;if(r)r.style.colorScheme='light';var m=document.querySelector('meta[name=\"color-scheme\"]');if(!m&&document.head){m=document.createElement('meta');m.name='color-scheme';document.head.appendChild(m);}if(m)m.content='light';})();"
@@ -1825,6 +1907,16 @@ wrap_display_handler! {
             }
             if let Some(notif_payload) = text.strip_prefix("__IXO_NOTIF_SHOW__:") {
                 dispatch_web_notification_payload(notif_payload);
+                return 1;
+            }
+            if let Some(dir) = text.strip_prefix("__IXO_SWIPE__:") {
+                if let Some(b) = browser {
+                    match dir.trim() {
+                        "back" if b.can_go_back() != 0 => b.go_back(),
+                        "forward" if b.can_go_forward() != 0 => b.go_forward(),
+                        _ => {}
+                    }
+                }
                 return 1;
             }
             if let Some(glance_url) = text.strip_prefix("__IXO_GLANCE__:") {
@@ -3245,6 +3337,9 @@ wrap_load_handler! {
             );
             let empty = CefString::from("");
             f.execute_java_script(Some(&observer_js), Some(&empty), 0);
+            // Two-finger horizontal swipe on a trackpad goes back/forward, like other browsers.
+            let swipe_js = CefString::from(swipe_nav_js(can_back, can_fwd).as_str());
+            f.execute_java_script(Some(&swipe_js), Some(&empty), 0);
             // Do NOT inject ::-webkit-scrollbar CSS: Blink's CustomScrollbar::IsOverlayScrollbar()
             // always returns false, which disables true floating overlay scrollbars.
             for ext_js in crate::browser::extensions::build_injection_scripts_for_url(
