@@ -27,8 +27,11 @@ fn find_libcef_dir(root: &Path, depth: u8) -> Option<PathBuf> {
 fn embed_windows_resources() {
     let mut resource = winresource::WindowsResource::new();
     resource.set_icon("assets/ixo.ico");
-    resource.set("FileDescription", "Ixo");
-    resource.set("ProductName", "Ixo");
+    // Shown in Explorer's Details tab, Task Manager and the "Open with" list.
+    resource.set("FileDescription", "Ixo Browser");
+    resource.set("ProductName", "Ixo Browser");
+    resource.set("CompanyName", "Ixo");
+    resource.set("LegalCopyright", "Copyright (c) Ixo contributors. MIT License.");
     resource.set("InternalName", "ixo");
     resource.set("OriginalFilename", "ixo.exe");
     if let Err(err) = resource.compile() {

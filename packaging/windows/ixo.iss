@@ -2,7 +2,10 @@
 ; Bundles ONLY the clean release binary + CEF runtime (never any user profile data).
 
 #ifndef AppVersion
-  #define AppVersion "1.4.0"
+  #define AppVersion "1.4.1"
+#endif
+#ifndef AppNumVersion
+  #define AppNumVersion "1.4.1"
 #endif
 #ifndef StageDir
   #define StageDir "..\..\dist\windows\stage"
@@ -17,6 +20,15 @@ AppName=Ixo Browser
 AppVersion={#AppVersion}
 AppVerName=Ixo Browser {#AppVersion}
 AppPublisher=Ixo
+AppCopyright=Copyright (c) Ixo contributors. MIT License.
+VersionInfoCompany=Ixo
+VersionInfoDescription=Ixo Browser Setup
+VersionInfoProductName=Ixo Browser
+VersionInfoVersion={#AppNumVersion}
+VersionInfoProductVersion={#AppNumVersion}
+VersionInfoTextVersion={#AppVersion}
+VersionInfoProductTextVersion={#AppVersion}
+VersionInfoCopyright=Copyright (c) Ixo contributors. MIT License.
 AppPublisherURL=https://github.com/ryhndastra/ixo
 AppSupportURL=https://github.com/ryhndastra/ixo/issues
 DefaultDirName={autopf}\Ixo

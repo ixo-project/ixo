@@ -2,7 +2,15 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Updates you can see and about 10x smaller, Chrome extensions you can find and add, and trackpad swipe to go back."
+tagline = "Google sign-in and sign-in popups like Google Colab's work again, on top of everything new in 1.4."
+
+[[fixes]]
+title = "Google Sign-In Works Again"
+summary = "Google no longer refuses to sign you in with \"This browser or app may not be secure\". Ixo now reports itself like any normal browser."
+
+[[fixes]]
+title = "Sign-In Popups Stay Connected"
+summary = "Popups such as Google Colab's sign-in keep their link to the page that opened them, so the page gets the result and the popup closes itself."
 
 [[new]]
 title = "Updates You Can See"
