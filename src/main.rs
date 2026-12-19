@@ -153,11 +153,22 @@ fn tune_os_allocator() {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // First thing, before any file descriptor can land on 3 or 4: hand Chromium a private
+    // DevTools pipe instead of a loopback port (skipped automatically in CEF subprocesses).
+    engine::cdp_pipe::reserve();
     tune_os_allocator();
     engine::init_platform_env();
 
     if let Some(code) = engine::execute_subprocess() {
         std::process::exit(code);
+    }
+
+    if std::env::args().any(|a| a == "--cdp-self-test") {
+        if let Err(err) = engine::initialize_cef() {
+            eprintln!("[CDP self-test] CEF failed to start: {err}");
+            std::process::exit(2);
+        }
+        std::process::exit(engine::cdp_pipe::run_self_test());
     }
 
     let cli_url = extract_cli_url();

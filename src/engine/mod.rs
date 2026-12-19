@@ -1,4 +1,5 @@
 mod cdp_mem;
+pub mod cdp_pipe;
 mod efficiency;
 mod page_icon;
 mod screen_share;
@@ -7,6 +8,21 @@ pub use cdp_mem::{
     close_cdp_target, normalize_target_url, reclaim_browser_memory, set_foreground_urls,
     CdpTargetInfo,
 };
+
+/// Live DevTools targets (pages, iframes, workers) in the `/json` shape.
+pub fn list_cdp_targets(timeout: std::time::Duration) -> Vec<serde_json::Value> {
+    cdp_mem::list_targets(cdp_port(), timeout).unwrap_or_default()
+}
+
+/// Built-in DevTools frontend URL for a target returned by [`list_cdp_targets`].
+pub fn devtools_url_for_target(target: &serde_json::Value) -> Option<String> {
+    cdp_mem::devtools_url_for_target(cdp_port(), target)
+}
+
+/// `host:port` that built-in DevTools URLs use, so they can be kept out of history.
+pub fn devtools_host() -> String {
+    cdp_mem::devtools_host(cdp_port())
+}
 pub use efficiency::{
     latest_process_tree_memory_bytes, process_tree_memory_bytes,
     request_process_tree_memory_refresh, set_efficiency_mode, snapshot_task_manager,
@@ -889,19 +905,31 @@ wrap_app! {
                     );
                     cmd.append_switch(Some(&CefString::from("enable-unsafe-swiftshader")));
                 }
-                let cdp_str = cdp_port().to_string();
-                cmd.append_switch_with_value(
-                    Some(&CefString::from("remote-debugging-address")),
-                    Some(&CefString::from("127.0.0.1")),
-                );
-                cmd.append_switch_with_value(
-                    Some(&CefString::from("remote-debugging-port")),
-                    Some(&CefString::from(cdp_str.as_str())),
-                );
-                cmd.append_switch_with_value(
-                    Some(&CefString::from("remote-allow-origins")),
-                    Some(&CefString::from("devtools://devtools")),
-                );
+                if cdp_pipe::is_reserved() {
+                    // DevTools over a private pipe only this process holds: no TCP port that
+                    // other programs or other user accounts could connect to.
+                    cmd.append_switch(Some(&CefString::from("remote-debugging-pipe")));
+                    if let Some(handles) = cdp_pipe::io_pipes_switch() {
+                        cmd.append_switch_with_value(
+                            Some(&CefString::from("remote-debugging-io-pipes")),
+                            Some(&CefString::from(handles.as_str())),
+                        );
+                    }
+                } else {
+                    let cdp_str = cdp_port().to_string();
+                    cmd.append_switch_with_value(
+                        Some(&CefString::from("remote-debugging-address")),
+                        Some(&CefString::from("127.0.0.1")),
+                    );
+                    cmd.append_switch_with_value(
+                        Some(&CefString::from("remote-debugging-port")),
+                        Some(&CefString::from(cdp_str.as_str())),
+                    );
+                    cmd.append_switch_with_value(
+                        Some(&CefString::from("remote-allow-origins")),
+                        Some(&CefString::from("devtools://devtools")),
+                    );
+                }
                 cmd.append_switch_with_value(
                     Some(&CefString::from("password-store")),
                     Some(&CefString::from("basic")),
@@ -1314,7 +1342,11 @@ fn cef_sandbox_enabled() -> bool {
 pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
     let _ = cef::api_hash(cef::sys::CEF_API_VERSION_LAST, 0);
 
-    let cdp = select_free_cdp_port();
+    let cdp = if cdp_pipe::is_reserved() {
+        0
+    } else {
+        select_free_cdp_port()
+    };
     CDP_PORT.store(cdp, Ordering::Relaxed);
 
     let profile_dir = crate::storage::data_dir().join("cef_profile");
@@ -1381,6 +1413,9 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
             settings.locales_dir_path = CefString::from(loc_str.as_str());
         }
     }
+
+    // Reader thread for the private DevTools pipe (no-op when the TCP port is used).
+    cdp_pipe::start();
 
     let args = cef::args::Args::new();
     let mut app = IxoCefApp::new();

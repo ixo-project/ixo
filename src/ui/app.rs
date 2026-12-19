@@ -1031,32 +1031,12 @@ fn normalize_inspect_url(u: &str) -> String {
 }
 
 fn fetch_local_devtools_url(target_url: &str) -> Option<String> {
-    use std::io::{Read, Write};
-    use std::net::TcpStream;
-    use std::time::Duration;
-
-    let port = crate::engine::cdp_port();
-    let addr = format!("127.0.0.1:{}", port);
-    let mut stream = TcpStream::connect_timeout(
-        &addr.parse().ok()?,
-        Duration::from_millis(600),
-    )
-    .ok()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
-    let req = format!(
-        "GET /json HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
-        addr
-    );
-    stream.write_all(req.as_bytes()).ok()?;
-    let mut raw = String::new();
-    let _ = stream.read_to_string(&mut raw);
-    let body = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or(&raw);
-    let val: serde_json::Value = serde_json::from_str(body).ok()?;
-    let arr = val.as_array()?;
+    let targets = crate::engine::list_cdp_targets(std::time::Duration::from_millis(800));
+    let devtools_host = crate::engine::devtools_host();
 
     let norm_target = normalize_inspect_url(target_url);
     let target_host = crate::ui::favicon_cache::extract_host(target_url);
-    let pages: Vec<&serde_json::Value> = arr
+    let pages: Vec<&serde_json::Value> = targets
         .iter()
         .filter(|item| {
             if item.get("type").and_then(|v| v.as_str()) != Some("page") {
@@ -1065,7 +1045,7 @@ fn fetch_local_devtools_url(target_url: &str) -> Option<String> {
             let u = item.get("url").and_then(|v| v.as_str()).unwrap_or("");
             !u.starts_with("devtools://")
                 && !u.contains("chrome-devtools-frontend")
-                && !u.contains(&addr)
+                && !u.contains(&devtools_host)
         })
         .collect();
 
@@ -1090,22 +1070,7 @@ fn fetch_local_devtools_url(target_url: &str) -> Option<String> {
         })
         .or_else(|| pages.first().copied())?;
 
-    if let Some(ws) = pick.get("webSocketDebuggerUrl").and_then(|v| v.as_str()) {
-        let ws_clean = ws
-            .strip_prefix("ws://")
-            .or_else(|| ws.strip_prefix("wss://"))
-            .unwrap_or(ws);
-        return Some(format!(
-            "devtools://devtools/bundled/inspector.html?ws={}",
-            ws_clean
-        ));
-    }
-    let frontend = pick.get("devtoolsFrontendUrl").and_then(|v| v.as_str())?;
-    if frontend.starts_with("http://") || frontend.starts_with("https://") {
-        Some(frontend.to_string())
-    } else {
-        Some(format!("http://{}{}", addr, frontend))
-    }
+    crate::engine::devtools_url_for_target(pick)
 }
 
 pub(super) fn load_wallpaper_handle_for(key: &str) -> Option<image::Handle> {
@@ -2330,8 +2295,11 @@ impl IxoApp {
                 if local_count >= 5 {
                     break;
                 }
-                let cdp_host = format!("127.0.0.1:{}", crate::engine::cdp_port());
-                if h.url.contains("chrome-devtools-frontend") || h.url.contains(&cdp_host) {
+                let cdp_host = crate::engine::devtools_host();
+                if h.url.contains("chrome-devtools-frontend")
+                    || h.url.starts_with("devtools://")
+                    || h.url.contains(&cdp_host)
+                {
                     continue;
                 }
                 if (h.title.to_lowercase().contains(&q) || h.url.to_lowercase().contains(&q))

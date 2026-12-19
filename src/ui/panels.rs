@@ -279,7 +279,7 @@ impl IxoApp {
                 selection: Color::from_rgba(accent.r, accent.g, accent.b, 0.25),
             });
 
-        let cdp_host = format!("127.0.0.1:{}", crate::engine::cdp_port());
+        let cdp_host = crate::engine::devtools_host();
         let mut list = column![].spacing(2);
         let filtered: Vec<_> = self
             .history
@@ -287,6 +287,7 @@ impl IxoApp {
             .iter()
             .filter(|h| {
                 !h.url.contains("chrome-devtools-frontend")
+                    && !h.url.starts_with("devtools://")
                     && !h.url.contains(&cdp_host)
                     && !h.url.starts_with("view-source:")
                     && (q.is_empty()
