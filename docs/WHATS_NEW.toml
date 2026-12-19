@@ -12,6 +12,10 @@ summary = "When a new version is ready, Ixo shows what is new in it with Update 
 title = "Much Smaller Updates"
 summary = "On Windows and with the Linux .tar.gz install, Ixo now downloads only its own files, about 15 MB, instead of the whole 150 MB or more package. Chromium is downloaded again only when its version changes."
 
+[[new]]
+title = "Trackpad Swipe to Go Back"
+summary = "Swipe right with two fingers to go back and left to go forward. An arrow at the edge of the page shows when it will happen, and pages you can scroll sideways keep scrolling."
+
 [[fixes]]
 title = "Includes all v1.3.6 and v1.3.5 Improvements"
 summary = "The on-device malware check for downloads, warnings for dangerous sites, a private DevTools connection, memory limits that fit your laptop, and the one-click hand-off for Netflix."
