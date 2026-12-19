@@ -376,8 +376,7 @@ fn stage_from_local_browsers(profile_dir: &Path) -> Option<(String, PathBuf)> {
 
     let mut chromium_candidates: Vec<PathBuf> = Vec::new();
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let xdg_config = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
+    let xdg_config = crate::storage::env_abs_dir("XDG_CONFIG_HOME")
         .or_else(|| home.as_ref().map(|h| h.join(".config")));
 
     // 2. Check existing user-profile hint files from installed Chromium-family browsers.

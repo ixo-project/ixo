@@ -1926,9 +1926,10 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                     keyboard::Key::Named(
                         keyboard::key::Named::F12 | keyboard::key::Named::F5
                     )
-                ) || (modifiers.control()
+                ) || (modifiers.command()
                     && modifiers.shift()
-                    && (matches!(
+                    && !modifiers.alt()
+                    && matches!(
                         physical_key,
                         keyboard::key::Physical::Code(
                             keyboard::key::Code::KeyB
@@ -1939,18 +1940,29 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                                 | keyboard::key::Code::KeyM
                                 | keyboard::key::Code::KeyT
                         )
-                    ) || matches!(key, keyboard::Key::Named(keyboard::key::Named::Tab))))
-                    || (modifiers.control() && modifiers.alt())
-                    || (modifiers.alt()
-                        && (is_digit_phys
-                            || matches!(
-                                key,
-                                keyboard::Key::Named(
-                                    keyboard::key::Named::ArrowLeft
-                                        | keyboard::key::Named::ArrowRight
-                                )
-                            )))
+                    ))
                     || (modifiers.control()
+                        && modifiers.shift()
+                        && matches!(key, keyboard::Key::Named(keyboard::key::Named::Tab)))
+                    // Only Ctrl+Alt+S is ours. AltGr arrives as Ctrl+Alt on Windows, so any
+                    // wider match would swallow characters like @ { [ € on non-US layouts.
+                    || (modifiers.command()
+                        && modifiers.alt()
+                        && matches!(key.as_ref(), keyboard::Key::Character("s" | "S")))
+                    || (modifiers.alt()
+                        && !modifiers.control()
+                        && !modifiers.logo()
+                        && (is_digit_phys
+                            || (!cfg!(target_os = "macos")
+                                && matches!(
+                                    key,
+                                    keyboard::Key::Named(
+                                        keyboard::key::Named::ArrowLeft
+                                            | keyboard::key::Named::ArrowRight
+                                    )
+                                ))))
+                    || (modifiers.command()
+                        && !modifiers.alt()
                         && (is_digit_phys
                             || matches!(
                                 key.as_ref(),
@@ -1959,7 +1971,9 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                                         | "j" | "J" | "d" | "D" | "r" | "R" | "f" | "F" | "q"
                                         | "Q" | "k" | "K" | "=" | "+" | "-" | "_" | "0" | ","
                                 )
-                            )));
+                            )
+                            || (cfg!(target_os = "macos")
+                                && matches!(key.as_ref(), keyboard::Key::Character("[" | "]")))));
                 if !is_browser_shortcut {
                     captured = true;
                     let (vk, ch) = iced_key_to_vk(key);

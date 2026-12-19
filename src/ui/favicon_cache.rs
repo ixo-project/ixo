@@ -1,4 +1,4 @@
-use crate::ipc::NoConsole;
+use crate::ipc::{CurlDoh, NoConsole};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -298,6 +298,7 @@ impl FaviconCache {
                         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
                         &target,
                     ])
+                    .with_doh()
                     .no_console()
                     .output()
                 else {

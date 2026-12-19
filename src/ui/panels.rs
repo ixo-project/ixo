@@ -279,7 +279,7 @@ impl IxoApp {
                 selection: Color::from_rgba(accent.r, accent.g, accent.b, 0.25),
             });
 
-        let cdp_host = format!("127.0.0.1:{}", crate::engine::cdp_port());
+        let cdp_host = crate::engine::devtools_host();
         let mut list = column![].spacing(2);
         let filtered: Vec<_> = self
             .history
@@ -287,6 +287,7 @@ impl IxoApp {
             .iter()
             .filter(|h| {
                 !h.url.contains("chrome-devtools-frontend")
+                    && !h.url.starts_with("devtools://")
                     && !h.url.contains(&cdp_host)
                     && !h.url.starts_with("view-source:")
                     && (q.is_empty()
@@ -937,6 +938,38 @@ impl IxoApp {
             );
         }
         info_col = info_col.push(meta_row);
+        if let Some(scan) = self.download_scans.get(&dl.id) {
+            use crate::browser::download_scan::ScanState;
+            if let Some(line) = crate::browser::download_scan::summary(&scan.state) {
+                let color = match scan.state {
+                    ScanState::Dangerous { .. } => Color::from_rgb(0.92, 0.33, 0.30),
+                    ScanState::Suspicious { .. } | ScanState::Unknown | ScanState::RiskyType => {
+                        Color::from_rgb(0.95, 0.68, 0.25)
+                    }
+                    ScanState::Clean { .. } => Color::from_rgb(0.35, 0.78, 0.48),
+                    _ => p.text_muted,
+                };
+                let mut scan_row = row![text(line).size(11.0).color(color)]
+                    .spacing(8)
+                    .align_y(Alignment::Center);
+                if scan.report_url().is_some()
+                    && matches!(
+                        scan.state,
+                        ScanState::Dangerous { .. }
+                            | ScanState::Suspicious { .. }
+                            | ScanState::Clean { .. }
+                    )
+                {
+                    scan_row = scan_row.push(
+                        button(text("Report").size(11.0).color(accent))
+                            .on_press(Message::OpenDownloadScanReport(dl.id))
+                            .padding(0)
+                            .style(|_, _| button::Style::default()),
+                    );
+                }
+                info_col = info_col.push(scan_row);
+            }
+        }
 
         let dl_id = dl.id;
         let dl_path = dl.destination.clone();
@@ -1847,6 +1880,197 @@ impl IxoApp {
                 .padding([52, 20])
                 .width(Length::Fill)
                 .align_x(iced::alignment::Horizontal::Right)
+                .into(),
+        )
+    }
+
+    /// Warning shown when a finished download was flagged as malware.
+    pub(super) fn view_dangerous_download_modal(&self) -> Option<Element<'_, Message>> {
+        use crate::browser::download_scan::ScanState;
+        let id = self.pending_dangerous_download?;
+        let scan = self.download_scans.get(&id)?;
+        let ScanState::Dangerous {
+            malicious,
+            total,
+            label,
+            engines,
+            source,
+        } = &scan.state
+        else {
+            return None;
+        };
+        let name = self
+            .downloads
+            .entries
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| d.filename.clone())
+            .unwrap_or_else(|| "This file".to_string());
+        let p = self.palette();
+        let danger = Color::from_rgb(0.92, 0.33, 0.30);
+
+        let verdict = if *total > 0 {
+            format!("{malicious} of {total} antivirus engines on {source} detected this file as malware.")
+        } else {
+            format!("{label} (source: {source}).")
+        };
+        let mut body = column![
+            text("Dangerous file downloaded").size(17).color(danger),
+            text(name).size(13.5).color(p.text),
+            text(verdict).size(12.5).color(p.text),
+        ]
+        .spacing(8);
+        if *total > 0 {
+            body = body.push(text(format!("Threat: {label}")).size(12.5).color(p.text));
+        }
+        for (engine, result) in engines.iter() {
+            body = body.push(
+                text(format!("{engine}: {result}"))
+                    .size(11.5)
+                    .color(p.text_muted),
+            );
+        }
+        body = body.push(
+            text("Do not open it. Deleting it is the safest choice, especially if someone you do not know sent it.")
+                .size(12)
+                .color(p.text_muted),
+        );
+        let mut buttons = row![button(text("Keep file").size(12.5).color(p.text_muted))
+            .on_press(Message::DangerousDownloadKeep)
+            .padding([7, 12])
+            .style(|_, _| button::Style::default())]
+        .spacing(8)
+        .align_y(iced::Alignment::Center);
+        if scan.report_url().is_some() && *total > 0 {
+            buttons = buttons.push(
+                button(text("View report").size(12.5).color(p.text))
+                    .on_press(Message::OpenDownloadScanReport(id))
+                    .padding([7, 12])
+                    .style(|_, _| button::Style::default()),
+            );
+        }
+        buttons = buttons.push(Space::new().width(Length::Fill)).push(
+            button(text("Delete file").size(12.5).color(Color::WHITE))
+                .on_press(Message::DangerousDownloadDelete)
+                .padding([7, 18])
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                        Color::from_rgb(0.82, 0.25, 0.23)
+                    } else {
+                        danger
+                    })),
+                    border: Border {
+                        radius: 999.0.into(),
+                        ..Border::default()
+                    },
+                    ..button::Style::default()
+                }),
+        );
+        body = body.push(buttons);
+
+        let card = container(body.padding(22))
+            .width(Length::Fixed(500.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.menu)),
+                border: Border {
+                    color: danger,
+                    width: 1.0,
+                    radius: 14.0.into(),
+                },
+                ..container::Style::default()
+            });
+        Some(
+            container(card)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.6))),
+                    ..container::Style::default()
+                })
+                .into(),
+        )
+    }
+
+    /// Warning shown when a page on the phishing / malware list was stopped from loading.
+    pub(super) fn view_dangerous_site_modal(&self) -> Option<Element<'_, Message>> {
+        let req = self.pending_dangerous_site.as_ref()?;
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let (headline, detail) = if req.kind == "malware" {
+            (
+                "Dangerous site blocked",
+                "This site is on a public list of sites that spread malware. It may try to install harmful programs on your computer.",
+            )
+        } else {
+            (
+                "Deceptive site blocked",
+                "This site is on a public list of phishing sites. It may try to trick you into giving away passwords or card details.",
+            )
+        };
+        let danger = Color::from_rgb(0.92, 0.33, 0.30);
+
+        let card = container(
+            column![
+                text(headline).size(17).color(danger),
+                text(format!("Ixo stopped {} from loading.", req.host))
+                    .size(13.5)
+                    .color(p.text),
+                text(detail).size(12.5).color(p.text_muted),
+                row![
+                    button(text("Visit anyway").size(12.5).color(p.text_muted))
+                        .on_press(Message::DangerousSiteVisitAnyway)
+                        .padding([7, 12])
+                        .style(move |_, status| button::Style {
+                            background: Some(Background::Color(if matches!(
+                                status,
+                                button::Status::Hovered
+                            ) {
+                                p.card_hover
+                            } else {
+                                Color::TRANSPARENT
+                            })),
+                            border: Border {
+                                color: Color::TRANSPARENT,
+                                width: 0.0,
+                                radius: 999.0.into(),
+                            },
+                            ..button::Style::default()
+                        }),
+                    Space::new().width(Length::Fill),
+                    button(text("Go back to safety").size(12.5).color(Color::BLACK))
+                        .on_press(Message::DangerousSiteGoBack)
+                        .padding([7, 18])
+                        .style(move |_, status| Self::themed_accent_btn_style(accent, status, 999.0)),
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center),
+            ]
+            .spacing(12)
+            .padding(22),
+        )
+        .width(Length::Fixed(480.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.menu)),
+            border: Border {
+                color: danger,
+                width: 1.0,
+                radius: 14.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+        Some(
+            container(card)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.6))),
+                    ..container::Style::default()
+                })
                 .into(),
         )
     }
@@ -2818,7 +3042,7 @@ impl IxoApp {
             frame,
             direct_input,
             self.cef_modifiers(),
-            self.modifiers.control(),
+            self.modifiers.command(),
             g.closing_at.is_none(),
             Message::GlanceViewport,
         );
@@ -2984,7 +3208,7 @@ impl IxoApp {
                 Some(live.webview.frame_buffer()),
                 Some(live.webview.direct_input()),
                 self.cef_modifiers(),
-                self.modifiers.control(),
+                self.modifiers.command(),
                 self.web_panel_focused,
                 Message::WebPanelViewport,
             )

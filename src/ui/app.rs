@@ -1,4 +1,4 @@
-use crate::ipc::NoConsole;
+use crate::ipc::{CurlDoh, NoConsole};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
@@ -121,6 +121,14 @@ pub(super) struct PendingPasswordOffer {
     pub(super) origin: String,
     pub(super) username: String,
     pub(super) password: String,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct PendingDangerousSite {
+    pub(super) tab_id: u64,
+    pub(super) url: String,
+    pub(super) host: String,
+    pub(super) kind: &'static str,
 }
 
 #[derive(Debug, Clone)]
@@ -322,6 +330,11 @@ pub enum Message {
     AcceptPasswordOffer,
     DismissPasswordOffer,
     ConfirmExternalProtocol,
+    DangerousSiteGoBack,
+    DangerousSiteVisitAnyway,
+    DangerousDownloadDelete,
+    DangerousDownloadKeep,
+    OpenDownloadScanReport(u64),
     DismissExternalProtocol,
     ToggleExternalProtoAlwaysAllow(bool),
     TogglePermissionRemember(bool),
@@ -394,6 +407,10 @@ pub enum Message {
     SettingSuggestShortcuts(bool),
     SettingAdblock(bool),
     SettingDntGpc(bool),
+    SettingThreatProtection(bool),
+    SettingScanDownloads(bool),
+    SettingVtKeyChanged(String),
+    SettingSaveVtKey,
     SettingHttpsOnly(bool),
     SettingTracking(String),
     SettingDoh(String),
@@ -766,6 +783,12 @@ pub struct IxoApp {
     pub(super) web_ctx_menu: Option<WebContextMenuState>,
     pub(super) pending_password_offer: Option<PendingPasswordOffer>,
     pub(super) pending_external_protocol: Option<PendingExternalProtocol>,
+    pub(super) pending_dangerous_site: Option<PendingDangerousSite>,
+    pub(super) download_scans: HashMap<u64, crate::browser::download_scan::ScanResult>,
+    pub(super) pending_dangerous_download: Option<u64>,
+    pub(super) scan_tx: mpsc::Sender<crate::browser::download_scan::ScanResult>,
+    pub(super) scan_rx: mpsc::Receiver<crate::browser::download_scan::ScanResult>,
+    pub(super) settings_vt_key_input: String,
     pub(super) external_proto_always_allow: bool,
     pub(super) allowed_external_protocols: HashSet<(String, String)>,
     pub(super) pending_site_permission: Option<PendingSitePermission>,
@@ -1031,32 +1054,12 @@ fn normalize_inspect_url(u: &str) -> String {
 }
 
 fn fetch_local_devtools_url(target_url: &str) -> Option<String> {
-    use std::io::{Read, Write};
-    use std::net::TcpStream;
-    use std::time::Duration;
-
-    let port = crate::engine::cdp_port();
-    let addr = format!("127.0.0.1:{}", port);
-    let mut stream = TcpStream::connect_timeout(
-        &addr.parse().ok()?,
-        Duration::from_millis(600),
-    )
-    .ok()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
-    let req = format!(
-        "GET /json HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
-        addr
-    );
-    stream.write_all(req.as_bytes()).ok()?;
-    let mut raw = String::new();
-    let _ = stream.read_to_string(&mut raw);
-    let body = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or(&raw);
-    let val: serde_json::Value = serde_json::from_str(body).ok()?;
-    let arr = val.as_array()?;
+    let targets = crate::engine::list_cdp_targets(std::time::Duration::from_millis(800));
+    let devtools_host = crate::engine::devtools_host();
 
     let norm_target = normalize_inspect_url(target_url);
     let target_host = crate::ui::favicon_cache::extract_host(target_url);
-    let pages: Vec<&serde_json::Value> = arr
+    let pages: Vec<&serde_json::Value> = targets
         .iter()
         .filter(|item| {
             if item.get("type").and_then(|v| v.as_str()) != Some("page") {
@@ -1065,7 +1068,7 @@ fn fetch_local_devtools_url(target_url: &str) -> Option<String> {
             let u = item.get("url").and_then(|v| v.as_str()).unwrap_or("");
             !u.starts_with("devtools://")
                 && !u.contains("chrome-devtools-frontend")
-                && !u.contains(&addr)
+                && !u.contains(&devtools_host)
         })
         .collect();
 
@@ -1090,22 +1093,7 @@ fn fetch_local_devtools_url(target_url: &str) -> Option<String> {
         })
         .or_else(|| pages.first().copied())?;
 
-    if let Some(ws) = pick.get("webSocketDebuggerUrl").and_then(|v| v.as_str()) {
-        let ws_clean = ws
-            .strip_prefix("ws://")
-            .or_else(|| ws.strip_prefix("wss://"))
-            .unwrap_or(ws);
-        return Some(format!(
-            "devtools://devtools/bundled/inspector.html?ws={}",
-            ws_clean
-        ));
-    }
-    let frontend = pick.get("devtoolsFrontendUrl").and_then(|v| v.as_str())?;
-    if frontend.starts_with("http://") || frontend.starts_with("https://") {
-        Some(frontend.to_string())
-    } else {
-        Some(format!("http://{}{}", addr, frontend))
-    }
+    crate::engine::devtools_url_for_target(pick)
 }
 
 pub(super) fn load_wallpaper_handle_for(key: &str) -> Option<image::Handle> {
@@ -1380,7 +1368,7 @@ fn fetch_web_search_suggestions(query: &str, use_ddg: bool) -> Vec<String> {
         cmd.args(["--data-urlencode", "client=firefox"]);
     }
     cmd.args(["--data-urlencode", &format!("q={}", query)]);
-    let Ok(out) = cmd.no_console().output() else {
+    let Ok(out) = cmd.with_doh().no_console().output() else {
         return Vec::new();
     };
     if !out.status.success() {
@@ -1406,6 +1394,8 @@ impl IxoApp {
         crate::filter::set_global_shield_enabled(config.privacy.adblock_enabled);
         crate::filter::set_tracking_level(&config.privacy.tracking_protection);
         crate::filter::set_send_dnt_gpc(config.privacy.send_dnt_gpc);
+        crate::filter::threats::set_enabled(config.privacy.threat_protection);
+        crate::filter::threats::warm_up();
         crate::storage::set_custom_downloads_dir(&config.downloads.directory);
         crate::storage::set_ask_where_to_save(config.downloads.ask_where_to_save);
         crate::browser::turbo_download::set_turbo_config(
@@ -1425,6 +1415,7 @@ impl IxoApp {
         let (engine_tx, engine_rx) = mpsc::channel();
         let (suggest_tx, suggest_rx) = mpsc::channel();
         let (devtools_tx, devtools_rx) = mpsc::channel();
+        let (scan_tx, scan_rx) = mpsc::channel();
         let saved_raw = SessionState::load_raw();
         let init_closed_tabs = saved_raw
             .as_ref()
@@ -1597,6 +1588,7 @@ impl IxoApp {
         let settings_homepage_input = config.general.homepage.clone();
         let settings_search_tmpl_input = config.general.search_engine.clone();
         let settings_doh_custom_input = config.privacy.doh_custom_url.clone();
+        let settings_vt_key_input = config.privacy.virustotal_api_key.clone();
         let settings_kb_palette = config.keybindings.command_palette.clone();
         let settings_kb_new_tab = config.keybindings.new_tab.clone();
         let settings_kb_close_tab = config.keybindings.close_tab.clone();
@@ -1702,6 +1694,12 @@ impl IxoApp {
             web_ctx_menu: None,
             pending_password_offer: None,
             pending_external_protocol: None,
+            pending_dangerous_site: None,
+            download_scans: HashMap::new(),
+            pending_dangerous_download: None,
+            scan_tx,
+            scan_rx,
+            settings_vt_key_input,
             external_proto_always_allow: false,
             allowed_external_protocols: HashSet::new(),
             pending_site_permission: None,
@@ -2330,8 +2328,11 @@ impl IxoApp {
                 if local_count >= 5 {
                     break;
                 }
-                let cdp_host = format!("127.0.0.1:{}", crate::engine::cdp_port());
-                if h.url.contains("chrome-devtools-frontend") || h.url.contains(&cdp_host) {
+                let cdp_host = crate::engine::devtools_host();
+                if h.url.contains("chrome-devtools-frontend")
+                    || h.url.starts_with("devtools://")
+                    || h.url.contains(&cdp_host)
+                {
                     continue;
                 }
                 if (h.title.to_lowercase().contains(&q) || h.url.to_lowercase().contains(&q))
@@ -2693,7 +2694,11 @@ impl IxoApp {
         let idle = self
             .unfocused_since
             .is_some_and(|t| t.elapsed() >= std::time::Duration::from_secs(30));
-        let want = self.window_minimized || idle;
+        // Never drop to Idle priority/EcoQoS while something is audible: music or a
+        // WhatsApp/Discord call in the background would crackle or cut out whenever another
+        // program uses the CPU, which is common on low-end laptops.
+        let audible = self.tabs.tabs.iter().any(|t| t.is_audio_playing);
+        let want = (self.window_minimized || idle) && !audible;
         if want != self.efficiency_on {
             self.efficiency_on = want;
             crate::engine::set_efficiency_mode(want);
@@ -3423,6 +3428,15 @@ impl IxoApp {
             }
             self.pending_focus_window = true;
         }
+        while let Ok(scan) = self.scan_rx.try_recv() {
+            if matches!(
+                scan.state,
+                crate::browser::download_scan::ScanState::Dangerous { .. }
+            ) {
+                self.pending_dangerous_download = Some(scan.id);
+            }
+            self.download_scans.insert(scan.id, scan);
+        }
         while let Ok(maybe_dt) = self.devtools_rx.try_recv() {
             if self.devtools_open {
                 if let Some(dt_url) = maybe_dt {
@@ -3693,8 +3707,39 @@ impl IxoApp {
                         && entry.status == crate::storage::DownloadStatus::Completed
                     {
                         self.dl_completed_at = Some(Instant::now());
+                        if self.config.privacy.scan_downloads && !entry.destination.is_empty() {
+                            self.download_scans.insert(
+                                entry.id,
+                                crate::browser::download_scan::ScanResult {
+                                    id: entry.id,
+                                    sha256: String::new(),
+                                    state: crate::browser::download_scan::ScanState::Scanning,
+                                },
+                            );
+                            let key = self.config.privacy.virustotal_api_key.trim().to_string();
+                            crate::browser::download_scan::spawn_scan(
+                                entry.id,
+                                entry.destination.clone(),
+                                entry.url.clone(),
+                                (!key.is_empty()).then_some(key),
+                                self.scan_tx.clone(),
+                            );
+                        }
                     }
                     self.downloads.upsert(entry);
+                }
+                EngineEvent::DangerousSiteBlocked {
+                    tab_id,
+                    url,
+                    host,
+                    kind,
+                } => {
+                    self.pending_dangerous_site = Some(PendingDangerousSite {
+                        tab_id,
+                        url,
+                        host,
+                        kind,
+                    });
                 }
                 EngineEvent::ConfirmExternalProtocol {
                     scheme,
@@ -4087,6 +4132,12 @@ impl IxoApp {
         }
         if let Some(glance_modal) = self.view_glance_overlay() {
             layers = layers.push(glance_modal);
+        }
+        if let Some(danger_modal) = self.view_dangerous_site_modal() {
+            layers = layers.push(danger_modal);
+        }
+        if let Some(dl_modal) = self.view_dangerous_download_modal() {
+            layers = layers.push(dl_modal);
         }
         if let Some(ext_modal) = self.view_external_protocol_modal() {
             layers = layers.push(ext_modal);

@@ -383,6 +383,37 @@ impl IxoApp {
                 let _ = self.config.save();
                 Task::none()
             }
+            Message::SettingScanDownloads(v) => {
+                self.config.privacy.scan_downloads = v;
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::SettingVtKeyChanged(v) => {
+                self.settings_vt_key_input = v;
+                Task::none()
+            }
+            Message::SettingSaveVtKey => {
+                let key: String = self
+                    .settings_vt_key_input
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric())
+                    .collect();
+                self.config.privacy.virustotal_api_key = key.clone();
+                self.settings_vt_key_input = key.clone();
+                let _ = self.config.save();
+                self.settings_status_toast = Some(if key.is_empty() {
+                    "VirusTotal key removed. Downloads get local checks only.".to_string()
+                } else {
+                    "VirusTotal key saved. New downloads will be scanned.".to_string()
+                });
+                Task::none()
+            }
+            Message::SettingThreatProtection(v) => {
+                self.config.privacy.threat_protection = v;
+                crate::filter::threats::set_enabled(v);
+                let _ = self.config.save();
+                Task::none()
+            }
             Message::SettingDntGpc(v) => {
                 self.config.privacy.send_dnt_gpc = v;
                 crate::filter::set_send_dnt_gpc(v);

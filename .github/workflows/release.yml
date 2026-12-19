@@ -46,12 +46,12 @@ jobs:
           sudo apt-get install -y \
             libxkbcommon-dev libwayland-dev libvulkan-dev \
             libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 \
-            libcups2 libdrm2 libgbm1 dpkg-dev rpm \
+            libcups2 libdrm2 libgbm1 dpkg-dev rpm xvfb \
             libasound2t64 || \
           sudo apt-get install -y \
             libxkbcommon-dev libwayland-dev libvulkan-dev \
             libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 \
-            libcups2 libdrm2 libgbm1 dpkg-dev rpm libasound2
+            libcups2 libdrm2 libgbm1 dpkg-dev rpm xvfb libasound2
 
       - name: Cache Cargo & CEF SDK
         uses: actions/cache@v4
@@ -88,6 +88,10 @@ jobs:
         run: python3 scripts/rebrand-cef-locales.py --self-test
 
       - name: Build clean-room release binary
+        env:
+          # Ed25519 public key that release checksums must be signed with (repository
+          # variable). Empty until the key pair is set up; see scripts/gen-update-signing-key.sh.
+          IXO_UPDATE_PUBKEY: ${{ vars.IXO_UPDATE_PUBKEY }}
         run: cargo build --release --locked
 
       - name: Verify Linux GLIBC compatibility (<= 2.35)
@@ -102,6 +106,8 @@ jobs:
 
       - name: Package Linux installers (.tar.gz, .deb & .rpm)
         if: runner.os == 'Linux'
+        env:
+          IXO_CI_SMOKE: "1"
         run: |
           chmod +x packaging/linux/build-linux-packages.sh
           bash packaging/linux/build-linux-packages.sh
@@ -110,6 +116,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         env:
+          IXO_CI_SMOKE: "1"
           WINDOWS_SIGN_PFX_BASE64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
           WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_SIGN_PASSWORD }}
         run: |
@@ -123,6 +130,7 @@ jobs:
       - name: Package macOS installer (.dmg)
         if: runner.os == 'macOS'
         env:
+          IXO_CI_SMOKE: "1"
           APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -172,6 +180,8 @@ jobs:
           REPO_NAME: ${{ github.repository }}
           REPO_GPG_PRIVATE_KEY: ${{ secrets.REPO_GPG_PRIVATE_KEY }}
           REPO_GPG_PASSPHRASE: ${{ secrets.REPO_GPG_PASSPHRASE }}
+          IXO_UPDATE_SIGNING_KEY: ${{ secrets.IXO_UPDATE_SIGNING_KEY }}
+          IXO_UPDATE_PUBKEY: ${{ vars.IXO_UPDATE_PUBKEY }}
         run: |
           mkdir -p release-flat publish-inputs
           find release-artifacts -type f -exec cp -v {} release-flat/ \;
@@ -188,6 +198,7 @@ jobs:
           base = f"https://github.com/{repo}/releases/download/{tag}"
           skip = {
               "SHA256SUMS.txt",
+              "SHA256SUMS.txt.sig",
               "latest.json",
               "Packages",
               "Packages.gz",
@@ -221,6 +232,32 @@ jobs:
           }
           pathlib.Path("latest.json").write_text(json.dumps(manifest, indent=2) + "\n")
           PY
+
+          # 1b. Sign SHA256SUMS.txt for the in-app updater (Ed25519). Builds that carry
+          #     IXO_UPDATE_PUBKEY refuse any update whose checksums are not signed.
+          if [[ -n "${IXO_UPDATE_SIGNING_KEY:-}" ]]; then
+            KEY_FILE="$(mktemp)"
+            trap 'rm -f "$KEY_FILE"' EXIT
+            printf '%s\n' "$IXO_UPDATE_SIGNING_KEY" > "$KEY_FILE"
+            openssl pkeyutl -sign -rawin -inkey "$KEY_FILE" -in SHA256SUMS.txt -out "$RUNNER_TEMP/sums.sig"
+            rm -f "$KEY_FILE"
+            base64 -w0 "$RUNNER_TEMP/sums.sig" > SHA256SUMS.txt.sig
+            if [[ -n "${IXO_UPDATE_PUBKEY:-}" ]]; then
+              # Check the signature against the key baked into this release before publishing.
+              echo "$IXO_UPDATE_PUBKEY" | base64 -d > "$RUNNER_TEMP/pub.raw"
+              if [[ "$(stat -c %s "$RUNNER_TEMP/pub.raw")" == "32" ]]; then
+                { printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; cat "$RUNNER_TEMP/pub.raw"; } > "$RUNNER_TEMP/pub.der"
+              else
+                cp "$RUNNER_TEMP/pub.raw" "$RUNNER_TEMP/pub.der"
+              fi
+              openssl pkey -pubin -inform DER -in "$RUNNER_TEMP/pub.der" -out "$RUNNER_TEMP/pub.pem"
+              openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/pub.pem" -rawin \
+                -in SHA256SUMS.txt -sigfile "$RUNNER_TEMP/sums.sig"
+            fi
+          elif [[ -n "${IXO_UPDATE_PUBKEY:-}" ]]; then
+            echo "::error::IXO_UPDATE_PUBKEY is set but the IXO_UPDATE_SIGNING_KEY secret is missing; users of this release could not auto-update."
+            exit 1
+          fi
 
           # Stage checksums & RPM for downstream repo publishers
           cp SHA256SUMS.txt ../publish-inputs/

@@ -80,6 +80,33 @@ if (Test-Path $LocalesSrc) {
     Copy-Item -Recurse $LocalesSrc (Join-Path $StageDir "locales")
 }
 
+# CI only: prove the staged build starts Chromium and answers over the private DevTools pipe.
+# A control run with the old loopback port tells a broken pipe apart from a runner that
+# cannot start Chromium at all.
+function Invoke-IxoSmoke([string]$Label, [bool]$UsePort) {
+    Write-Host "[Smoke] $Label"
+    $Out = Join-Path $env:RUNNER_TEMP "ixo-smoke-$($Label -replace '\W','')-out.txt"
+    $Err = Join-Path $env:RUNNER_TEMP "ixo-smoke-$($Label -replace '\W','')-err.txt"
+    if ($UsePort) { $env:IXO_CDP_PORT = "1" } else { Remove-Item Env:IXO_CDP_PORT -ErrorAction SilentlyContinue }
+    $Proc = Start-Process -FilePath (Join-Path $StageDir "ixo.exe") -ArgumentList "--cdp-self-test" `
+        -WorkingDirectory $StageDir -PassThru -RedirectStandardOutput $Out -RedirectStandardError $Err
+    $null = $Proc.Handle
+    $Finished = $Proc.WaitForExit(120000)
+    if (-not $Finished) { Stop-Process -Id $Proc.Id -Force -ErrorAction SilentlyContinue }
+    $Proc.WaitForExit()
+    Remove-Item Env:IXO_CDP_PORT -ErrorAction SilentlyContinue
+    Get-Content $Out, $Err -ErrorAction SilentlyContinue | Where-Object { $_ -notmatch "dbus" } | Select-Object -Last 60 | Out-Host
+    return ($Finished -and $Proc.ExitCode -eq 0)
+}
+if ($env:IXO_CI_SMOKE -eq "1") {
+    $ControlOk = Invoke-IxoSmoke "Control run (loopback port)" $true
+    $PipeOk = Invoke-IxoSmoke "Private DevTools pipe" $false
+    if (-not $PipeOk) {
+        if ($ControlOk) { throw "[FATAL] Chromium starts with the port but not with the private pipe" }
+        Write-Host "::warning::Chromium could not start on this runner at all; pipe not verified here"
+    }
+}
+
 # 2. Clean-room privacy audit: abort if ANY user/test data leaked into stage
 $Forbidden = @(
     "ixo.db*", "config.toml", "history.json*", "bookmarks.json*",

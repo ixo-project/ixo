@@ -451,7 +451,7 @@ impl IxoApp {
                 Some(wv.frame_buffer()),
                 Some(wv.direct_input()),
                 self.cef_modifiers(),
-                self.modifiers.control(),
+                self.modifiers.command(),
                 self.devtools_focused,
                 Message::DevToolsViewport,
             )
@@ -514,7 +514,7 @@ impl IxoApp {
                 frame,
                 direct_input,
                 self.cef_modifiers(),
-                self.modifiers.control(),
+                self.modifiers.command(),
                 self.viewport_focused,
                 Message::Viewport,
             );
@@ -676,7 +676,7 @@ impl IxoApp {
                 frame,
                 direct_input,
                 self.cef_modifiers(),
-                self.modifiers.control(),
+                self.modifiers.command(),
                 self.split_focused,
                 Message::SplitViewport,
             )

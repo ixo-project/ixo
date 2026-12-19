@@ -356,6 +356,15 @@ pub struct PrivacyConfig {
     pub primary_password_hash: String,
     #[serde(default = "default_true")]
     pub enable_drm: bool,
+    /// Warn before opening sites on the public phishing / malware blocklists.
+    #[serde(default = "default_true")]
+    pub threat_protection: bool,
+    /// Check finished downloads for malware.
+    #[serde(default = "default_true")]
+    pub scan_downloads: bool,
+    /// The user's own VirusTotal API key. Empty means local checks only.
+    #[serde(default)]
+    pub virustotal_api_key: String,
 }
 
 impl Default for PrivacyConfig {
@@ -374,6 +383,9 @@ impl Default for PrivacyConfig {
             never_save_origins: Vec::new(),
             primary_password_hash: String::new(),
             enable_drm: true,
+            threat_protection: true,
+            scan_downloads: true,
+            virustotal_api_key: String::new(),
         }
     }
 }
@@ -750,8 +762,9 @@ impl Config {
         let path = Self::default_config_path();
         if path.exists() {
             if let Ok(content) = fs::read_to_string(&path) {
-                if let Ok(config) = toml::from_str::<Config>(&content) {
-                    return config;
+                match toml::from_str::<Config>(&content) {
+                    Ok(config) => return config,
+                    Err(_) => Self::preserve_unreadable_config(&path, &content),
                 }
             }
         }
@@ -766,6 +779,22 @@ impl Config {
     }
 
     /// Serializes and writes the current configuration to the default config path.
+    /// Keeps a copy of a config file that no longer parses (e.g. truncated by a crash on an
+    /// older build) before defaults are used and later saved over it, so the user's settings
+    /// can still be recovered by hand. Only one copy per distinct content is kept.
+    fn preserve_unreadable_config(path: &std::path::Path, content: &str) {
+        if content.trim().is_empty() {
+            return;
+        }
+        let backup = path.with_extension("toml.unreadable");
+        let already_saved = fs::read_to_string(&backup)
+            .map(|prev| prev == content)
+            .unwrap_or(false);
+        if !already_saved {
+            let _ = crate::storage::atomic_write(&backup, content.as_bytes());
+        }
+    }
+
     pub fn save(&self) -> Result<(), Box<dyn std::error::Error>> {
         let path = Self::default_config_path();
         self.save_to_file(&path)
@@ -777,7 +806,7 @@ impl Config {
             fs::create_dir_all(parent)?;
         }
         let content = toml::to_string_pretty(self)?;
-        fs::write(path, content)?;
+        crate::storage::atomic_write(path, content.as_bytes())?;
         Ok(())
     }
 }

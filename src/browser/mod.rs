@@ -1,3 +1,4 @@
+pub mod download_scan;
 pub mod extensions;
 pub mod external_open;
 pub mod navigation;

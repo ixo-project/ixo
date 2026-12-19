@@ -90,6 +90,29 @@ if command -v strip >/dev/null 2>&1; then
     fi
 fi
 
+# CI only: prove the staged build starts Chromium and answers over the private DevTools pipe.
+# A control run with the old loopback port tells a broken pipe apart from a runner that
+# cannot start Chromium at all.
+if [[ "${IXO_CI_SMOKE:-}" == "1" ]]; then
+    smoke() {
+        local home; home="$(mktemp -d)"
+        HOME="$home" IXO_NO_SANDBOX=1 timeout 120 xvfb-run -a "$STAGE_DIR/ixo" --cdp-self-test "$@"
+        local rc=$?
+        rm -rf "$home"
+        return $rc
+    }
+    echo "[Smoke] Control run (loopback port)"
+    if IXO_CDP_PORT=1 smoke; then control_ok=1; else control_ok=0; fi
+    echo "[Smoke] Private DevTools pipe"
+    if ! smoke; then
+        if [[ "$control_ok" == "1" ]]; then
+            echo "[FATAL] Chromium starts with the port but not with the private pipe" >&2
+            exit 1
+        fi
+        echo "::warning::Chromium could not start on this runner at all; pipe not verified here"
+    fi
+fi
+
 # 2. Clean-room privacy audit: abort if ANY personal/test data leaked into stage
 FORBIDDEN_PATTERNS=(
     "ixo.db*"

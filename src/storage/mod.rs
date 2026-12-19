@@ -22,6 +22,44 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+/// Crash-safe file replace: writes a sibling temp file, flushes it to disk, then renames it
+/// over `path` (`rename` replaces atomically on Linux/macOS and via MoveFileEx on Windows).
+/// A power loss or crash mid-save leaves either the old or the new file, never a truncated one.
+pub fn atomic_write(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_string());
+    let tmp = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+    let result = (|| {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        // If the rename is refused (e.g. another program holds the file open on Windows
+        // without delete sharing), fall back to a plain write so saving never gets worse.
+        fs::rename(&tmp, path).or_else(|_| fs::write(path, bytes))
+    })();
+    let _ = fs::remove_file(&tmp);
+    result
+}
+
+/// Read a directory from an environment variable, ignoring it when it is empty or
+/// relative. The XDG spec says such values must be ignored; using them made Chromium
+/// fall back to an in-memory profile, so cookies and logins were lost on exit.
+pub fn env_abs_dir(name: &str) -> Option<PathBuf> {
+    let v = std::env::var_os(name)?;
+    if v.is_empty() {
+        return None;
+    }
+    let p = PathBuf::from(v);
+    p.is_absolute().then_some(p)
+}
+
 pub fn data_dir() -> PathBuf {
     #[cfg(target_os = "windows")]
     let base = std::env::var_os("LOCALAPPDATA")
@@ -36,9 +74,8 @@ pub fn data_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."));
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+    let base = env_abs_dir("XDG_DATA_HOME")
+        .or_else(|| env_abs_dir("HOME").map(|h| h.join(".local/share")))
         .unwrap_or_else(|| PathBuf::from("."));
 
     let dir = base.join("ixo");
@@ -209,6 +246,19 @@ mod tests {
         assert_eq!(reloaded.entries[1].url, "https://www.rust-lang.org");
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn atomic_write_replaces_file_and_leaves_no_temp() {
+        let dir = std::env::temp_dir().join(format!("ixo_atomic_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let target = dir.join("config.toml");
+        super::atomic_write(&target, b"first").unwrap();
+        super::atomic_write(&target, b"second").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "second");
+        let leftovers = fs::read_dir(&dir).unwrap().count();
+        assert_eq!(leftovers, 1);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -405,5 +455,22 @@ mod tests {
         store.delete_folder(&renamed);
         assert!(!store.is_bookmarked("https://docs.rs"));
         assert!(!store.is_bookmarked("https://crates.io"));
+    }
+}
+
+#[cfg(test)]
+mod env_dir_tests {
+    use super::env_abs_dir;
+
+    #[test]
+    fn empty_and_relative_env_dirs_are_ignored() {
+        std::env::set_var("IXO_TEST_ENV_DIR_EMPTY", "");
+        std::env::set_var("IXO_TEST_ENV_DIR_REL", "relative/dir");
+        assert_eq!(env_abs_dir("IXO_TEST_ENV_DIR_EMPTY"), None);
+        assert_eq!(env_abs_dir("IXO_TEST_ENV_DIR_REL"), None);
+        assert_eq!(env_abs_dir("IXO_TEST_ENV_DIR_UNSET_XYZ"), None);
+        let abs = std::env::temp_dir();
+        std::env::set_var("IXO_TEST_ENV_DIR_ABS", &abs);
+        assert_eq!(env_abs_dir("IXO_TEST_ENV_DIR_ABS"), Some(abs));
     }
 }

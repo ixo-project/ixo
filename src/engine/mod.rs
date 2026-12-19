@@ -1,4 +1,5 @@
 mod cdp_mem;
+pub mod cdp_pipe;
 mod efficiency;
 mod page_icon;
 mod screen_share;
@@ -7,8 +8,24 @@ pub use cdp_mem::{
     close_cdp_target, normalize_target_url, reclaim_browser_memory, set_foreground_urls,
     CdpTargetInfo,
 };
+
+/// Live DevTools targets (pages, iframes, workers) in the `/json` shape.
+pub fn list_cdp_targets(timeout: std::time::Duration) -> Vec<serde_json::Value> {
+    cdp_mem::list_targets(cdp_port(), timeout).unwrap_or_default()
+}
+
+/// Built-in DevTools frontend URL for a target returned by [`list_cdp_targets`].
+pub fn devtools_url_for_target(target: &serde_json::Value) -> Option<String> {
+    cdp_mem::devtools_url_for_target(cdp_port(), target)
+}
+
+/// `host:port` that built-in DevTools URLs use, so they can be kept out of history.
+pub fn devtools_host() -> String {
+    cdp_mem::devtools_host(cdp_port())
+}
 pub use efficiency::{
-    process_tree_memory_bytes, set_efficiency_mode, snapshot_task_manager,
+    latest_process_tree_memory_bytes, process_tree_memory_bytes,
+    request_process_tree_memory_refresh, set_efficiency_mode, snapshot_task_manager,
     terminate_child_process, trim_os_working_sets, OsProcessInfo, ProcessRole,
     TaskManagerSnapshot,
 };
@@ -108,6 +125,13 @@ pub enum EngineEvent {
         scheme: String,
         url: String,
         origin: String,
+    },
+    /// A top-level navigation hit the phishing / malware list and was stopped.
+    DangerousSiteBlocked {
+        tab_id: u64,
+        url: String,
+        host: String,
+        kind: &'static str,
     },
     RequestSitePermission {
         prompt_id: u64,
@@ -807,7 +831,7 @@ wrap_app! {
                     cmd.append_switch_with_value(
                         Some(&CefString::from("disable-features")),
                         Some(&CefString::from(
-                            "VaapiVideoDecoder,VaapiVideoEncoder,VaapiIgnoreDriverChecks,BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations,FedCm,LiveCaption,LiveCaptionMultiLanguage,GlobalMediaControls,LensOverlay,TabOrganization,HistoryEmbeddings,ReadingList,ShoppingList",
+                            "VaapiVideoDecoder,VaapiVideoEncoder,VaapiIgnoreDriverChecks,BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations,FedCm,LiveCaption,LiveCaptionMultiLanguage,GlobalMediaControls,LensOverlay,TabOrganization,HistoryEmbeddings,ReadingList,ShoppingList,BrowsingTopics,Fledge,InterestGroupStorage,AttributionReportingCrossAppWeb,ConversionMeasurement,SharedStorageAPI,PrivateAggregationApi,PrivacySandboxAdsAPIsOverride",
                         )),
                     );
                 }
@@ -816,7 +840,7 @@ wrap_app! {
                     cmd.append_switch_with_value(
                         Some(&CefString::from("disable-features")),
                         Some(&CefString::from(
-                            "BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations,FedCm,LiveCaption,LiveCaptionMultiLanguage,GlobalMediaControls,LensOverlay,TabOrganization,HistoryEmbeddings,ReadingList,ShoppingList",
+                            "BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations,FedCm,LiveCaption,LiveCaptionMultiLanguage,GlobalMediaControls,LensOverlay,TabOrganization,HistoryEmbeddings,ReadingList,ShoppingList,BrowsingTopics,Fledge,InterestGroupStorage,AttributionReportingCrossAppWeb,ConversionMeasurement,SharedStorageAPI,PrivateAggregationApi,PrivacySandboxAdsAPIsOverride",
                         )),
                     );
                 }
@@ -843,17 +867,23 @@ wrap_app! {
                     Some(&CefString::from("num-raster-threads")),
                     Some(&CefString::from("2")),
                 );
+                let gpu_budget = efficiency::gpu_memory_budget_mb(
+                    eco_startup,
+                    efficiency::total_physical_memory_mb(),
+                )
+                .to_string();
                 cmd.append_switch_with_value(
                     Some(&CefString::from("force-gpu-mem-available-mb")),
-                    Some(&CefString::from(if eco_startup { "96" } else { "160" })),
+                    Some(&CefString::from(gpu_budget.as_str())),
                 );
+                let heap_mb = efficiency::renderer_js_heap_limit_mb(
+                    eco_startup,
+                    efficiency::total_physical_memory_mb(),
+                );
+                let js_flags = format!("--max-old-space-size={heap_mb} --optimize-for-size");
                 cmd.append_switch_with_value(
                     Some(&CefString::from("js-flags")),
-                    Some(&CefString::from(if eco_startup {
-                        "--max-old-space-size=256 --optimize-for-size"
-                    } else {
-                        "--max-old-space-size=320 --optimize-for-size"
-                    })),
+                    Some(&CefString::from(js_flags.as_str())),
                 );
                 let chrome_extensions = crate::browser::extensions::chrome_load_paths();
                 if chrome_extensions.is_empty() {
@@ -887,23 +917,47 @@ wrap_app! {
                     );
                     cmd.append_switch(Some(&CefString::from("enable-unsafe-swiftshader")));
                 }
-                let cdp_str = cdp_port().to_string();
-                cmd.append_switch_with_value(
-                    Some(&CefString::from("remote-debugging-address")),
-                    Some(&CefString::from("127.0.0.1")),
-                );
-                cmd.append_switch_with_value(
-                    Some(&CefString::from("remote-debugging-port")),
-                    Some(&CefString::from(cdp_str.as_str())),
-                );
-                cmd.append_switch_with_value(
-                    Some(&CefString::from("remote-allow-origins")),
-                    Some(&CefString::from("devtools://devtools")),
-                );
-                cmd.append_switch_with_value(
-                    Some(&CefString::from("password-store")),
-                    Some(&CefString::from("basic")),
-                );
+                if cdp_pipe::is_reserved() {
+                    // DevTools over a private pipe only this process holds: no TCP port that
+                    // other programs or other user accounts could connect to.
+                    cmd.append_switch(Some(&CefString::from("remote-debugging-pipe")));
+                    if let Some(handles) = cdp_pipe::io_pipes_switch() {
+                        cmd.append_switch_with_value(
+                            Some(&CefString::from("remote-debugging-io-pipes")),
+                            Some(&CefString::from(handles.as_str())),
+                        );
+                    }
+                } else {
+                    let cdp_str = cdp_port().to_string();
+                    cmd.append_switch_with_value(
+                        Some(&CefString::from("remote-debugging-address")),
+                        Some(&CefString::from("127.0.0.1")),
+                    );
+                    cmd.append_switch_with_value(
+                        Some(&CefString::from("remote-debugging-port")),
+                        Some(&CefString::from(cdp_str.as_str())),
+                    );
+                    cmd.append_switch_with_value(
+                        Some(&CefString::from("remote-allow-origins")),
+                        Some(&CefString::from("devtools://devtools")),
+                    );
+                }
+                // Linux: let Chromium pick the desktop keyring (GNOME Keyring / KWallet via
+                // Secret Service) so cookies and saved site data are encrypted with a key the
+                // OS protects. Chromium falls back to its built-in key when no keyring runs, and
+                // still reads data written with that key, so nobody gets logged out by this.
+                // IXO_BASIC_PASSWORD_STORE=1 keeps the old built-in key (e.g. for kiosk setups).
+                #[cfg(target_os = "linux")]
+                if std::env::var_os("IXO_BASIC_PASSWORD_STORE").is_some() {
+                    cmd.append_switch_with_value(
+                        Some(&CefString::from("password-store")),
+                        Some(&CefString::from("basic")),
+                    );
+                }
+                // macOS: unsigned builds would ask for Keychain access after every update, and
+                // switching keys would make existing cookies unreadable, so the mock keychain
+                // stays until releases are signed with a Developer ID.
+                #[cfg(target_os = "macos")]
                 cmd.append_switch(Some(&CefString::from("use-mock-keychain")));
                 cmd.append_switch_with_value(
                     Some(&CefString::from("force-webrtc-ip-handling-policy")),
@@ -1123,6 +1177,7 @@ fn resolve_cef_runtime_dir() -> Option<std::path::PathBuf> {
 }
 
 pub fn apply_doh_preference_live(doh_mode: &str, custom_url: &str) {
+    crate::ipc::set_curl_doh(doh_mode, custom_url);
     let profile_dir = crate::storage::data_dir().join("cef_profile");
     let _ = std::fs::create_dir_all(&profile_dir);
     let (mode, templates) = match doh_mode {
@@ -1155,43 +1210,51 @@ pub fn apply_doh_preference_live(doh_mode: &str, custom_url: &str) {
         let _ = std::fs::write(local_state_path, serialized);
     }
 
-    if let Some(mgr) = cef::preference_manager_get_global() {
-        if let Some(mut v_async) = cef::value_create() {
-            v_async.set_bool(if mode != "off" { 1 } else { 0 });
-            let mut err = CefString::default();
-            let _ = mgr.set_preference(
-                Some(&CefString::from("async_dns.enabled")),
-                Some(&mut v_async),
-                Some(&mut err),
-            );
-        }
-        if let Some(mut v_tmpl) = cef::value_create() {
-            v_tmpl.set_string(Some(&CefString::from(templates)));
-            let mut err = CefString::default();
-            let _ = mgr.set_preference(
-                Some(&CefString::from("dns_over_https.templates")),
-                Some(&mut v_tmpl),
-                Some(&mut err),
-            );
-        }
-        if let Some(mut v_mode) = cef::value_create() {
-            v_mode.set_string(Some(&CefString::from(mode)));
-            let mut err = CefString::default();
-            let ok = mgr.set_preference(
-                Some(&CefString::from("dns_over_https.mode")),
-                Some(&mut v_mode),
-                Some(&mut err),
-            );
-            if ok != 0 {
-                println!("[DoH] Active: {} -> {}", mode, templates);
-            } else {
-                let err_str = err.to_string();
-                if !err_str.is_empty() {
-                    eprintln!("[DoH] set_preference error: {}", err_str);
+    // Chromium preferences may only be changed on the CEF UI thread, which on Windows
+    // and Linux is CEF's own thread rather than the iced thread.
+    let mode = mode.to_string();
+    let templates = templates.to_string();
+    post_to_cef_ui(move || {
+        let mode = mode.as_str();
+        let templates = templates.as_str();
+        if let Some(mgr) = cef::preference_manager_get_global() {
+            if let Some(mut v_async) = cef::value_create() {
+                v_async.set_bool(if mode != "off" { 1 } else { 0 });
+                let mut err = pref_error_out();
+                let _ = mgr.set_preference(
+                    Some(&CefString::from("async_dns.enabled")),
+                    Some(&mut v_async),
+                    Some(&mut err),
+                );
+            }
+            if let Some(mut v_tmpl) = cef::value_create() {
+                v_tmpl.set_string(Some(&CefString::from(templates)));
+                let mut err = pref_error_out();
+                let _ = mgr.set_preference(
+                    Some(&CefString::from("dns_over_https.templates")),
+                    Some(&mut v_tmpl),
+                    Some(&mut err),
+                );
+            }
+            if let Some(mut v_mode) = cef::value_create() {
+                v_mode.set_string(Some(&CefString::from(mode)));
+                let mut err = pref_error_out();
+                let ok = mgr.set_preference(
+                    Some(&CefString::from("dns_over_https.mode")),
+                    Some(&mut v_mode),
+                    Some(&mut err),
+                );
+                if ok != 0 {
+                    println!("[DoH] Active: {} -> {}", mode, templates);
+                } else {
+                    let err_str = err.to_string().trim().to_string();
+                    if !err_str.is_empty() {
+                        eprintln!("[DoH] set_preference error: {}", err_str);
+                    }
                 }
             }
         }
-    }
+    });
 }
 
 fn sync_chromium_doh_local_state(profile_dir: &std::path::Path) {
@@ -1304,7 +1367,11 @@ fn cef_sandbox_enabled() -> bool {
 pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
     let _ = cef::api_hash(cef::sys::CEF_API_VERSION_LAST, 0);
 
-    let cdp = select_free_cdp_port();
+    let cdp = if cdp_pipe::is_reserved() {
+        0
+    } else {
+        select_free_cdp_port()
+    };
     CDP_PORT.store(cdp, Ordering::Relaxed);
 
     let profile_dir = crate::storage::data_dir().join("cef_profile");
@@ -1371,6 +1438,9 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
             settings.locales_dir_path = CefString::from(loc_str.as_str());
         }
     }
+
+    // Reader thread for the private DevTools pipe (no-op when the TCP port is used).
+    cdp_pipe::start();
 
     let args = cef::args::Args::new();
     let mut app = IxoCefApp::new();
@@ -2104,6 +2174,13 @@ wrap_task! {
             }
         }
     }
+}
+
+/// Out-parameter for `set_preference` errors. CEF rejects the call outright when this
+/// pointer is null, and `CefString::default()` is null, so every preference change
+/// (DoH included) used to fail silently. Start with a non-empty buffer.
+fn pref_error_out() -> CefString {
+    CefString::from(" ")
 }
 
 fn post_to_cef_ui(f: impl FnOnce() + Send + 'static) {
@@ -3307,6 +3384,18 @@ wrap_request_handler! {
                 return 0;
             };
             let url = CefString::from(&req.url()).to_string();
+            if let Some(kind) = crate::filter::threats::check_url(&url) {
+                let is_main = frame.as_ref().map(|f| f.is_main() != 0).unwrap_or(true);
+                if is_main {
+                    let _ = self.tx.send(EngineEvent::DangerousSiteBlocked {
+                        tab_id: self.tab_id,
+                        url: url.clone(),
+                        host: crate::filter::threats::host_of(&url).unwrap_or_default(),
+                        kind: kind.as_str(),
+                    });
+                }
+                return 1;
+            }
             if let Some((raw_scheme, _)) = url.split_once(':') {
                 let scheme = raw_scheme.trim().to_ascii_lowercase();
                 if !scheme.is_empty()

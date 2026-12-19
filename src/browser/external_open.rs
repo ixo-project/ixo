@@ -101,13 +101,41 @@ fn launch(url: &str) -> Result<(), String> {
             return Ok(());
         }
     }
-    // No Edge install found: hand the URL to the default browser via the URL protocol handler.
-    Command::new("rundll32")
-        .args(["url.dll,FileProtocolHandler", url])
-        .no_console()
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Could not open another browser: {e}"))
+    let reg_has = |key: &str, value: Option<&str>| -> Option<String> {
+        let mut cmd = Command::new("reg");
+        cmd.args(["query", key]);
+        if let Some(v) = value {
+            cmd.args(["/v", v]);
+        }
+        let out = cmd.no_console().output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).to_ascii_lowercase())
+    };
+    let open_with_handler = |target: &str| -> Result<(), String> {
+        // url.dll hands the string to ShellExecute directly, with no command-line parsing.
+        Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", target])
+            .no_console()
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Could not open another browser: {e}"))
+    };
+    // Edge installed somewhere unusual (per-user, other drive): its URL protocol still works.
+    if reg_has(r"HKCR\microsoft-edge", None).is_some() {
+        return open_with_handler(&format!("microsoft-edge:{url}"));
+    }
+    // Last resort: the default browser, unless that is Ixo itself (it would just reopen here).
+    let default_is_ixo = reg_has(
+        r"HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice",
+        Some("ProgId"),
+    )
+    .map(|text| text.contains("ixo"))
+    .unwrap_or(false);
+    if default_is_ixo {
+        return Err("No other browser is installed. Install Microsoft Edge or another browser to open this site.".to_string());
+    }
+    open_with_handler(url)
 }
 
 #[cfg(target_os = "macos")]
@@ -156,6 +184,16 @@ fn launch(url: &str) -> Result<(), String> {
         {
             return Ok(());
         }
+    }
+    // The system default may be Ixo itself, which would just reopen the page here.
+    let default_is_ixo = Command::new("xdg-settings")
+        .args(["get", "default-web-browser"])
+        .stderr(Stdio::null())
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("ixo"))
+        .unwrap_or(false);
+    if default_is_ixo {
+        return Err("No other browser is installed. Install another browser to open this site.".to_string());
     }
     Command::new("xdg-open")
         .arg(url)
