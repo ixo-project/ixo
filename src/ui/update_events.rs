@@ -18,6 +18,20 @@ impl IxoApp {
     }
 
     fn handle_tick(&mut self) -> Task<Message> {
+                if crate::engine::take_direct_input_seen() {
+                    self.last_activity_at = Instant::now();
+                }
+                {
+                    // First ticks of the window's event loop, so the run log shows it ran.
+                    static TICKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                    let n = TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if n == 0 || n == 50 {
+                        crate::diag::note(&format!(
+                            "Window running (tick {n}, {} tabs)",
+                            self.tabs.tab_count()
+                        ));
+                    }
+                }
                 crate::engine::pump_cef_burst();
                 if let Some(ref g) = self.glance {
                     if let Some(closed_at) = g.closing_at {
