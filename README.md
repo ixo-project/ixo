@@ -13,6 +13,12 @@
 </p>
 
 <p align="center">
+  <a href="docs/media/ixo-1.3.7-launch.mp4"><img src="docs/media/banner.gif" alt="Ixo launch film: real Ixo screens with captions" width="752" /></a>
+  <br />
+  <sub><a href="docs/media/ixo-1.3.7-launch.mp4">Watch the launch film (26 s, with sound)</a></sub>
+</p>
+
+<p align="center">
   <a href="https://www.rust-lang.org/"><img alt="Rust 2021" src="https://img.shields.io/badge/Rust-2021_edition-CE422B?logo=rust&logoColor=white" /></a>
   <a href="https://iced.rs/"><img alt="iced 0.14" src="https://img.shields.io/badge/iced-0.14-3645FF" /></a>
   <a href="https://wgpu.rs/"><img alt="wgpu 27" src="https://img.shields.io/badge/wgpu-27-005A9C?logo=webgpu&logoColor=white" /></a>
@@ -56,6 +62,14 @@
 - **Includes all `v1.3.4` improvements:** HTML5 in-page drag-and-drop, public package manager distribution, safe idle reclaim and the built-in Ixo Task Manager (`Shift+Esc`).
 
 > See [GitHub Releases](https://github.com/ryhndastra/ixo/releases) for full version-by-version changelogs.
+
+## Demo
+
+<p align="center">
+  <a href="docs/media/ixo-demo.mp4"><img src="docs/media/demo-preview.gif" alt="Ixo walkthrough: setup, start page, Memory and Eco, privacy settings, a dangerous download warning and the update prompt" width="720" /></a>
+  <br />
+  <sub><a href="docs/media/ixo-demo.mp4">Watch the full walkthrough (55 s)</a>: first-start setup, the start page, Memory &amp; Eco, Privacy &amp; Security, a program disguised as a PDF being flagged, and the update prompt. Recorded in Ixo on Linux.</sub>
+</p>
 
 ## How it works
 
