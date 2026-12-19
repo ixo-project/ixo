@@ -31,6 +31,7 @@ pub use efficiency::{
 };
 #[cfg(windows)]
 mod win_toast;
+pub mod capture_idle;
 
 #[cfg(target_os = "macos")]
 use std::cell::Cell;
@@ -1851,6 +1852,18 @@ wrap_display_handler! {
     }
 
     impl DisplayHandler {
+        fn on_media_access_change(
+            &self,
+            _browser: Option<&mut Browser>,
+            has_video_access: ::std::os::raw::c_int,
+            has_audio_access: ::std::os::raw::c_int,
+        ) {
+            capture_idle::set_tab_capturing(
+                self.tab_id,
+                has_video_access != 0 || has_audio_access != 0,
+            );
+        }
+
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
             if let Some(t) = title {
                 let s = t.to_string();
@@ -3218,6 +3231,7 @@ wrap_life_span_handler! {
 
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
             screen_share::stop_tab_screen_shares(self.tab_id);
+            capture_idle::set_tab_capturing(self.tab_id, false);
             // Ixo empties the slot before it closes a browser itself, so a browser that is
             // still in its slot here was closed by the page (`window.close()`).
             let closed_by_page = self
