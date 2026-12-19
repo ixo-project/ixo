@@ -956,21 +956,37 @@ impl IxoApp {
                     Some(("Check Again".to_string(), Message::UpdaterCheckNow, false)),
                     false,
                 ),
-                UpdateStatus::Available(info) => (
-                    format!("Update available: Ixo v{}", info.version),
-                    format!(
-                        "{} ({}) — SHA-256 verified before install.",
-                        info.asset.name,
-                        crate::storage::format_bytes(info.asset.size)
-                    ),
-                    accent,
-                    Some((
-                        format!("Download v{}", info.version),
-                        Message::UpdaterDownloadNow,
+                UpdateStatus::Available(info) => match info.install_kind.manual_update_hint() {
+                    // A package manager owns this install: say how to update, offer no download.
+                    Some(hint) => (
+                        format!("Update available: Ixo v{}", info.version),
+                        format!("{hint}."),
+                        accent,
+                        None,
                         true,
-                    )),
-                    true,
-                ),
+                    ),
+                    None => (
+                        format!("Update available: Ixo v{}", info.version),
+                        match &info.delta {
+                            Some(d) => format!(
+                                "Small update ({}): only Ixo's own files change — SHA-256 verified before install.",
+                                crate::storage::format_bytes(d.pack.size)
+                            ),
+                            None => format!(
+                                "{} ({}) — SHA-256 verified before install.",
+                                info.asset.name,
+                                crate::storage::format_bytes(info.asset.size)
+                            ),
+                        },
+                        accent,
+                        Some((
+                            format!("Download v{}", info.version),
+                            Message::UpdaterDownloadNow,
+                            true,
+                        )),
+                        true,
+                    ),
+                },
                 UpdateStatus::Downloading {
                     info,
                     downloaded,
