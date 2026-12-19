@@ -2,7 +2,15 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Google sign-in and sign-in popups like Google Colab's work again, on top of everything new in 1.4."
+tagline = "Typing in WhatsApp and other pages without lag, and Ixo opens reliably after an update."
+
+[[fixes]]
+title = "No More Typing Lag"
+summary = "Typing in pages such as WhatsApp Web goes straight to the page, so letters appear without a delay, also on slower laptops."
+
+[[fixes]]
+title = "Ixo Always Opens"
+summary = "A leftover from an Ixo that was closed by force, for example during an update, can no longer make Ixo close right after you open it."
 
 [[fixes]]
 title = "Google Sign-In Works Again"
