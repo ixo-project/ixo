@@ -83,7 +83,11 @@ impl IxoApp {
             Message::UpdaterDownloadNow => {
                 self.app_menu_open = false;
                 if let Some(info) = self.update_status.available_info().cloned() {
-                    let total = info.asset.size;
+                    if let Some(hint) = info.install_kind.manual_update_hint() {
+                        self.settings_status_toast = Some(format!("{hint}."));
+                        return Ok(Task::none());
+                    }
+                    let total = info.delta.as_ref().map_or(info.asset.size, |d| d.pack.size);
                     self.update_status = crate::browser::updater::UpdateStatus::Downloading {
                         info: info.clone(),
                         downloaded: 0,
