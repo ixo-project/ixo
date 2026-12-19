@@ -2,7 +2,15 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Steadier video fullscreen, a one-click hand-off for Netflix, memory limits that fit your laptop, fewer Google ad APIs, and shortcut fixes for macOS and Windows."
+tagline = "Warnings for dangerous sites and downloads, a locked-down DevTools connection, memory limits that fit your laptop, a one-click hand-off for Netflix, and steadier fullscreen and shortcuts."
+
+[[new]]
+title = "Warnings for Dangerous Sites"
+summary = "Ixo now stops phishing and malware sites before they load and tells you why, using the same public blocklists uBlock Origin offers. The check runs on your computer, so the pages you visit are never sent anywhere. You can still choose Visit anyway."
+
+[[new]]
+title = "Malware Check for Downloads"
+summary = "Finished downloads are checked for malware, handy for files people send over WhatsApp. Program files like .exe and .apk get a caution label, and if you add your own free VirusTotal key in Settings, Ixo asks 70 antivirus engines about each file (only its fingerprint is sent) and warns you with the threat name if it is dangerous."
 
 [[new]]
 title = "Ixo Identity in Media Controls"
@@ -23,6 +31,10 @@ summary = "Each tab's JavaScript memory limit now follows how much RAM you have 
 [[new]]
 title = "Fewer Ad-Tracking APIs"
 summary = "Chromium's ad-targeting APIs (Topics, Protected Audience, Attribution Reporting, Shared Storage) are turned off, like in Brave. DNS over HTTPS changes in Settings now apply instantly instead of after a restart."
+
+[[fixes]]
+title = "A Private Line to DevTools"
+summary = "Ixo's internal DevTools connection no longer listens on a network port that other programs on your computer could reach. On Linux, cookies are now locked with your desktop keyring, and links opened in another browser no longer bounce back into Ixo."
 
 [[fixes]]
 title = "Keyboard Shortcuts on macOS and Windows"
