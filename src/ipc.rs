@@ -104,18 +104,49 @@ fn read_forwarded_target<R: Read>(source: R) -> Option<String> {
     Some(target.to_string())
 }
 
+/// Reply the running window sends once it has taken a forwarded URL. A launch only exits when
+/// it gets this, so a hung or half-closed Ixo, or another program that now holds a stale port,
+/// can no longer swallow the launch.
+const IPC_ACK: &[u8] = b"ixo-ok\n";
+/// How long a running window has to answer (its UI drains forwarded URLs every 100 ms).
+const IPC_ACK_TIMEOUT: Duration = Duration::from_millis(2500);
+
+/// Reads the running instance's answer after a URL was sent.
+fn wait_for_ack<S: Read>(mut stream: S) -> bool {
+    let mut buf = [0u8; 16];
+    let mut got = 0;
+    loop {
+        match stream.read(&mut buf[got..]) {
+            // Ixo 1.4.1 and older close the connection without answering.
+            Ok(0) => return got == 0,
+            Ok(n) => {
+                got += n;
+                if got >= IPC_ACK.len() {
+                    return buf[..IPC_ACK.len()] == *IPC_ACK;
+                }
+                if buf[..got] != IPC_ACK[..got] {
+                    return false;
+                }
+            }
+            Err(_) => return false,
+        }
+    }
+}
+
 /// Attempt to forward a URL to an already-running Ixo instance.
 /// Returns `true` if another instance received the URL (caller should exit).
 #[cfg(unix)]
 pub fn try_forward_url_to_running_instance(url: &str) -> bool {
     use std::os::unix::net::UnixStream;
     let sock_path = crate::storage::data_dir().join("ipc.sock");
-    if let Ok(mut stream) = UnixStream::connect(&sock_path) {
-        let _ = writeln!(stream, "{}", url);
-        let _ = stream.flush();
-        return true;
+    let Ok(mut stream) = UnixStream::connect(&sock_path) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(IPC_ACK_TIMEOUT));
+    if writeln!(stream, "{}", url).and_then(|_| stream.flush()).is_err() {
+        return false;
     }
-    false
+    wait_for_ack(&stream)
 }
 
 #[cfg(windows)]
@@ -126,13 +157,23 @@ pub fn try_forward_url_to_running_instance(url: &str) -> bool {
         return false;
     };
     let Ok(port) = port_str.trim().parse::<u16>() else {
+        let _ = std::fs::remove_file(&port_path);
         return false;
     };
-    if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) {
-        let _ = writeln!(stream, "{}", url);
-        let _ = stream.flush();
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) else {
+        let _ = std::fs::remove_file(&port_path);
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(IPC_ACK_TIMEOUT));
+    if writeln!(stream, "{}", url).and_then(|_| stream.flush()).is_err() {
+        return false;
+    }
+    if wait_for_ack(&stream) {
         return true;
     }
+    // Nothing that answers like Ixo listens there any more (crash, forced close, port reused).
+    let _ = std::fs::remove_file(&port_path);
     false
 }
 
@@ -141,9 +182,41 @@ pub fn try_focus_running_instance() -> bool {
     try_forward_url_to_running_instance(FOCUS_WINDOW_SIGNAL)
 }
 
+/// A URL another launch forwarded. The window calls `done` once it has taken it, which is the
+/// answer that tells the other launch it may exit.
+pub struct Forwarded {
+    pub target: String,
+    ack: mpsc::Sender<()>,
+}
+
+impl Forwarded {
+    pub fn done(&self) {
+        let _ = self.ack.send(());
+    }
+}
+
+/// Reads one forwarded URL, hands it to the window and answers only if the window took it.
+fn serve_one<S>(stream: S, tx: &mpsc::Sender<Forwarded>)
+where
+    for<'a> &'a S: Read + Write,
+{
+    let Some(target) = read_forwarded_target(&stream) else {
+        return;
+    };
+    let (ack, taken) = mpsc::channel();
+    if tx.send(Forwarded { target, ack }).is_err() {
+        return;
+    }
+    if taken.recv_timeout(IPC_ACK_TIMEOUT).is_ok() {
+        let mut w = &stream;
+        let _ = w.write_all(IPC_ACK);
+        let _ = w.flush();
+    }
+}
+
 /// Start the cross-platform single-instance IPC listener on a background thread.
 #[cfg(unix)]
-pub fn start_ipc_server() -> mpsc::Receiver<String> {
+pub fn start_ipc_server() -> mpsc::Receiver<Forwarded> {
     use std::os::unix::net::UnixListener;
     let (tx, rx) = mpsc::channel();
     let sock_path = crate::storage::data_dir().join("ipc.sock");
@@ -152,9 +225,7 @@ pub fn start_ipc_server() -> mpsc::Receiver<String> {
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let _ = stream.set_read_timeout(Some(IPC_READ_TIMEOUT));
-                if let Some(target) = read_forwarded_target(stream) {
-                    let _ = tx.send(target);
-                }
+                serve_one(stream, &tx);
             }
         });
     }
@@ -162,7 +233,7 @@ pub fn start_ipc_server() -> mpsc::Receiver<String> {
 }
 
 #[cfg(windows)]
-pub fn start_ipc_server() -> mpsc::Receiver<String> {
+pub fn start_ipc_server() -> mpsc::Receiver<Forwarded> {
     use std::net::TcpListener;
     let (tx, rx) = mpsc::channel();
     if let Ok(listener) = TcpListener::bind(("127.0.0.1", 0)) {
@@ -173,9 +244,7 @@ pub fn start_ipc_server() -> mpsc::Receiver<String> {
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let _ = stream.set_read_timeout(Some(IPC_READ_TIMEOUT));
-                if let Some(target) = read_forwarded_target(stream) {
-                    let _ = tx.send(target);
-                }
+                serve_one(stream, &tx);
             }
         });
     }
@@ -222,6 +291,7 @@ pub fn reveal_file_in_folder(path: &str) {
 #[cfg(test)]
 mod tests {
     use super::read_forwarded_target;
+    use super::{wait_for_ack, IPC_ACK};
 
     #[test]
     fn parses_curl_version_line() {
@@ -257,4 +327,44 @@ mod tests {
     fn rejects_control_characters() {
         assert!(read_forwarded_target(Cursor::new("https://a.test/\u{1b}[0m\n")).is_none());
     }
+
+    #[test]
+    fn launch_exits_only_when_ixo_answers() {
+        assert!(wait_for_ack(Cursor::new(IPC_ACK.to_vec())));
+        // Ixo 1.4.1 and older close without a word.
+        assert!(wait_for_ack(Cursor::new(Vec::new())));
+        // Another program on a reused port, or a cut-off answer.
+        assert!(!wait_for_ack(Cursor::new(b"HTTP/1.1 400 Bad Request\r\n".to_vec())));
+        assert!(!wait_for_ack(Cursor::new(b"ixo".to_vec())));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn running_window_answers_after_taking_the_url() {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let t = std::thread::spawn(move || super::serve_one(server, &tx));
+        writeln!(client, "https://example.com/").unwrap();
+        let fwd = rx.recv().unwrap();
+        assert_eq!(fwd.target, "https://example.com/");
+        fwd.done();
+        t.join().unwrap();
+        assert!(wait_for_ack(&client));
+
+        // A window that never takes the URL sends no answer.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let t = std::thread::spawn(move || super::serve_one(server, &tx));
+        writeln!(client, "ixo://__focus__").unwrap();
+        let _ignored = rx.recv().unwrap();
+        t.join().unwrap();
+        drop(_ignored);
+        let mut buf = Vec::new();
+        use std::io::Read;
+        client.read_to_end(&mut buf).unwrap();
+        assert!(buf.is_empty());
+    }
 }
+

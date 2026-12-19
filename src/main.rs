@@ -119,6 +119,25 @@ fn log_startup_error(msg: &str) {
     let _ = std::fs::write(&path, format!("[{ts}] {msg}\n"));
 }
 
+/// Tells the user Ixo could not start. The usual cause is an earlier Ixo that is still running
+/// without a window (for example after it was closed by force), which keeps the browser
+/// profile locked.
+fn show_startup_failure() {
+    let log = storage::data_dir().join("startup_error.log");
+    #[cfg(target_os = "windows")]
+    let how = "If Ixo is still running in the background, open Task Manager (Ctrl+Shift+Esc), \
+               end every ixo.exe on the Details tab, then open Ixo again.";
+    #[cfg(not(target_os = "windows"))]
+    let how = "If Ixo is still running in the background, close it (for example with: pkill -x ixo), \
+               then open Ixo again.";
+    let _ = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Ixo could not start")
+        .set_description(format!("{how}\n\nDetails: {}", log.display()))
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
+}
+
 fn tune_os_allocator() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
@@ -205,6 +224,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(code) = engine::cdp_pipe::relaunch_with_port_after_failure() {
             std::process::exit(code);
         }
+        // Last attempt failed too: say so instead of vanishing without a window.
+        show_startup_failure();
         return Err(err);
     }
 
