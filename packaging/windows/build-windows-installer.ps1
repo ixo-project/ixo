@@ -130,13 +130,33 @@ foreach ($Pat in $Forbidden) {
 }
 Write-Host "[Audit] Clean-room privacy check passed (0 user profile/test files bundled)."
 
-# Optional Authenticode signing of ixo.exe before packaging
-if ($env:WINDOWS_SIGN_PFX -and $env:WINDOWS_SIGN_PASSWORD) {
-    $SignTool = Get-Command signtool.exe -ErrorAction SilentlyContinue
-    if ($SignTool) {
-        Write-Host "[Sign] Signing ixo.exe..."
-        & $SignTool.Source sign /fd SHA256 /f $env:WINDOWS_SIGN_PFX /p $env:WINDOWS_SIGN_PASSWORD /tr http://timestamp.digicert.com /td SHA256 (Join-Path $StageDir "ixo.exe")
+# Optional Authenticode signing. Windows shows "Unknown publisher" for any unsigned program;
+# only a code-signing certificate issued to the publisher's name changes that. When the
+# WINDOWS_SIGN_PFX_BASE64 / WINDOWS_SIGN_PASSWORD secrets are set, ixo.exe and the Setup .exe
+# are signed and a missing signtool stops the build instead of shipping unsigned files.
+function Find-SignTool {
+    $Cmd = Get-Command signtool.exe -ErrorAction SilentlyContinue
+    if ($Cmd) { return $Cmd.Source }
+    $Kits = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin"
+    if (Test-Path $Kits) {
+        $Found = Get-ChildItem -Path $Kits -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
+        if ($Found) { return $Found.FullName }
     }
+    return $null
+}
+function Invoke-Sign([string]$File) {
+    $Tool = Find-SignTool
+    if (-not $Tool) { throw "[Error] Signing secrets are set but signtool.exe was not found" }
+    Write-Host "[Sign] Signing $File..."
+    & $Tool sign /fd SHA256 /f $env:WINDOWS_SIGN_PFX /p $env:WINDOWS_SIGN_PASSWORD /tr http://timestamp.digicert.com /td SHA256 /d "Ixo Browser" $File
+    if ($LASTEXITCODE -ne 0) { throw "[Error] signtool failed for $File" }
+}
+$DoSign = [bool]($env:WINDOWS_SIGN_PFX -and $env:WINDOWS_SIGN_PASSWORD)
+if ($DoSign) {
+    Invoke-Sign (Join-Path $StageDir "ixo.exe")
+} else {
+    Write-Host "[Sign] No code-signing certificate configured; Windows will show Unknown publisher."
 }
 
 # 3. Small in-app update files: per-file list plus a pack with only ixo.exe and its icon.
@@ -159,17 +179,14 @@ if ($IsccCmd) {
 }
 if ($IsccPath) {
     $IssPath = Join-Path $RootDir "packaging\windows\ixo.iss"
-    & $IsccPath "/DAppVersion=$Version" "/DStageDir=$StageDir" "/DOutDir=$OutDir" $IssPath
+    $NumVersion = ($Version -split '-')[0]
+    & $IsccPath "/DAppVersion=$Version" "/DAppNumVersion=$NumVersion" "/DStageDir=$StageDir" "/DOutDir=$OutDir" $IssPath
     if ($LASTEXITCODE -ne 0) {
         throw "[Error] Inno Setup (ISCC) failed with exit code $LASTEXITCODE"
     }
     $SetupExe = Join-Path $OutDir "Ixo-Setup-$Version-x64.exe"
-    if ((Test-Path $SetupExe) -and $env:WINDOWS_SIGN_PFX -and $env:WINDOWS_SIGN_PASSWORD) {
-        $SignTool = Get-Command signtool.exe -ErrorAction SilentlyContinue
-        if ($SignTool) {
-            Write-Host "[Sign] Signing $SetupExe..."
-            & $SignTool.Source sign /fd SHA256 /f $env:WINDOWS_SIGN_PFX /p $env:WINDOWS_SIGN_PASSWORD /tr http://timestamp.digicert.com /td SHA256 $SetupExe
-        }
+    if ((Test-Path $SetupExe) -and $DoSign) {
+        Invoke-Sign $SetupExe
     }
     Write-Host "[OK] Built $SetupExe"
 } else {

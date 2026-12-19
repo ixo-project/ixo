@@ -7,6 +7,19 @@ same pull request that changes the version in `Cargo.toml`.
 Versions follow `major.minor.patch`: new features raise the minor number, fixes only raise the
 patch number.
 
+## [1.4.1] - 2026-12-19
+
+Fixes Google sign-in and sign-in popups such as Google Colab's.
+
+### Fixes
+
+- **Google Sign-In Works Again:** Google refused to sign in with "Couldn't sign you in. This browser or app may not be secure." Since 1.3.5 Ixo talks to its engine over a private DevTools pipe, and Chromium treats that as a browser under automation and sets `navigator.webdriver` to true. Ixo now turns that flag off, so it reports itself like any normal browser. Ixo's own DevTools connection keeps working.
+- **Sign-In Popups Stay Connected:** Ixo used to reopen every popup's address in a fresh tab, which cut the popup's link back to the page that opened it. Sign-in popups (Google Colab's `auth.authenticate_user()`, "Sign in with Google", GitHub, Microsoft and others) finished signing in but the page never got the result, so Colab reported "credential propagation was unsuccessful". These popups now open as Ixo tabs created by Chromium itself, keep `window.opener`, and close themselves when they are done.
+
+### Windows
+
+- **Ixo as Publisher:** `ixo.exe` and the Setup program carry version details with **Ixo** as the company and product name, and the installer lists Ixo as the publisher. Windows still shows "Unknown publisher" in its security prompt until the files are signed with a code-signing certificate issued to Ixo; CI now signs both files automatically once that certificate is added as a secret, and stops the build if signing was asked for but cannot run.
+
 ## [1.4.0] - 2026-12-19
 
 The biggest update since 1.3: updates you can see and that are about 10x smaller, Chrome Web

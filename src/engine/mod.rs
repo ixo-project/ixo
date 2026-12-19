@@ -34,7 +34,7 @@ mod win_toast;
 
 #[cfg(target_os = "macos")]
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::os::raw::c_int;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
@@ -84,6 +84,17 @@ pub struct WebDragPreview {
 /// Platform-agnostic events emitted by the CEF engine to the cross-platform UI shell.
 #[derive(Debug, Clone)]
 pub enum EngineEvent {
+    /// A page opened a real popup window (`window.open`) that Ixo created as a tab with the
+    /// opener link intact. Take its handle with [`take_popup_handle`].
+    PopupOpened {
+        tab_id: u64,
+        opener_tab_id: u64,
+        url: String,
+    },
+    /// A popup closed itself (`window.close()`), as sign-in popups do when they finish.
+    PageClosedTab {
+        tab_id: u64,
+    },
     TitleChanged {
         tab_id: u64,
         title: String,
@@ -917,6 +928,14 @@ wrap_app! {
                     );
                     cmd.append_switch(Some(&CefString::from("enable-unsafe-swiftshader")));
                 }
+                // Chromium treats `--remote-debugging-pipe` as a browser under automation and
+                // sets `navigator.webdriver` to true, which makes Google refuse sign-in ("This
+                // browser or app may not be secure"). Ixo drives its own engine, not a test
+                // robot, so keep that flag off like any normal browser.
+                cmd.append_switch_with_value(
+                    Some(&CefString::from("disable-blink-features")),
+                    Some(&CefString::from("AutomationControlled")),
+                );
                 if cdp_pipe::is_reserved() {
                     // DevTools over a private pipe only this process holds: no TCP port that
                     // other programs or other user accounts could connect to.
@@ -3054,6 +3073,7 @@ wrap_life_span_handler! {
         tab_id: u64,
         browser_slot: Arc<Mutex<Option<SendBrowser>>>,
         tx: mpsc::Sender<EngineEvent>,
+        is_popup: bool,
     }
 
     impl LifeSpanHandler {
@@ -3080,9 +3100,9 @@ wrap_life_span_handler! {
             target_disposition: WindowOpenDisposition,
             user_gesture: c_int,
             _popup_features: Option<&PopupFeatures>,
-            _window_info: Option<&mut WindowInfo>,
-            _client: Option<&mut Option<Client>>,
-            _settings: Option<&mut BrowserSettings>,
+            window_info: Option<&mut WindowInfo>,
+            client: Option<&mut Option<Client>>,
+            settings: Option<&mut BrowserSettings>,
             _extra_info: Option<&mut Option<cef::DictionaryValue>>,
             _no_javascript_access: Option<&mut c_int>,
         ) -> c_int {
@@ -3157,6 +3177,30 @@ wrap_life_span_handler! {
                         return 1;
                     }
                 }
+                // Sign-in popups (Google, Colab, GitHub, Microsoft...) report back to the page
+                // that opened them through `window.opener`. Reopening their URL in a fresh tab
+                // cut that link, so the sign-in finished but the page never heard ("credential
+                // propagation was unsuccessful" in Colab). Let Chromium create those popups and
+                // show them as Ixo tabs, which keeps the opener.
+                if wants_native_popup(target_disposition, &page_host, &s) {
+                    if let (Some(wi), Some(cl), Some(st)) = (window_info, client, settings) {
+                        let tab_id = NEXT_POPUP_TAB_ID.fetch_add(1, Ordering::Relaxed);
+                        let (w, h) = last_viewport_size();
+                        let parts = CefTabHandle::build(tab_id, w, h, self.tx.clone(), true);
+                        *wi = parts.window_info;
+                        *st = parts.settings;
+                        *cl = Some(parts.client);
+                        if let Ok(mut map) = popup_handles().lock() {
+                            map.insert(tab_id, parts.handle);
+                        }
+                        let _ = self.tx.send(EngineEvent::PopupOpened {
+                            tab_id,
+                            opener_tab_id: self.tab_id,
+                            url: s,
+                        });
+                        return 0;
+                    }
+                }
                 if target_disposition == WindowOpenDisposition::NEW_WINDOW && user_gesture != 0 {
                     let _ = self.tx.send(EngineEvent::OpenInGlance(s));
                     return 1;
@@ -3169,8 +3213,15 @@ wrap_life_span_handler! {
 
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
             screen_share::stop_tab_screen_shares(self.tab_id);
-            if let Ok(mut slot) = self.browser_slot.lock() {
-                *slot = None;
+            // Ixo empties the slot before it closes a browser itself, so a browser that is
+            // still in its slot here was closed by the page (`window.close()`).
+            let closed_by_page = self
+                .browser_slot
+                .lock()
+                .map(|mut slot| slot.take().is_some())
+                .unwrap_or(false);
+            if closed_by_page && self.is_popup {
+                let _ = self.tx.send(EngineEvent::PageClosedTab { tab_id: self.tab_id });
             }
             if let Some(regs) = DEVTOOLS_REGS.get() {
                 if let Ok(mut regs) = regs.lock() {
@@ -4422,6 +4473,78 @@ impl DirectInputHandle {
     }
 }
 
+struct TabParts {
+    handle: CefTabHandle,
+    client: Client,
+    window_info: WindowInfo,
+    settings: BrowserSettings,
+}
+
+/// Popup tabs get IDs far above the ones the tab list hands out, so the two never meet.
+static NEXT_POPUP_TAB_ID: AtomicU64 = AtomicU64::new(1 << 40);
+static LAST_VIEWPORT: AtomicU64 = AtomicU64::new((1280u64 << 32) | 800);
+
+fn last_viewport_size() -> (i32, i32) {
+    let v = LAST_VIEWPORT.load(Ordering::Relaxed);
+    (((v >> 32) as i32).max(320), ((v & 0xffff_ffff) as i32).max(240))
+}
+
+fn popup_handles() -> &'static Mutex<HashMap<u64, CefTabHandle>> {
+    static MAP: OnceLock<Mutex<HashMap<u64, CefTabHandle>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The tab handle of a popup announced by [`EngineEvent::PopupOpened`].
+pub fn take_popup_handle(tab_id: u64) -> Option<CefTabHandle> {
+    popup_handles().lock().ok()?.remove(&tab_id)
+}
+
+/// Sign-in and account hosts whose windows talk back to the page that opened them.
+fn is_sign_in_host(host: &str) -> bool {
+    const HOSTS: &[&str] = &[
+        "accounts.google.com",
+        "accounts.youtube.com",
+        "login.microsoftonline.com",
+        "login.live.com",
+        "appleid.apple.com",
+        "github.com",
+        "gitlab.com",
+        "discord.com",
+        "www.facebook.com",
+        "api.twitter.com",
+        "x.com",
+        "auth0.com",
+        "okta.com",
+        "slack.com",
+    ];
+    HOSTS.iter().any(|h| host == *h || host.ends_with(&format!(".{h}")))
+}
+
+/// Whether a `window.open` should become a real popup that keeps `window.opener`: popup
+/// windows always, and new foreground tabs that go to a sign-in host or the same site.
+fn wants_native_popup(disposition: WindowOpenDisposition, page_host: &str, target_url: &str) -> bool {
+    if !(target_url.starts_with("https://") || target_url.starts_with("http://")) {
+        return false;
+    }
+    if disposition == WindowOpenDisposition::NEW_POPUP {
+        return true;
+    }
+    if disposition != WindowOpenDisposition::NEW_FOREGROUND_TAB {
+        return false;
+    }
+    let target_host = crate::filter::extract_host_lower(target_url).unwrap_or_default();
+    if target_host.is_empty() {
+        return false;
+    }
+    let same_site = !page_host.is_empty()
+        && (target_host == page_host
+            || target_host.ends_with(&format!(".{page_host}"))
+            || page_host.ends_with(&format!(".{target_host}")));
+    is_sign_in_host(&target_host) || (same_site && is_sign_in_host(page_host))
+        || target_host.ends_with("googleusercontent.com")
+        || (same_site && page_host.ends_with("colab.research.google.com"))
+}
+
 pub struct CefTabHandle {
     pub tab_id: u64,
     browser: Arc<Mutex<Option<SendBrowser>>>,
@@ -4444,6 +4567,28 @@ impl CefTabHandle {
         init_h: i32,
         tx: mpsc::Sender<EngineEvent>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut parts = Self::build(tab_id, init_w, init_h, tx, false);
+        let target = CefString::from(url);
+        cef::browser_host_create_browser(
+            Some(&parts.window_info),
+            Some(&mut parts.client),
+            Some(&target),
+            Some(&parts.settings),
+            None,
+            None,
+        );
+        Ok(parts.handle)
+    }
+
+    /// Everything a browser for this tab needs; `create` uses it for normal tabs, and popups
+    /// hand the same pieces to Chromium from `on_before_popup`.
+    fn build(
+        tab_id: u64,
+        init_w: i32,
+        init_h: i32,
+        tx: mpsc::Sender<EngineEvent>,
+        is_popup: bool,
+    ) -> TabParts {
         let browser = Arc::new(Mutex::new(None));
         let size_slot = Arc::new(Mutex::new((init_w.max(320), init_h.max(240))));
         let frame = Arc::new(Mutex::new(FrameBuffer::default()));
@@ -4471,11 +4616,11 @@ impl CefTabHandle {
         let request_handler = IxoRequestHandler::new(tab_id, resource_handler, tx.clone());
         let permission_handler = IxoPermissionHandler::new(tx.clone());
 
-        let mut client = IxoCefClient::new(
+        let client = IxoCefClient::new(
             IxoDialogHandler::new(),
             IxoDisplayHandler::new(tab_id, tx.clone()),
             IxoDownloadHandler::new(tx.clone()),
-            IxoLifeSpanHandler::new(tab_id, browser.clone(), tx.clone()),
+            IxoLifeSpanHandler::new(tab_id, browser.clone(), tx.clone(), is_popup),
             IxoLoadHandler::new(tab_id, Arc::new(AtomicBool::new(false)), tx),
             request_handler,
             permission_handler,
@@ -4487,24 +4632,20 @@ impl CefTabHandle {
         bsettings.windowless_frame_rate = target_frame_rate();
         bsettings.background_color = 0xFF0E1117;
         bsettings.minimum_font_size = MIN_FONT_SIZE.load(Ordering::Relaxed);
-        let target = CefString::from(url);
-        cef::browser_host_create_browser(
-            Some(&window_info),
-            Some(&mut client),
-            Some(&target),
-            Some(&bsettings),
-            None,
-            None,
-        );
 
-        Ok(Self {
-            tab_id,
-            browser,
-            size_slot,
-            frame,
-            frame_gen,
-            web_drag,
-        })
+        TabParts {
+            handle: Self {
+                tab_id,
+                browser,
+                size_slot,
+                frame,
+                frame_gen,
+                web_drag,
+            },
+            client,
+            window_info,
+            settings: bsettings,
+        }
     }
 
     pub fn current_url(&self) -> Option<String> {
@@ -4531,6 +4672,7 @@ impl CefTabHandle {
     pub fn resize(&self, w: i32, h: i32) {
         let nw = w.max(200);
         let nh = h.max(160);
+        LAST_VIEWPORT.store(((nw as u64) << 32) | nh as u64, Ordering::Relaxed);
         let changed = self
             .size_slot
             .lock()
@@ -4981,5 +5123,25 @@ mod zero_copy_fallback_tests {
         assert_eq!((w2, h2), (560, 360));
         assert_eq!(rgba2.len(), 560 * 360 * 4);
         assert_eq!((hx2, hy2), (50.0, 20.0));
+    }
+}
+
+#[cfg(test)]
+mod popup_tests {
+    use super::*;
+
+    #[test]
+    fn sign_in_popups_keep_their_opener() {
+        let popup = WindowOpenDisposition::NEW_POPUP;
+        let tab = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+        let bg = WindowOpenDisposition::NEW_BACKGROUND_TAB;
+        assert!(wants_native_popup(popup, "colab.research.google.com", "https://accounts.google.com/o/oauth2/auth"));
+        assert!(wants_native_popup(tab, "colab.research.google.com", "https://accounts.google.com/signin"));
+        assert!(wants_native_popup(tab, "colab.research.google.com", "https://colab.research.google.com/auth"));
+        assert!(!wants_native_popup(tab, "news.example", "https://other.example/article"));
+        assert!(!wants_native_popup(bg, "colab.research.google.com", "https://accounts.google.com/"));
+        assert!(!wants_native_popup(popup, "a.example", "javascript:alert(1)"));
+        assert!(is_sign_in_host("login.microsoftonline.com"));
+        assert!(!is_sign_in_host("notgithub.com"));
     }
 }

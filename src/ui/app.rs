@@ -3779,6 +3779,30 @@ impl IxoApp {
                         }
                     }
                 }
+                EngineEvent::PopupOpened { tab_id, opener_tab_id, url } => {
+                    // A sign-in popup: show it as a tab next to the page that opened it, using
+                    // the browser Chromium already made, so `window.opener` keeps working.
+                    if let Some(handle) = crate::engine::take_popup_handle(tab_id) {
+                        let (vw, vh) = self.viewport_size;
+                        handle.resize(vw.max(320), vh.max(240));
+                        handle.set_hidden(false);
+                        if self.tabs.active_tab_id != Some(opener_tab_id) {
+                            if self.tabs.get_tab(opener_tab_id).is_some() {
+                                self.tabs.active_tab_id = Some(opener_tab_id);
+                            }
+                        }
+                        let _ = self.tabs.promote_live_tab(tab_id, url.clone(), String::new(), Some(handle), false, false, true);
+                        self.favicons.get_or_fetch(&url);
+                        self.url_input = format_display_url(&url);
+                        self.viewport_focused = true;
+                        self.sync_tab_visibility();
+                    }
+                }
+                EngineEvent::PageClosedTab { tab_id } => {
+                    if self.tabs.get_tab(tab_id).is_some() {
+                        let _ = self.update(Message::CloseTab(tab_id));
+                    }
+                }
                 EngineEvent::OpenUrlInNewTab(url) => {
                     if self.config.tabs.switch_to_new_tab {
                         self.open_tab_with_url(&url);
