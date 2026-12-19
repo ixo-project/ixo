@@ -2633,6 +2633,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1_smol",
+ "tar",
  "toml 0.8.2",
  "ureq 2.12.1",
  "windows 0.52.0",

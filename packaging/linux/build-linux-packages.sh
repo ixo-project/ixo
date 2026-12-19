@@ -136,6 +136,10 @@ for pat in "${FORBIDDEN_PATTERNS[@]}"; do
 done
 echo "[Audit] Clean-room privacy check passed (0 user profile/test files bundled)."
 
+# 3a. Small in-app update files (used by the user .tar.gz install): per-file list plus a
+#     pack with only the ixo binary.
+python3 "$ROOT_DIR/scripts/make-update-pack.py" "$STAGE_DIR" "$OUT_DIR" "$VERSION" "linux-x86_64" ixo
+
 # 3. Build standalone .tar.gz with user install/uninstall helper
 TAR_STAGE="$OUT_DIR/tar_stage/ixo-$VERSION-linux-x86_64"
 mkdir -p "$TAR_STAGE"
