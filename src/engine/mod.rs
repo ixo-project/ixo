@@ -4356,6 +4356,15 @@ fn build_notification_bridge_js(host: &str) -> String {
     )
 }
 
+/// Set when typing or scrolling went straight to a page, which the window's update never
+/// sees; the next tick counts it as user activity so idle housekeeping (memory reclaim,
+/// cache flushes) does not run in the middle of typing.
+static DIRECT_INPUT_SEEN: AtomicBool = AtomicBool::new(false);
+
+pub fn take_direct_input_seen() -> bool {
+    DIRECT_INPUT_SEEN.swap(false, Ordering::Relaxed)
+}
+
 /// Lightweight cloneable handle for forwarding high-frequency mouse/wheel input directly
 /// from `CefViewport::update` to `CefBrowserHost` without triggering Iced chrome `view()` rebuilds.
 #[derive(Clone)]
@@ -4394,11 +4403,38 @@ impl DirectInputHandle {
     }
 
     pub fn send_mouse_wheel(&self, x: i32, y: i32, dx: i32, dy: i32, modifiers: u32) {
+        DIRECT_INPUT_SEEN.store(true, Ordering::Relaxed);
         if let Ok(guard) = self.browser.lock() {
             if let Some(ref sb) = *guard {
                 if let Some(host) = sb.0.host() {
                     let me = MouseEvent { x, y, modifiers };
                     host.send_mouse_wheel_event(Some(&me), dx, dy);
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        pump_cef_once();
+    }
+
+    /// Typing goes straight to the page like the mouse does, without a round trip through
+    /// the window's update and a rebuild of the whole browser UI for every key.
+    pub fn send_key_event(&self, kind: u8, vk: i32, ch: u16, native: i32, modifiers: u32) {
+        DIRECT_INPUT_SEEN.store(true, Ordering::Relaxed);
+        if let Ok(guard) = self.browser.lock() {
+            if let Some(ref sb) = *guard {
+                if let Some(host) = sb.0.host() {
+                    let mut ke = KeyEvent::default();
+                    ke.type_ = match kind {
+                        1 => KeyEventType::KEYUP,
+                        2 => KeyEventType::CHAR,
+                        _ => KeyEventType::RAWKEYDOWN,
+                    };
+                    ke.windows_key_code = vk;
+                    ke.native_key_code = native;
+                    ke.character = ch;
+                    ke.unmodified_character = ch;
+                    ke.modifiers = modifiers;
+                    host.send_key_event(Some(&ke));
                 }
             }
         }

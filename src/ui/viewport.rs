@@ -1170,6 +1170,9 @@ impl ViewportState {
 
 thread_local! {
     static PRESSED_NATIVE: std::cell::Cell<[i32; 256]> = const { std::cell::Cell::new([0; 256]) };
+    /// Keys whose key-down went straight to the page, so their key-up takes the same path
+    /// and cannot overtake a key-down still waiting in the window's update queue.
+    static PRESSED_DIRECT: std::cell::Cell<[bool; 256]> = const { std::cell::Cell::new([false; 256]) };
 }
 
 fn native_key_code(physical: &keyboard::key::Physical) -> i32 {
@@ -1974,10 +1977,53 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                             )
                             || (cfg!(target_os = "macos")
                                 && matches!(key.as_ref(), keyboard::Key::Character("[" | "]")))));
-                if !is_browser_shortcut {
+                // Plain typing (no Ctrl/Alt/Cmd, which carry copy, paste and other shortcuts
+                // that the window handles) goes straight to the page.
+                let direct = (!is_browser_shortcut
+                    && !modifiers.control()
+                    && !modifiers.alt()
+                    && !modifiers.logo())
+                .then_some(self.direct_input.as_ref())
+                .flatten();
+                if let Some(di) = direct {
                     captured = true;
                     let (vk, ch) = iced_key_to_vk(key);
                     if vk != 0 {
+                        let native = native_key_code(physical_key);
+                        PRESSED_NATIVE.with(|t| {
+                            let mut table = t.get();
+                            table[(vk & 0xFF) as usize] = native;
+                            t.set(table);
+                        });
+                        PRESSED_DIRECT.with(|t| {
+                            let mut table = t.get();
+                            table[(vk & 0xFF) as usize] = true;
+                            t.set(table);
+                        });
+                        di.send_key_event(0, vk, ch, native, self.cef_modifiers);
+                    }
+                    if let Some(txt) = text {
+                        for c in txt.chars() {
+                            if !c.is_control() || c == '\r' || c == '\t' {
+                                di.send_key_event(2, c as i32, c as u16, 0, self.cef_modifiers);
+                            }
+                        }
+                    }
+                    // Draw the page's answer as soon as it paints, the same fast path the
+                    // mouse wheel uses, instead of waiting for the next UI tick.
+                    let now = std::time::Instant::now();
+                    state.active_until = Some(now + std::time::Duration::from_millis(300));
+                    crate::engine::extend_fast_draw_until(300);
+                    request_redraw = true;
+                } else if !is_browser_shortcut {
+                    captured = true;
+                    let (vk, ch) = iced_key_to_vk(key);
+                    if vk != 0 {
+                        PRESSED_DIRECT.with(|t| {
+                            let mut table = t.get();
+                            table[(vk & 0xFF) as usize] = false;
+                            t.set(table);
+                        });
                         pending.push(ViewportInput::KeyEvent {
                             kind: 0,
                             vk,
@@ -2010,7 +2056,25 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
             }
             Event::Keyboard(keyboard::Event::KeyReleased { key, .. }) if self.focused => {
                 let (vk, ch) = iced_key_to_vk(key);
-                if vk != 0 {
+                let was_direct = vk != 0
+                    && PRESSED_DIRECT.with(|t| {
+                        let mut table = t.get();
+                        let d = table[(vk & 0xFF) as usize];
+                        table[(vk & 0xFF) as usize] = false;
+                        t.set(table);
+                        d
+                    });
+                if let (true, Some(di)) = (was_direct, self.direct_input.as_ref()) {
+                    captured = true;
+                    di.send_key_event(
+                        1,
+                        vk,
+                        ch,
+                        PRESSED_NATIVE.with(|t| t.get()[(vk & 0xFF) as usize]),
+                        self.cef_modifiers,
+                    );
+                    request_redraw = true;
+                } else if vk != 0 {
                     captured = true;
                     pending.push(ViewportInput::KeyEvent {
                         kind: 1,
