@@ -215,6 +215,18 @@ pub struct ReleaseManifest {
     pub published_at: String,
     #[serde(default)]
     pub assets: Vec<ReleaseAsset>,
+    /// "What's New" items of the new version, written into latest.json from WHATS_NEW.toml.
+    #[serde(default)]
+    pub notes: Vec<UpdateNote>,
+}
+
+/// One "What's New" line shown in the update prompt.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateNote {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -225,6 +237,8 @@ pub struct UpdateInfo {
     pub published_at: String,
     pub asset: ReleaseAsset,
     pub install_kind: InstallKind,
+    #[serde(default)]
+    pub notes: Vec<UpdateNote>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -235,6 +249,8 @@ pub struct PendingUpdate {
     pub file_path: PathBuf,
     pub sha256: String,
     pub install_kind: InstallKind,
+    #[serde(default)]
+    pub notes: Vec<UpdateNote>,
 }
 
 #[derive(Debug, Clone)]
@@ -346,11 +362,8 @@ pub fn cleanup_old_updates() {
                 continue;
             }
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            // Keep the one-try marker next to a ready update, and keep a recent partial
-            // download so a slow 150+ MB download continues next time instead of restarting.
-            if keep_file.is_some() && name == "startup_apply_attempt" {
-                continue;
-            }
+            // Keep a recent partial download so a slow 150+ MB download continues next time
+            // instead of restarting.
             if name.ends_with(".part") && is_recent(&path, 7 * 24 * 3600) {
                 continue;
             }
@@ -679,6 +692,7 @@ fn fetch_manifest_github_api(agent: &ureq::Agent) -> Result<ReleaseManifest, Str
         .collect();
 
     Ok(ReleaseManifest {
+        notes: Vec::new(),
         version,
         tag: rel.tag_name,
         release_url,
@@ -842,6 +856,7 @@ pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
         published_at: manifest.published_at,
         asset,
         install_kind: resolved_kind,
+        notes: manifest.notes,
     }))
 }
 
@@ -902,6 +917,7 @@ pub fn download_and_verify_update(
                     file_path: final_path,
                     sha256: actual,
                     install_kind: info.install_kind,
+                    notes: info.notes.clone(),
                 };
                 save_pending_meta(&pending)?;
                 return Ok(pending);
@@ -1034,6 +1050,7 @@ pub fn download_and_verify_update(
         file_path: final_path,
         sha256: actual_sha,
         install_kind: info.install_kind,
+        notes: info.notes.clone(),
     };
     save_pending_meta(&pending)?;
     Ok(pending)
@@ -1149,51 +1166,6 @@ pub fn launch_ready_update(pending: &PendingUpdate) -> Result<bool, String> {
     {
         Err("Auto-update apply is not supported on this platform".into())
     }
-}
-
-/// Installs an update that finished downloading during an earlier run, before any window
-/// opens, so users get the new version on the next start without visiting Settings.
-/// Returns `true` when an installer or helper was started and Ixo should exit right away.
-/// Each version is tried once this way; if it did not take, the "Update" pill stays and the
-/// user can still install it by hand.
-pub fn apply_ready_update_on_startup(auto_download: bool) -> bool {
-    if !auto_download || std::env::var_os("IXO_NO_STARTUP_UPDATE").is_some() {
-        return false;
-    }
-    let Some(pending) = load_cached_ready_update() else {
-        return false;
-    };
-    if !installs_without_password(pending.install_kind) {
-        return false;
-    }
-    let marker = updates_dir().join("startup_apply_attempt");
-    let already_tried = fs::read_to_string(&marker)
-        .map(|s| s.trim() == pending.version)
-        .unwrap_or(false);
-    if already_tried {
-        return false;
-    }
-    let _ = fs::write(&marker, &pending.version);
-    match launch_ready_update(&pending) {
-        Ok(started) => started,
-        Err(err) => {
-            eprintln!("[Updater] Startup install of v{} failed: {err}", pending.version);
-            false
-        }
-    }
-}
-
-/// Install types that finish without an admin password prompt. System packages (.deb/.rpm)
-/// ask for a password through pkexec, so those wait for the user to click "Restart to Update".
-fn installs_without_password(kind: InstallKind) -> bool {
-    matches!(
-        kind,
-        InstallKind::WindowsInstaller
-            | InstallKind::WindowsPortable
-            | InstallKind::LinuxUserTarball
-            | InstallKind::LinuxAppImage
-            | InstallKind::MacOsDmg
-    )
 }
 
 /// Seconds to wait before the next background update check. Failed checks (no network yet
@@ -1611,16 +1583,6 @@ mod tests {
         assert_eq!(next(2), 120);
         assert_eq!(next(3), 300);
         assert_eq!(next(9), 900);
-    }
-
-    #[test]
-    fn startup_install_skips_password_prompts() {
-        use super::{installs_without_password as ok, InstallKind};
-        assert!(ok(InstallKind::WindowsInstaller));
-        assert!(ok(InstallKind::LinuxAppImage));
-        assert!(!ok(InstallKind::LinuxDeb));
-        assert!(!ok(InstallKind::LinuxRpm));
-        assert!(!ok(InstallKind::LinuxManual));
     }
 
     use super::*;

@@ -196,13 +196,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    // An update that finished downloading last time is installed now, before any window opens.
-    if browser::updater::apply_ready_update_on_startup(
-        config::Config::load().general.auto_download_updates,
-    ) {
-        return Ok(());
-    }
-
     println!(
         "Ixo v{} Initializing Chromium (CEF) + GPU (iced/wgpu)...",
         env!("CARGO_PKG_VERSION")

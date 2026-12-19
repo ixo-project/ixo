@@ -27,6 +27,15 @@ impl IxoApp {
                     }
                 }
                 self.drain_engine_events();
+                if self.update_apply_when_ready
+                    && matches!(
+                        self.update_status,
+                        crate::browser::updater::UpdateStatus::Ready(_)
+                    )
+                {
+                    self.update_apply_when_ready = false;
+                    return Task::done(Message::UpdaterApplyNow);
+                }
                 self.tick_sidebar_anim();
                 self.tick_workspace_slide();
 

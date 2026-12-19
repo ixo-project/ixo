@@ -2,11 +2,11 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Updates now download and install on their own, even on a slow connection."
+tagline = "Updates now download on their own and ask you before installing, even on a slow connection."
 
 [[new]]
-title = "Updates Install on Their Own"
-summary = "Ixo now installs a downloaded update by itself the next time you open it. If the network is not ready when Ixo starts, it tries again after 30 seconds instead of waiting 15 minutes, the toolbar shows how far the download is, and a download that was cut off continues where it stopped."
+title = "Updates You Can See"
+summary = "When a new version is ready, Ixo shows what is new in it with Update now and Later buttons. If the network is not ready when Ixo starts, it tries again after 30 seconds instead of waiting 15 minutes, the toolbar shows how far the download is, and a download that was cut off continues where it stopped."
 
 [[fixes]]
 title = "Includes all v1.3.6 and v1.3.5 Improvements"
