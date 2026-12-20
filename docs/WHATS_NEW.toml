@@ -2,48 +2,24 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Typing in WhatsApp and other pages without lag, and Ixo opens reliably after an update."
-
-[[fixes]]
-title = "No More Typing Lag"
-summary = "Typing in pages such as WhatsApp Web goes straight to the page, so letters appear without a delay, also on slower laptops."
-
-[[fixes]]
-title = "Ixo Always Opens"
-summary = "A leftover from an Ixo that was closed by force, for example during an update, can no longer make Ixo close right after you open it."
-
-[[fixes]]
-title = "Google Sign-In Works Again"
-summary = "Google no longer refuses to sign you in with \"This browser or app may not be secure\". Ixo now reports itself like any normal browser."
-
-[[fixes]]
-title = "Sign-In Popups Stay Connected"
-summary = "Popups such as Google Colab's sign-in keep their link to the page that opened them, so the page gets the result and the popup closes itself."
+tagline = "See your downloads start, add Chrome extensions straight from the Web Store, and Ixo uses less memory."
 
 [[new]]
-title = "Updates You Can See"
-summary = "When a new version is ready, Ixo shows what is new in it with Update now and Later buttons. If the network is not ready when Ixo starts, it tries again after 30 seconds instead of waiting 15 minutes, the toolbar shows how far the download is, and a download that was cut off continues where it stopped."
-
-[[new]]
-title = "Much Smaller Updates"
-summary = "On Windows and with the Linux .tar.gz install, Ixo now downloads only its own files, about 15 MB, instead of the whole 150 MB or more package. Chromium is downloaded again only when its version changes."
-
-[[new]]
-title = "Trackpad Swipe to Go Back"
-summary = "Swipe right with two fingers to go back and left to go forward. An arrow at the edge of the page shows when it will happen, and pages you can scroll sideways keep scrolling."
-
-[[new]]
-title = "Find Chrome Extensions"
-summary = "The Extensions page lists popular Chrome Web Store extensions you can add with one click, and has a search box. On any extension's Web Store page, an Add to Ixo button appears in the toolbar. Open shows an extension's own page in a tab, since Ixo has no extension toolbar."
+title = "See Your Download Start"
+summary = "When a download starts, the file's icon pops up in the middle of the page, flies over to the download button and turns into the progress ring, so you always know the file is downloading."
 
 [[fixes]]
-title = "Load Unpacked No Longer Freezes Ixo"
-summary = "Load Unpacked (MV3) and the other file and folder pickers now open without freezing the window, and Ixo also finds manifest.json one folder down. Web Store packages are now checked against the extension's own signature before they are installed."
+title = "Add to Chrome Works in Ixo"
+summary = "The Chrome Web Store's own Add to Chrome button no longer closes Ixo. It now installs the extension through Ixo, just like the Add to Ixo button in the toolbar."
 
 [[fixes]]
-title = "Nothing Sent to Google"
-summary = "Chromium's built-in Google Safe Browsing is now switched off, so finished downloads are no longer reported to Google, and site icons are no longer looked up through Google. Ixo's own on-device site warnings and download check stay on."
+title = "Less Memory"
+summary = "The camera and screen-capture service now closes when no tab has used it for a minute, and Ixo's interface uses up to 32 MB less memory."
 
 [[fixes]]
-title = "Includes all v1.3.6 and v1.3.5 Improvements"
-summary = "The on-device malware check for downloads, warnings for dangerous sites, a private DevTools connection, memory limits that fit your laptop, and the one-click hand-off for Netflix."
+title = "Honest Memory on Linux"
+summary = "On Linux, Ixo's Task Manager no longer counts shared program files as memory, so its numbers now match Windows and Chrome."
+
+[[fixes]]
+title = "Includes all v1.4 Improvements"
+summary = "No more typing lag in WhatsApp and other pages, Ixo opens reliably after an update, Google sign-in works, updates you can see that are about 10x smaller, and Chrome extensions you can find and add from Ixo."
