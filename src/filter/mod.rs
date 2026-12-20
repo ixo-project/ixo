@@ -190,9 +190,6 @@ pub const COSMETIC_AD_HIDE_JS: &str = r#"(function(){
     style.id = '__ixo_shield_css';
     const isYt = /(^|\.)youtube\.com$/.test(location.hostname);
     style.textContent = isYt ? `
-        ytd-rich-grid-row, #contents.ytd-rich-grid-row {
-            display: contents !important;
-        }
         ytd-rich-item-renderer:has(ytd-ad-slot-renderer),
         ytd-rich-item-renderer:has(ytd-in-feed-ad-layout-renderer),
         ytd-rich-item-renderer:has(ytd-display-ad-renderer),
