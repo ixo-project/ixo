@@ -288,8 +288,21 @@ impl IxoApp {
                     return iced::exit();
                 }
                 if let Event::Window(window::Event::Resized(sz)) = ev {
+                    if sz.width < 1.0 || sz.height < 1.0 {
+                        // Windows reports a minimized window as 0x0. Keep the last real size:
+                        // laying out for 0x0 squeezed every page to 200x160, and the page stayed
+                        // squeezed into a corner after restoring until the 2 s minimized poll
+                        // noticed the window was back. Treat it as minimized right away instead.
+                        self.set_window_minimized(true);
+                        return Task::none();
+                    }
                     self.window_width = sz.width;
                     self.window_height = sz.height;
+                    if self.window_minimized {
+                        // A real size after minimizing means the window is back: show the tabs
+                        // now instead of waiting for the minimized poll.
+                        self.set_window_minimized(false);
+                    }
                     if self.sidebar_anim.is_none() && self.drawer_anim.is_none() {
                         self.sync_viewport_after_layout_change();
                     }
