@@ -2,7 +2,15 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "See your downloads start, add Chrome extensions straight from the Web Store, and Ixo uses less memory."
+tagline = "Smaller updates for Ixo in Program Files, and pages fill the window right after you restore Ixo."
+
+[[fixes]]
+title = "Small Updates in Program Files"
+summary = "If Ixo is installed for all users, updates now download about 15 MB instead of 145 MB. Windows asks once for permission to install them, just like the installer does."
+
+[[fixes]]
+title = "Restore After Minimize"
+summary = "After you minimize Ixo and open it again, the page fills the window right away instead of sitting squeezed in a corner."
 
 [[new]]
 title = "See Your Download Start"
@@ -21,5 +29,5 @@ title = "Honest Memory on Linux"
 summary = "On Linux, Ixo's Task Manager no longer counts shared program files as memory, so its numbers now match Windows and Chrome."
 
 [[fixes]]
-title = "Includes all v1.4 Improvements"
+title = "Includes all v1.5.0 and v1.4 Improvements"
 summary = "No more typing lag in WhatsApp and other pages, Ixo opens reliably after an update, Google sign-in works, updates you can see that are about 10x smaller, and Chrome extensions you can find and add from Ixo."
