@@ -192,7 +192,13 @@ pub const COSMETIC_AD_HIDE_JS: &str = r#"(function(){
         ins.adsbygoogle, [id^="google_ads_iframe"], [id^="div-gpt-ad"],
         .adsbygoogle, .ad-banner, .ad-container, .ad-slot, .ad-wrapper,
         .sponsored-content, [data-ad-slot], [data-google-query-id],
-        ytd-ad-slot-renderer, ytd-banner-promo-renderer, #masthead-ad,
+        ytd-rich-item-renderer:has(ytd-ad-slot-renderer),
+        ytd-rich-item-renderer:has(ytd-in-feed-ad-layout-renderer),
+        ytd-rich-item-renderer:has(ytd-display-ad-renderer),
+        ytd-rich-section-renderer:has(ytd-statement-banner-renderer),
+        ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer,
+        ytd-promoted-sparkles-web-renderer, ytd-promoted-video-renderer,
+        ytd-search-pyv-renderer, ytd-banner-promo-renderer, #masthead-ad,
         .ytp-ad-overlay-container, .ytp-ad-text-overlay {
             display: none !important;
             visibility: hidden !important;

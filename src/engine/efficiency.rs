@@ -1041,6 +1041,84 @@ pub fn trim_os_working_sets() {
         unsafe {
             let _ = malloc_trim(0);
         }
+        linux_reclaim_idle_pages();
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_has_active_swap() -> bool {
+    std::fs::read_to_string("/proc/swaps")
+        .map(|txt| txt.lines().skip(1).any(|l| !l.trim().is_empty()))
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "linux")]
+fn is_dedicated_ixo_cgroup_path(cgroup_rel: &str) -> bool {
+    let trimmed = cgroup_rel.trim().trim_end_matches('/');
+    let Some(leaf) = trimmed.rsplit('/').next() else {
+        return false;
+    };
+    let lower = leaf.to_ascii_lowercase();
+    (lower.ends_with(".scope") || lower.ends_with(".service")) && lower.contains("ixo")
+}
+
+#[cfg(target_os = "linux")]
+fn linux_reclaim_idle_pages() {
+    if !linux_has_active_swap() {
+        return;
+    }
+    // Prefer cgroup v2 memory.reclaim ONLY when Ixo owns a dedicated systemd scope/service
+    // (never touch a shared terminal or IDE scope). Moves cold pages of Ixo + Chromium
+    // children into zram/swap cleanly without root privileges.
+    if let Ok(cg) = std::fs::read_to_string("/proc/self/cgroup") {
+        if let Some(rel) = cg.lines().find_map(|l| l.strip_prefix("0::")) {
+            let rel = rel.trim();
+            if is_dedicated_ixo_cgroup_path(rel) {
+                let reclaim_path = format!("/sys/fs/cgroup{rel}/memory.reclaim");
+                if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&reclaim_path) {
+                    use std::io::Write;
+                    let footprint = process_tree_memory_bytes();
+                    let target = (footprint / 2).clamp(32 * 1024 * 1024, 128 * 1024 * 1024);
+                    let _ = write!(f, "{target}");
+                    return;
+                }
+            }
+        }
+    }
+    // Fallback when launched from a shared terminal/IDE scope: gently hint the kernel to
+    // page out cold private anonymous mappings of this process only (never touches other apps).
+    if let Ok(maps) = std::fs::read_to_string("/proc/self/maps") {
+        for line in maps.lines() {
+            let mut parts = line.split_whitespace();
+            let Some(range) = parts.next() else { continue };
+            let Some(perms) = parts.next() else { continue };
+            let _offset = parts.next();
+            let _dev = parts.next();
+            let Some(inode) = parts.next() else { continue };
+            let pathname = parts.next().unwrap_or("");
+            if perms != "rw-p" || inode != "0" {
+                continue;
+            }
+            if !pathname.is_empty() && pathname != "[heap]" {
+                continue;
+            }
+            let Some((start_hex, end_hex)) = range.split_once('-') else {
+                continue;
+            };
+            let (Ok(start), Ok(end)) = (
+                usize::from_str_radix(start_hex, 16),
+                usize::from_str_radix(end_hex, 16),
+            ) else {
+                continue;
+            };
+            let len = end.saturating_sub(start);
+            if len < 64 * 1024 || len > 256 * 1024 * 1024 {
+                continue;
+            }
+            unsafe {
+                let _ = libc::madvise(start as *mut libc::c_void, len, libc::MADV_PAGEOUT);
+            }
+        }
     }
 }
 
@@ -1124,6 +1202,24 @@ mod tests {
         let old_kernel = "Rss: 358452 kB\nPss: 235697 kB\n";
         assert_eq!(linux_footprint_kb(old_kernel), Some(235697));
         assert_eq!(linux_footprint_kb(""), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dedicated_ixo_cgroup_guard_rejects_shared_scopes() {
+        assert!(is_dedicated_ixo_cgroup_path(
+            "/user.slice/user-1000.slice/user@1000.service/app.slice/app-ixo-12345.scope"
+        ));
+        assert!(is_dedicated_ixo_cgroup_path(
+            "/user.slice/user-1000.slice/user@1000.service/app.slice/ixo.service"
+        ));
+        assert!(!is_dedicated_ixo_cgroup_path(
+            "/user.slice/user-1000.slice/user@1000.service/app.slice/app-com.microsoft.VSCode-108431.scope"
+        ));
+        assert!(!is_dedicated_ixo_cgroup_path(
+            "/user.slice/user-1000.slice/session-2.scope"
+        ));
+        assert!(!is_dedicated_ixo_cgroup_path("/"));
     }
 
     #[test]
