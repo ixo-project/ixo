@@ -1,12 +1,12 @@
 {
-  "version": "1.4.2",
+  "version": "1.5.0",
   "description": "Ultra-lightweight, privacy-first, GPU-accelerated native Rust web browser",
   "homepage": "https://github.com/ryhndastra/ixo",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/ryhndastra/ixo/releases/download/v1.4.2/ixo-1.4.2-windows-x86_64-portable.zip",
-      "hash": "6c70e92a80be89b54595382765ba279be3754023f79a63be150b5de9b7079061"
+      "url": "https://github.com/ryhndastra/ixo/releases/download/v1.5.0/ixo-1.5.0-windows-x86_64-portable.zip",
+      "hash": "a3060f4ae6129a23385d35e93f712da6d175e56aba64d4567172eb134f5f3a84"
     }
   },
   "bin": "ixo.exe",
