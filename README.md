@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.4.2</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
+  <strong>Status:</strong> <code>v1.5.0</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
 </p>
 
 <p align="center">
@@ -28,6 +28,13 @@
 </p>
 
 ---
+
+## What's New in v1.5.0
+
+- **See Your Download Start:** When a download starts, the file's icon (with its type, such as PDF) pops up in the middle of the page, arcs over to the download button and turns into the progress ring, so it is clear the file is downloading.
+- **Add to Chrome Works in Ixo:** The Chrome Web Store's own `Add to Chrome` button closed Ixo on Linux. It now installs the extension through Ixo, the same way the `Add to Ixo` toolbar button does.
+- **Less Memory:** The camera and screen-capture service closes when no tab has used the camera, microphone or screen sharing for a minute, and Ixo's interface uses 24 to 32 MB less memory on computers with integrated or software graphics.
+- **Honest Memory on Linux:** Ixo's Task Manager on Linux no longer counts shared program files as memory, so its numbers match Windows and Chrome (Ixo Core about half of what 1.4.2 showed).
 
 ## What's New in v1.4.2
 
