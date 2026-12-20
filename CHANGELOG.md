@@ -7,6 +7,29 @@ same pull request that changes the version in `Cargo.toml`.
 Versions follow `major.minor.patch`: new features raise the minor number, fixes only raise the
 patch number.
 
+## [1.5.0] - 2026-12-20
+
+Downloads now show themselves starting, the Web Store's own install button works, and Ixo uses
+less memory, with Linux memory counted honestly.
+
+### New
+
+- **See Your Download Start:** When a download starts, an icon of the file with its type (PDF, ZIP and so on) pops up in the middle of the page, arcs over to the toolbar's download button with a small bounce and lands there as the circular progress ring. A quick download shows its check mark once the icon has landed. The icon finds the button wherever the toolbar puts it (sidebar on either side or horizontal tabs), and there is no animation while Ixo is minimized.
+
+### Fixes
+
+- **Add to Chrome Works in Ixo:** On a Chrome Web Store extension page, the store's own `Add to Chrome` button called Chromium's built-in installer, which needs a Chrome window that Ixo does not have, and Ixo closed on Linux. The button now hands the extension to Ixo's installer, the same one the `Add to Ixo` toolbar button uses (it downloads the package and checks its signature), and opens the Extensions page with the progress. Ixo only accepts the request from the store page of that same extension.
+- **Run Log Kept When a Link Opens Ixo:** Opening a link from another app while Ixo was running started a second Ixo for a moment, and that start wiped the running Ixo's `ixo.log`. The log is now only started after the link has been handed over.
+
+### Performance
+
+- **Camera Service Closes When Unused:** Chromium's Video Capture Service stays running after a site has looked for a camera, even when nothing uses it. Ixo now closes it when no tab has used the camera, microphone or screen sharing for a minute; Chromium starts it again the next time a site asks. If it keeps coming straight back, Ixo leaves it running.
+- **Lighter Interface:** Ixo's interface reserved a 2048×2048 image atlas for icons, favicons and tab previews, created with two layers on OpenGL: 32 MB before any image was drawn. It is now 1024×1024 (8 MB on OpenGL, 4 MB on Vulkan, Metal and DirectX). On Linux with software graphics, Ixo Core went from 112 MB to 88 MB with one tab.
+
+### Task Manager
+
+- **Honest Memory on Linux:** Ixo's Task Manager on Linux counted proportional set size, which includes the program files (`libcef.so` and other libraries) that the system shares between processes. It now counts only each process's own memory (anonymous and shared memory), the same way Windows and Chrome count it. Ixo Core dropped from 229 MB to 113 MB in the same session, and the total from 540 MB to 270 MB.
+
 ## [1.4.2] - 2026-12-19
 
 Fixes typing lag in pages such as WhatsApp Web, and Ixo failing to open after an interrupted update.
