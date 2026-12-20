@@ -7,6 +7,16 @@ same pull request that changes the version in `Cargo.toml`.
 Versions follow `major.minor.patch`: new features raise the minor number, fixes only raise the
 patch number.
 
+## [1.5.1] - 2026-12-20
+
+Small updates now work for Ixo installed in Program Files, and pages fill the window again
+right after restoring from minimize on Windows.
+
+### Fixes
+
+- **Small Updates in Program Files:** An Ixo installed for all users lives in `C:\Program Files\Ixo`, which a normal user cannot write to, so the updater skipped the ~15 MB `.ixopack` and downloaded the 145 MB installer for every update. The small update is now downloaded and checked as usual, and after Ixo closes, Windows asks once for administrator rights (the same prompt the installer shows) to swap the files; Ixo then starts again as you, not as administrator. Declining the prompt changes nothing, and the update is offered again later. This takes effect for updates after 1.5.1, because the updater that runs is the one already installed.
+- **Restore After Minimize:** Windows reports a minimized window as 0×0. Ixo laid the page out for that size, which shrank it to 200×160, and after restoring the page stayed squeezed in a corner for up to two seconds until Ixo noticed the window was back. A minimized window now keeps its last size, and the page is shown at full size as soon as the window is restored.
+
 ## [1.5.0] - 2026-12-20
 
 Downloads now show themselves starting, the Web Store's own install button works, and Ixo uses
