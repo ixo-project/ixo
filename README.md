@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.5.0</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
+  <strong>Status:</strong> <code>v1.5.1</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
 </p>
 
 <p align="center">
@@ -28,6 +28,11 @@
 </p>
 
 ---
+
+## What's New in v1.5.1
+
+- **Small Updates in Program Files:** Ixo installed for all users (in `C:\Program Files\Ixo`) downloaded the full 145 MB installer for every update. It now downloads the ~15 MB update and asks Windows once for administrator rights to install it, the same prompt the installer shows.
+- **Restore After Minimize:** On Windows, the page no longer sits squeezed in a corner after Ixo is minimized and opened again.
 
 ## What's New in v1.5.0
 
