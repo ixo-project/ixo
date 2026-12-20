@@ -1010,6 +1010,8 @@ pub struct IxoApp {
     /// "Update now" was pressed before the download finished; install as soon as it is ready.
     pub(super) update_apply_when_ready: bool,
     pub(super) last_auto_reclaim: Instant,
+    pub(super) started_at: Instant,
+    pub(super) startup_trim_done: bool,
     pub(super) mem_reclaim_in_flight: Arc<AtomicBool>,
     pub(super) on_battery: bool,
 }
@@ -1932,6 +1934,8 @@ impl IxoApp {
             update_prompt_dismissed: false,
             update_apply_when_ready: false,
             last_auto_reclaim: Instant::now(),
+            started_at: Instant::now(),
+            startup_trim_done: false,
             mem_reclaim_in_flight: Arc::new(AtomicBool::new(false)),
             on_battery: crate::engine::is_on_battery_power(),
         };

@@ -1349,12 +1349,16 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<Action<Message>> {
-        let bw = bounds.width.round().max(100.0) as i32;
-        let bh = bounds.height.round().max(100.0) as i32;
         let mut pending: Vec<ViewportInput> = Vec::new();
-        if state.last_size != (bw, bh) {
-            state.last_size = (bw, bh);
-            pending.push(ViewportInput::Resize(bw, bh));
+        // Windows reports minimized windows as 0x0; ignore degenerate bounds so we never
+        // overwrite CEF's real viewport size with a tiny 200x160 box in the top-left corner.
+        if bounds.width >= 1.0 && bounds.height >= 1.0 {
+            let bw = bounds.width.round().max(100.0) as i32;
+            let bh = bounds.height.round().max(100.0) as i32;
+            if state.last_size != (bw, bh) {
+                state.last_size = (bw, bh);
+                pending.push(ViewportInput::Resize(bw, bh));
+            }
         }
 
         let mut captured = false;

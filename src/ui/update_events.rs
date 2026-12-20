@@ -158,6 +158,24 @@ impl IxoApp {
                         self.updater_tx.clone(),
                     );
                 }
+                // One-shot startup working-set trim (~2 s after launch) strictly when Ixo opens
+                // onto Startpage / internal UI with zero live webviews. If session restore opened
+                // directly into a web page, skip so active page loading never page-faults.
+                if !self.startup_trim_done
+                    && self.started_at.elapsed() >= std::time::Duration::from_secs(2)
+                {
+                    self.startup_trim_done = true;
+                    let has_live_web = self.tabs.tabs.iter().any(|t| t.webview.is_some())
+                        || !self.web_panel_views.is_empty()
+                        || self.glance.is_some();
+                    if !has_live_web {
+                        let _ = std::thread::Builder::new()
+                            .name("ixo-startup-trim".to_string())
+                            .spawn(|| {
+                                crate::engine::trim_os_working_sets();
+                            });
+                    }
+                }
                 // Automatic, notification-safe memory reclaim: gently flushes stale decoded
                 // image/GPU caches & compacts background V8 heaps during idle moments so heavy
                 // SPAs stay lean without manual "Free RAM Now" clicks and without disconnecting
@@ -260,6 +278,10 @@ impl IxoApp {
                         self.web_drag_preview = None;
                     }
                     self.unfocused_since = if focused { None } else { Some(Instant::now()) };
+                    if focused && self.window_minimized {
+                        self.set_window_minimized(false);
+                        self.sync_viewport_after_layout_change();
+                    }
                     self.update_efficiency();
                     self.apply_performance_mode();
                     if focused {
