@@ -818,6 +818,7 @@ wrap_app! {
                 }
                 #[cfg(target_os = "linux")]
                 {
+                    let mut disable_vulkan_feature = false;
                     if is_zero_copy_gpu_enabled() {
                         cmd.append_switch_with_value(
                             Some(&CefString::from("use-gl")),
@@ -834,19 +835,28 @@ wrap_app! {
                                 "wayland".to_string()
                             }
                         });
+                        if ozone == "wayland" {
+                            cmd.append_switch(Some(&CefString::from("disable-vulkan")));
+                            disable_vulkan_feature = true;
+                        }
                         cmd.append_switch_with_value(
                             Some(&CefString::from("ozone-platform")),
                             Some(&CefString::from(ozone.as_str())),
                         );
                     } else {
                         cmd.append_switch(Some(&CefString::from("disable-vulkan")));
+                        disable_vulkan_feature = true;
                     }
                     cmd.append_switch(Some(&CefString::from("disable-accelerated-video-decode")));
+                    let mut linux_disabled = String::from(
+                        "VaapiVideoDecoder,VaapiVideoEncoder,VaapiIgnoreDriverChecks,BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations,FedCm,LiveCaption,LiveCaptionMultiLanguage,GlobalMediaControls,LensOverlay,TabOrganization,HistoryEmbeddings,ReadingList,ShoppingList,BrowsingTopics,Fledge,InterestGroupStorage,AttributionReportingCrossAppWeb,ConversionMeasurement,SharedStorageAPI,PrivateAggregationApi,PrivacySandboxAdsAPIsOverride",
+                    );
+                    if disable_vulkan_feature {
+                        linux_disabled.push_str(",Vulkan");
+                    }
                     cmd.append_switch_with_value(
                         Some(&CefString::from("disable-features")),
-                        Some(&CefString::from(
-                            "VaapiVideoDecoder,VaapiVideoEncoder,VaapiIgnoreDriverChecks,BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations,FedCm,LiveCaption,LiveCaptionMultiLanguage,GlobalMediaControls,LensOverlay,TabOrganization,HistoryEmbeddings,ReadingList,ShoppingList,BrowsingTopics,Fledge,InterestGroupStorage,AttributionReportingCrossAppWeb,ConversionMeasurement,SharedStorageAPI,PrivateAggregationApi,PrivacySandboxAdsAPIsOverride",
-                        )),
+                        Some(&CefString::from(linux_disabled.as_str())),
                     );
                 }
                 #[cfg(not(target_os = "linux"))]
