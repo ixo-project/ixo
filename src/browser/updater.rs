@@ -1707,7 +1707,10 @@ fn download_delta_update(
         return Err("a small update of this version failed before".into());
     }
     let install_dir = current_install_dir()?;
-    if !dir_is_writable(&install_dir) {
+    // An install for all users (Program Files) is not writable as the user. On Windows the
+    // files are then swapped by an elevated helper after one UAC prompt, the same prompt the
+    // full installer would show, so the small update still applies.
+    if cfg!(not(target_os = "windows")) && !dir_is_writable(&install_dir) {
         return Err("the install folder needs administrator rights".into());
     }
     let allow_local = std::env::var_os("IXO_UPDATE_MANIFEST_URL").is_some();
@@ -1772,6 +1775,8 @@ fn apply_delta_update(pending: &PendingUpdate, stage: &Path) -> Result<bool, Str
             .map(|r| format!("'{}'", r.replace('/', "\\").replace('\'', "''")))
             .collect::<Vec<_>>()
             .join(",");
+        // Program Files installs need administrator rights to change their files.
+        let elevate = !dir_is_writable(&install_dir);
         let ps = format!(
             "$ErrorActionPreference = 'Stop'\r\n\
              for ($i = 0; $i -lt 100; $i++) {{ if (-not (Get-Process -Id {pid} -ErrorAction SilentlyContinue)) {{ break }}; Start-Sleep -Milliseconds 200 }}\r\n\
@@ -1798,7 +1803,13 @@ fn apply_delta_update(pending: &PendingUpdate, stage: &Path) -> Result<bool, Str
                Remove-Item -Force '{meta}' -ErrorAction SilentlyContinue\r\n\
              }}\r\n\
              Remove-Item -Recurse -Force $stage, $backup -ErrorAction SilentlyContinue\r\n\
-             Start-Process -FilePath $exe -WorkingDirectory $dest\r\n",
+             {relaunch}",
+            relaunch = if elevate {
+                // The elevated helper must not start Ixo: it would run as administrator.
+                String::new()
+            } else {
+                "Start-Process -FilePath $exe -WorkingDirectory $dest\r\n".to_string()
+            },
             stage = ps_escape(stage),
             dest = ps_escape(&install_dir),
             backup = ps_escape(&backup),
@@ -1809,6 +1820,33 @@ fn apply_delta_update(pending: &PendingUpdate, stage: &Path) -> Result<bool, Str
         );
         let helper = updates_dir().join("apply_small_update.ps1");
         fs::write(&helper, ps).map_err(|e| format!("Failed creating update script: {e}"))?;
+        let helper = if elevate {
+            // Runs as the user: waits for Ixo to close, asks Windows once for administrator
+            // rights to run the helper above, then starts Ixo again as the user. If the prompt
+            // is declined, nothing changes and the update is offered again later.
+            let launcher = format!(
+                "for ($i = 0; $i -lt 100; $i++) {{ if (-not (Get-Process -Id {pid} -ErrorAction SilentlyContinue)) {{ break }}; Start-Sleep -Milliseconds 200 }}\r\n\
+                 $h = '{helper}'\r\n\
+                 try {{\r\n\
+                   Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"' + $h + '\"')\r\n\
+                 }} catch {{\r\n\
+                   Remove-Item -Recurse -Force '{stage}' -ErrorAction SilentlyContinue\r\n\
+                   Remove-Item -Force '{meta}' -ErrorAction SilentlyContinue\r\n\
+                 }}\r\n\
+                 Start-Process -FilePath '{exe}' -WorkingDirectory '{dest}'\r\n",
+                helper = ps_escape(&helper),
+                stage = ps_escape(stage),
+                meta = ps_escape(&meta),
+                exe = ps_escape(&exe),
+                dest = ps_escape(&install_dir),
+            );
+            let launcher_path = updates_dir().join("run_small_update.ps1");
+            fs::write(&launcher_path, launcher)
+                .map_err(|e| format!("Failed creating update script: {e}"))?;
+            launcher_path
+        } else {
+            helper
+        };
         Command::new("powershell.exe")
             .args(["-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File"])
             .arg(&helper)
