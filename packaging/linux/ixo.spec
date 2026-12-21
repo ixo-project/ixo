@@ -1,5 +1,8 @@
 %global debug_package %{nil}
 %define _build_id_links none
+# Keep the bundle byte-for-byte: stripping changed libcef.so and friends, so small in-app
+# updates (which check every Chromium file against the release list) never matched.
+%global __os_install_post %{nil}
 
 Name:           ixo
 Version:        %{version}

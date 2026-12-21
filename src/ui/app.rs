@@ -3242,7 +3242,13 @@ impl IxoApp {
             .name("ixo-mem-reclaim".to_string())
             .spawn(move || {
                 crate::engine::reclaim_browser_memory(port, &exclude_urls, include_foreground_gc);
-                crate::engine::trim_os_working_sets();
+                // Swap pages out only while Ixo is in the background (minimized or unfocused
+                // for a while); while it is in use that made every click wait on swap.
+                if include_foreground_gc {
+                    crate::engine::trim_os_working_sets_in_background();
+                } else {
+                    crate::engine::trim_os_working_sets();
+                }
                 flag.store(false, Ordering::Release);
             });
     }

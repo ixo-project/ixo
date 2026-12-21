@@ -1542,11 +1542,16 @@ const DELTA_PLATFORM: &str = "linux-x86_64";
 const DELTA_PLATFORM: &str = "";
 
 /// Install types whose folder holds exactly the bundle files, so single files can be swapped.
-/// System packages (.deb/.rpm), the AppImage and the macOS app bundle keep full updates.
+/// An .rpm install in /opt/ixo is swapped with one administrator prompt (pkexec); the rpm
+/// database keeps the old version until the next full package. The .deb, the AppImage and
+/// the macOS app bundle keep full updates.
 fn supports_delta(kind: InstallKind) -> bool {
     matches!(
         kind,
-        InstallKind::WindowsInstaller | InstallKind::WindowsPortable | InstallKind::LinuxUserTarball
+        InstallKind::WindowsInstaller
+            | InstallKind::WindowsPortable
+            | InstallKind::LinuxUserTarball
+            | InstallKind::LinuxRpm
     )
 }
 
@@ -1600,6 +1605,20 @@ fn current_install_dir() -> Result<PathBuf, String> {
         .parent()
         .map(|p| p.to_path_buf())
         .ok_or_else(|| "Cannot find the install folder".to_string())
+}
+
+/// An .rpm install is owned by root; its files are swapped by a helper that pkexec runs after
+/// one administrator prompt, the same prompt the full package update asks for.
+fn linux_can_elevate(kind: InstallKind) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        kind == InstallKind::LinuxRpm && command_exists("pkexec")
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = kind;
+        false
+    }
 }
 
 fn dir_is_writable(dir: &Path) -> bool {
@@ -1710,7 +1729,10 @@ fn download_delta_update(
     // An install for all users (Program Files) is not writable as the user. On Windows the
     // files are then swapped by an elevated helper after one UAC prompt, the same prompt the
     // full installer would show, so the small update still applies.
-    if cfg!(not(target_os = "windows")) && !dir_is_writable(&install_dir) {
+    if cfg!(not(target_os = "windows"))
+        && !dir_is_writable(&install_dir)
+        && !linux_can_elevate(info.install_kind)
+    {
         return Err("the install folder needs administrator rights".into());
     }
     let allow_local = std::env::var_os("IXO_UPDATE_MANIFEST_URL").is_some();
@@ -1859,6 +1881,9 @@ fn apply_delta_update(pending: &PendingUpdate, stage: &Path) -> Result<bool, Str
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::fs::PermissionsExt;
+        // /opt/ixo of an .rpm install belongs to root: the copy runs through pkexec, the
+        // files stay root's, and Ixo is started again as the user, never as root.
+        let elevate = !dir_is_writable(&install_dir);
         let list = rels
             .iter()
             .map(|r| sh_single_quote(r))
@@ -1876,14 +1901,24 @@ fn apply_delta_update(pending: &PendingUpdate, stage: &Path) -> Result<bool, Str
                mkdir -p \"$BACKUP/$(dirname \"$f\")\" \"$DEST/$(dirname \"$f\")\" || {{ ok=0; break; }}\n\
                if [ -e \"$DEST/$f\" ]; then cp -p \"$DEST/$f\" \"$BACKUP/$f\" || {{ ok=0; break; }}; fi\n\
                DONE+=(\"$f\")\n\
-               cp -p \"$STAGE/$f\" \"$DEST/$f.ixo-new\" && mv -f \"$DEST/$f.ixo-new\" \"$DEST/$f\" || {{ ok=0; break; }}\n\
+               cp --preserve=mode,timestamps \"$STAGE/$f\" \"$DEST/$f.ixo-new\" && {own}mv -f \"$DEST/$f.ixo-new\" \"$DEST/$f\" || {{ ok=0; break; }}\n\
              done\n\
              if [ \"$ok\" != 1 ]; then\n\
                for f in \"${{DONE[@]}}\"; do [ -e \"$BACKUP/$f\" ] && cp -p \"$BACKUP/$f\" \"$DEST/$f\"; rm -f \"$DEST/$f.ixo-new\"; done\n\
                touch {marker}; rm -f {meta}\n\
              fi\n\
              rm -rf \"$STAGE\" \"$BACKUP\"\n\
-             nohup \"$EXE\" >/dev/null 2>&1 &\n",
+             {relaunch}",
+            own = if elevate {
+                "chown root:root \"$DEST/$f.ixo-new\" && "
+            } else {
+                ""
+            },
+            relaunch = if elevate {
+                ""
+            } else {
+                "nohup \"$EXE\" >/dev/null 2>&1 &\n"
+            },
             stage = sh_single_quote(&stage.to_string_lossy()),
             dest = sh_single_quote(&install_dir.to_string_lossy()),
             backup = sh_single_quote(&backup.to_string_lossy()),
@@ -1894,6 +1929,30 @@ fn apply_delta_update(pending: &PendingUpdate, stage: &Path) -> Result<bool, Str
         let helper = updates_dir().join("apply_small_update.sh");
         fs::write(&helper, script).map_err(|e| format!("Failed writing update helper: {e}"))?;
         let _ = fs::set_permissions(&helper, fs::Permissions::from_mode(0o700));
+        let helper = if elevate {
+            // Runs as the user: waits for Ixo to close, asks once for administrator rights to
+            // run the helper above, then starts Ixo again as the user. If the prompt is
+            // declined, nothing changes and the update is offered again later.
+            let launcher = format!(
+                "#!/usr/bin/env bash\n\
+                 for _ in $(seq 1 100); do kill -0 {pid} 2>/dev/null || break; sleep 0.2; done\n\
+                 if ! pkexec /bin/bash {helper}; then\n\
+                   rm -rf {stage}; rm -f {meta}\n\
+                 fi\n\
+                 nohup {exe} >/dev/null 2>&1 &\n",
+                helper = sh_single_quote(&helper.to_string_lossy()),
+                stage = sh_single_quote(&stage.to_string_lossy()),
+                meta = sh_single_quote(&meta.to_string_lossy()),
+                exe = sh_single_quote(&exe.to_string_lossy()),
+            );
+            let launcher_path = updates_dir().join("run_small_update.sh");
+            fs::write(&launcher_path, launcher)
+                .map_err(|e| format!("Failed writing update helper: {e}"))?;
+            let _ = fs::set_permissions(&launcher_path, fs::Permissions::from_mode(0o700));
+            launcher_path
+        } else {
+            helper
+        };
         Command::new("bash")
             .arg(&helper)
             .stdin(Stdio::null())
