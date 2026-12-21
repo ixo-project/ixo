@@ -946,6 +946,14 @@ impl IxoApp {
                 let _ = self.config.save();
                 Task::none()
             }
+            Message::SettingScrollSpeed(speed) => {
+                let rounded = (speed * 10.0).round() / 10.0;
+                let clamped = crate::config::clamp_scroll_speed(rounded);
+                self.config.performance.scroll_speed = clamped;
+                crate::ui::viewport::set_scroll_speed(clamped);
+                let _ = self.config.save();
+                Task::none()
+            }
             Message::SettingHibernateInactiveNow => {
                 let active_id = self.tabs.active_tab_id;
                 let split_id = self.split_tab_id;

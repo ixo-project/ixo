@@ -522,6 +522,7 @@ pub enum Message {
     SettingHardwareAcceleration(bool),
     SettingZeroCopyGpu(bool),
     SettingSmoothScrolling(bool),
+    SettingScrollSpeed(f32),
     SettingEcoMode(bool),
     SettingAutoEcoOnBattery(bool),
     SettingNeverHibernateInputChanged(String),
@@ -1476,6 +1477,7 @@ impl IxoApp {
         crate::engine::set_min_font_size(config.appearance.min_font_size);
         crate::engine::set_website_color_scheme(&config.appearance.website_color_scheme);
         crate::ui::viewport::set_smooth_scroll_enabled(config.performance.smooth_scrolling);
+        crate::ui::viewport::set_scroll_speed(config.performance.scroll_speed);
 
         let wp_custom_previews = HashMap::new();
         let init_icons = CachedIcons::new(

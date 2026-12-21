@@ -283,12 +283,41 @@ pub struct PerformanceConfig {
     pub zero_copy_gpu: bool,
     #[serde(default = "default_true")]
     pub smooth_scrolling: bool,
+    #[serde(
+        default = "default_scroll_speed",
+        deserialize_with = "deserialize_scroll_speed"
+    )]
+    pub scroll_speed: f32,
     #[serde(default)]
     pub eco_mode: bool,
     #[serde(default = "default_true")]
     pub auto_eco_on_battery: bool,
     #[serde(default)]
     pub never_hibernate_hosts: Vec<String>,
+}
+
+pub const SCROLL_SPEED_MIN: f32 = 0.5;
+pub const SCROLL_SPEED_MAX: f32 = 2.0;
+pub const SCROLL_SPEED_DEFAULT: f32 = 1.0;
+
+pub fn clamp_scroll_speed(speed: f32) -> f32 {
+    if !speed.is_finite() {
+        SCROLL_SPEED_DEFAULT
+    } else {
+        speed.clamp(SCROLL_SPEED_MIN, SCROLL_SPEED_MAX)
+    }
+}
+
+fn default_scroll_speed() -> f32 {
+    SCROLL_SPEED_DEFAULT
+}
+
+fn deserialize_scroll_speed<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = f32::deserialize(deserializer)?;
+    Ok(clamp_scroll_speed(value))
 }
 
 fn default_max_active_tabs() -> usize {
@@ -309,6 +338,7 @@ impl Default for PerformanceConfig {
             hardware_acceleration: true,
             zero_copy_gpu: true,
             smooth_scrolling: true,
+            scroll_speed: default_scroll_speed(),
             eco_mode: false,
             auto_eco_on_battery: true,
             never_hibernate_hosts: Vec::new(),
@@ -853,6 +883,42 @@ mod tests {
         assert_eq!(parsed.general.homepage, "ixo://start");
         assert_eq!(parsed.performance.max_active_tabs, 5);
         assert_eq!(parsed.performance.hibernate_after_minutes, 3);
+        assert_eq!(parsed.performance.scroll_speed, SCROLL_SPEED_DEFAULT);
         assert_eq!(parsed.appearance.theme, "dark");
+    }
+
+    #[test]
+    fn test_scroll_speed_roundtrip_and_clamping() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.performance.scroll_speed, 1.0);
+
+        cfg.performance.scroll_speed = 1.4;
+        let toml_str = toml::to_string_pretty(&cfg).expect("Failed to serialize config");
+        let parsed: Config = toml::from_str(&toml_str).expect("Failed to deserialize config");
+        assert!((parsed.performance.scroll_speed - 1.4).abs() < 1e-6);
+
+        let too_low: Config = toml::from_str(
+            r#"
+            [performance]
+            scroll_speed = 0.1
+            "#,
+        )
+        .expect("Failed to parse low scroll_speed");
+        assert_eq!(too_low.performance.scroll_speed, SCROLL_SPEED_MIN);
+
+        let too_high: Config = toml::from_str(
+            r#"
+            [performance]
+            scroll_speed = 5.0
+            "#,
+        )
+        .expect("Failed to parse high scroll_speed");
+        assert_eq!(too_high.performance.scroll_speed, SCROLL_SPEED_MAX);
+
+        assert_eq!(clamp_scroll_speed(f32::NAN), SCROLL_SPEED_DEFAULT);
+        assert_eq!(clamp_scroll_speed(f32::INFINITY), SCROLL_SPEED_DEFAULT);
+        assert_eq!(clamp_scroll_speed(-1.0), SCROLL_SPEED_MIN);
+        assert_eq!(clamp_scroll_speed(3.5), SCROLL_SPEED_MAX);
+        assert_eq!(clamp_scroll_speed(1.2), 1.2);
     }
 }

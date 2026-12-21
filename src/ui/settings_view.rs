@@ -1,6 +1,6 @@
 use iced::widget::{
-    button, checkbox, column, container, image, radio, row, scrollable, stack, text, text_input,
-    toggler, Space,
+    button, checkbox, column, container, image, radio, row, scrollable, slider, stack, text,
+    text_input, toggler, Space,
 };
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length};
 
@@ -446,7 +446,7 @@ impl IxoApp {
             ),
             (
                 "Tabs & Browsing — Layout, Hover Preview, Split View, Hibernation, Containers",
-                "horizontal vertical compact zen sidebar hover preview ctrl tab mru middle click mute hibernate memory hardware acceleration smooth scrolling containers",
+                "horizontal vertical compact zen sidebar hover preview ctrl tab mru middle click mute hibernate memory hardware acceleration smooth scrolling scroll speed trackpad sensitivity containers",
                 SettingsCategory::TabsBrowsing,
             ),
             (
@@ -2852,6 +2852,75 @@ impl IxoApp {
                         self.config.performance.smooth_scrolling,
                         Message::SettingSmoothScrolling,
                     ),
+                    {
+                        let speed = crate::config::clamp_scroll_speed(
+                            self.config.performance.scroll_speed,
+                        );
+                        let is_modified =
+                            (speed - crate::config::SCROLL_SPEED_DEFAULT).abs() > 0.01;
+                        let mut ctl = row![
+                            slider(
+                                crate::config::SCROLL_SPEED_MIN..=crate::config::SCROLL_SPEED_MAX,
+                                speed,
+                                Message::SettingScrollSpeed,
+                            )
+                            .step(0.1_f32)
+                            .width(160)
+                            .style(move |_, status| slider::Style {
+                                rail: slider::Rail {
+                                    backgrounds: (
+                                        Background::Color(accent),
+                                        Background::Color(p.border_strong),
+                                    ),
+                                    width: 4.0,
+                                    border: Border {
+                                        radius: 2.0.into(),
+                                        ..Border::default()
+                                    },
+                                },
+                                handle: slider::Handle {
+                                    shape: slider::HandleShape::Circle { radius: 7.0 },
+                                    background: Background::Color(match status {
+                                        slider::Status::Hovered | slider::Status::Dragged => accent,
+                                        _ => p.text,
+                                    }),
+                                    border_width: 1.5,
+                                    border_color: p.surface,
+                                },
+                            }),
+                            text(format!("{speed:.1}×"))
+                                .size(13)
+                                .color(p.text)
+                                .width(Length::Fixed(36.0)),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center);
+
+                        if is_modified {
+                            ctl = ctl.push(
+                                button(text("Reset").size(11.5).color(p.text_muted))
+                                    .on_press(Message::SettingScrollSpeed(
+                                        crate::config::SCROLL_SPEED_DEFAULT,
+                                    ))
+                                    .padding([3, 8])
+                                    .style(subtle_btn_style(p, 6.0)),
+                            );
+                        }
+
+                        row![
+                            column![
+                                text("Scroll & Trackpad Speed").size(13).color(p.text),
+                                text("Adjusts mouse wheel and trackpad scroll sensitivity (0.5× – 2.0×).")
+                                    .size(11.5)
+                                    .color(p.text_muted),
+                            ]
+                            .spacing(2),
+                            Space::new().width(Length::Fill),
+                            ctl,
+                        ]
+                        .spacing(12)
+                        .align_y(Alignment::Center)
+                    },
                     {
                         let mut nh_col = column![
                             text("Never Hibernate Sites").size(13).color(p.text),

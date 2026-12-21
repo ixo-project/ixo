@@ -97,6 +97,8 @@ impl UniformBytes {
 static WORKSPACE_SLIDE_PX: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static SMOOTH_SCROLL_ENABLED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(true);
+static SCROLL_SPEED_BITS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(1.0_f32.to_bits());
 
 #[inline]
 pub fn set_smooth_scroll_enabled(enabled: bool) {
@@ -108,7 +110,24 @@ fn smooth_scroll_enabled() -> bool {
     SMOOTH_SCROLL_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+#[inline]
+pub fn set_scroll_speed(speed: f32) {
+    let clamped = crate::config::clamp_scroll_speed(speed);
+    SCROLL_SPEED_BITS.store(clamped.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+#[inline]
+pub fn scroll_speed() -> f32 {
+    let raw = f32::from_bits(SCROLL_SPEED_BITS.load(std::sync::atomic::Ordering::Relaxed));
+    crate::config::clamp_scroll_speed(raw)
+}
+
 const WHEEL_NOTCH_PX: f32 = 96.0;
+
+#[inline]
+fn wheel_notch_px_with_speed(speed: f32) -> f32 {
+    WHEEL_NOTCH_PX * crate::config::clamp_scroll_speed(speed)
+}
 const SMOOTH_SCROLL_TAU_SECS: f32 = 0.068;
 const SMOOTH_SCROLL_MAX_REM: f32 = 1800.0;
 const SMOOTH_SCROLL_SETTLE_PX: f32 = 0.35;
@@ -134,8 +153,15 @@ fn scale_trackpad_pixels_for_os(px: f32, py: f32, is_linux: bool) -> (f32, f32) 
 }
 
 #[inline]
+fn scale_trackpad_pixels_with_speed(px: f32, py: f32, is_linux: bool, speed: f32) -> (f32, f32) {
+    let (sx, sy) = scale_trackpad_pixels_for_os(px, py, is_linux);
+    let mult = crate::config::clamp_scroll_speed(speed);
+    (sx * mult, sy * mult)
+}
+
+#[inline]
 fn scale_trackpad_pixels(px: f32, py: f32) -> (f32, f32) {
-    scale_trackpad_pixels_for_os(px, py, cfg!(target_os = "linux"))
+    scale_trackpad_pixels_with_speed(px, py, cfg!(target_os = "linux"), scroll_speed())
 }
 
 /// Advances a frame-rate-independent exponential smooth-scroll axis by `dt_secs`,
@@ -1803,8 +1829,9 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                             mouse::ScrollDelta::Lines { x: lx, y: ly } => {
                                 state.pixel_rem_x = 0.0;
                                 state.pixel_rem_y = 0.0;
-                                let fx = lx * WHEEL_NOTCH_PX;
-                                let fy = ly * WHEEL_NOTCH_PX;
+                                let notch_px = wheel_notch_px_with_speed(scroll_speed());
+                                let fx = lx * notch_px;
+                                let fy = ly * notch_px;
                                 if !smooth_scroll_enabled() {
                                     let dx = fx.round() as i32;
                                     let dy = fy.round() as i32;
@@ -2653,5 +2680,46 @@ mod tests {
 
         // Non-Linux platforms keep native 1:1 calibrated pixel deltas.
         assert_eq!(scale_trackpad_pixels_for_os(3.5, -14.0, false), (3.5, -14.0));
+    }
+
+    #[test]
+    fn test_scroll_speed_scaling_and_clamping() {
+        // 1.0x matches the exact baseline for both trackpad and wheel notches.
+        assert_eq!(
+            scale_trackpad_pixels_with_speed(0.0, -2.0, true, 1.0),
+            scale_trackpad_pixels_for_os(0.0, -2.0, true)
+        );
+        assert!((wheel_notch_px_with_speed(1.0) - WHEEL_NOTCH_PX).abs() < 1e-5);
+
+        // 0.5x halves and 2.0x doubles both Linux smoothstep curve and wheel notches.
+        let (_, base_y) = scale_trackpad_pixels_for_os(0.0, -30.0, true);
+        let (_, half_y) = scale_trackpad_pixels_with_speed(0.0, -30.0, true, 0.5);
+        let (_, double_y) = scale_trackpad_pixels_with_speed(0.0, -30.0, true, 2.0);
+        assert!((half_y - base_y * 0.5).abs() < 1e-3);
+        assert!((double_y - base_y * 2.0).abs() < 1e-3);
+
+        assert!((wheel_notch_px_with_speed(0.5) - WHEEL_NOTCH_PX * 0.5).abs() < 1e-4);
+        assert!((wheel_notch_px_with_speed(2.0) - WHEEL_NOTCH_PX * 2.0).abs() < 1e-4);
+
+        // Non-Linux trackpad scaling also multiplies by scroll_speed.
+        assert_eq!(
+            scale_trackpad_pixels_with_speed(4.0, -10.0, false, 1.5),
+            (6.0, -15.0)
+        );
+
+        // Out-of-range and non-finite speeds are clamped cleanly.
+        assert!((wheel_notch_px_with_speed(0.1) - WHEEL_NOTCH_PX * 0.5).abs() < 1e-4);
+        assert!((wheel_notch_px_with_speed(5.0) - WHEEL_NOTCH_PX * 2.0).abs() < 1e-4);
+        assert!((wheel_notch_px_with_speed(f32::NAN) - WHEEL_NOTCH_PX).abs() < 1e-4);
+
+        // Atomic getter/setter clamps and stores values live.
+        set_scroll_speed(1.6);
+        assert!((scroll_speed() - 1.6).abs() < 1e-6);
+        set_scroll_speed(0.05);
+        assert_eq!(scroll_speed(), 0.5);
+        set_scroll_speed(9.0);
+        assert_eq!(scroll_speed(), 2.0);
+        set_scroll_speed(1.0);
+        assert_eq!(scroll_speed(), 1.0);
     }
 }
