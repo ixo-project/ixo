@@ -1500,6 +1500,7 @@ impl IxoApp {
                 self.download_menu_id = None;
                 if url == "ixo://settings" {
                     self.settings_is_default_browser = super::app::check_is_default_browser();
+                    self.detected_browsers = crate::browser::import::detect_installed_browsers();
                 } else if url == "ixo://extensions" {
                     self.extensions_list = crate::browser::extensions::ExtensionStore::snapshot();
                 }
@@ -1657,14 +1658,19 @@ impl IxoApp {
             Message::FileDialogPicked(super::app::FileDialogPurpose::ImportBookmarks, picked) => {
                 if let Some(path) = picked {
                     let now = chrono::Local::now().format("%Y-%m-%d").to_string();
-                    match self.bookmarks.import_html(&path, now) {
-                        Ok(n) => {
-                            self.settings_status_toast =
-                                Some(format!("Imported {} bookmark(s) from HTML.", n));
+                    match crate::browser::import::import_from_html_file(
+                        &mut self.bookmarks,
+                        &path,
+                        &now,
+                    ) {
+                        Ok(report) => {
+                            let msg = report.summary_message();
+                            self.import_result_banner = Some((false, msg.clone()));
+                            self.settings_status_toast = Some(msg);
                         }
-                        Err(_) => {
-                            self.settings_status_toast =
-                                Some("Failed to read bookmarks HTML file.".to_string());
+                        Err(err) => {
+                            self.import_result_banner = Some((true, err.clone()));
+                            self.settings_status_toast = Some(err);
                         }
                     }
                 }

@@ -28,6 +28,7 @@ impl IxoApp {
                     );
                 } else if cat == SettingsCategory::HomeStartup {
                     self.settings_is_default_browser = check_is_default_browser();
+                    self.detected_browsers = crate::browser::import::detect_installed_browsers();
                 }
                 Task::none()
             }
@@ -39,6 +40,30 @@ impl IxoApp {
                 let (is_def, toast) = make_default_browser();
                 self.settings_is_default_browser = is_def;
                 self.settings_status_toast = Some(toast);
+                Task::none()
+            }
+            Message::RefreshDetectedBrowsers => {
+                self.detected_browsers = crate::browser::import::detect_installed_browsers();
+                self.import_result_banner = None;
+                Task::none()
+            }
+            Message::ImportBookmarksFromBrowser(idx) => {
+                if let Some(browser) = self.detected_browsers.get(idx).cloned() {
+                    let now = chrono::Local::now().format("%Y-%m-%d").to_string();
+                    match crate::browser::import::import_from_detected_browser(
+                        &mut self.bookmarks,
+                        &browser,
+                        &now,
+                    ) {
+                        Ok(report) => {
+                            let summary = report.summary_message();
+                            self.import_result_banner = Some((false, summary));
+                        }
+                        Err(err) => {
+                            self.import_result_banner = Some((true, err));
+                        }
+                    }
+                }
                 Task::none()
             }
             Message::SettingRestoreSession(v) => {
@@ -66,6 +91,7 @@ impl IxoApp {
                 self.settings_category = SettingsCategory::HomeStartup;
                 if !on_settings {
                     self.settings_is_default_browser = check_is_default_browser();
+                    self.detected_browsers = crate::browser::import::detect_installed_browsers();
                     self.open_tab_with_url("ixo://settings");
                 }
                 if !self.update_status.is_busy() {

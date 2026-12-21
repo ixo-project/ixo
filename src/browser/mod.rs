@@ -1,7 +1,8 @@
 pub mod download_scan;
 pub mod extensions;
-pub mod local_scan;
 pub mod external_open;
+pub mod import;
+pub mod local_scan;
 pub mod navigation;
 pub mod reader;
 pub mod turbo_download;

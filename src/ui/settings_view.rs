@@ -415,8 +415,8 @@ impl IxoApp {
 
         let sections: &[(&str, &str, SettingsCategory)] = &[
             (
-                "Home & Startup — Updates, Default Browser, Startup, Homepage, Wallpaper, Shortcuts",
-                "update updates auto updater version release upgrade check restart default browser restore session bookmarks toolbar homepage new tab wallpaper logo search bar shortcuts rows recent activity",
+                "Home & Startup — Updates, Default Browser, Import Bookmarks, Startup, Homepage, Wallpaper",
+                "update updates auto updater version release upgrade check restart default browser import bookmarks migrate chrome chromium brave edge vivaldi firefox zen librewolf html restore session bookmarks toolbar homepage new tab wallpaper logo search bar shortcuts rows recent activity",
                 SettingsCategory::HomeStartup,
             ),
             (
@@ -760,6 +760,7 @@ impl IxoApp {
         let rows_val = self.config.startpage.shortcut_rows;
 
         let update_card = self.view_settings_updates_card(p, accent);
+        let import_card = self.view_settings_import_card(p, accent);
 
         let default_browser_row: Element<'_, Message> = if self.settings_is_default_browser {
             row![
@@ -805,6 +806,7 @@ impl IxoApp {
                     })
                     .into(),
             ),
+            import_card,
             self.settings_card(
                 "Startup",
                 column![
@@ -927,6 +929,107 @@ impl IxoApp {
         ]
         .spacing(14)
         .into()
+    }
+
+    fn view_settings_import_card(&self, p: UiPalette, accent: Color) -> Element<'_, Message> {
+        let mut body = column![
+            text("Bring your bookmarks from another browser or an HTML export file. Duplicates are skipped automatically.")
+                .size(12.5)
+                .color(p.text_muted),
+        ]
+        .spacing(10);
+
+        if self.detected_browsers.is_empty() {
+            body = body.push(
+                text("No other browser profiles detected automatically.")
+                    .size(12.5)
+                    .color(p.text_muted),
+            );
+        } else {
+            let mut grid = column![].spacing(8);
+            for chunk in self.detected_browsers.chunks(2) {
+                let mut r = row![].spacing(8);
+                for (offset, browser) in chunk.iter().enumerate() {
+                    // Find index in self.detected_browsers
+                    let idx = self
+                        .detected_browsers
+                        .iter()
+                        .position(|b| b.bookmarks_path == browser.bookmarks_path)
+                        .unwrap_or(offset);
+                    let kind_tag = match browser.kind {
+                        crate::browser::import::BrowserKind::Chromium => "Chromium",
+                        crate::browser::import::BrowserKind::Firefox => "Firefox",
+                    };
+                    let btn = button(
+                        row![
+                            column![
+                                text(format!("Import from {}", browser.display_name))
+                                    .size(12.5)
+                                    .color(p.text),
+                                text(kind_tag).size(11).color(p.text_muted),
+                            ]
+                            .spacing(2),
+                            Space::new().width(Length::Fill),
+                            text("Import").size(12).color(accent),
+                        ]
+                        .align_y(Alignment::Center),
+                    )
+                    .on_press(Message::ImportBookmarksFromBrowser(idx))
+                    .padding([9, 12])
+                    .width(Length::FillPortion(1))
+                    .style(subtle_btn_style(p, 8.0));
+                    r = r.push(btn);
+                }
+                if chunk.len() == 1 {
+                    r = r.push(Space::new().width(Length::FillPortion(1)));
+                }
+                grid = grid.push(r);
+            }
+            body = body.push(grid);
+        }
+
+        let actions = row![
+            button(text("Import HTML File...").size(12.5).color(p.text))
+                .on_press(Message::ImportBookmarksHtml)
+                .padding([8, 14])
+                .style(subtle_btn_style(p, 8.0)),
+            button(text("Rescan Browsers").size(12.5).color(p.text_muted))
+                .on_press(Message::RefreshDetectedBrowsers)
+                .padding([8, 12])
+                .style(subtle_btn_style(p, 8.0)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        body = body.push(actions);
+
+        if let Some((is_err, ref msg)) = self.import_result_banner {
+            let banner_color = if is_err {
+                Color::from_rgb8(0xef, 0x44, 0x44)
+            } else {
+                Color::from_rgb8(0x22, 0xc5, 0x5e)
+            };
+            let banner = container(text(msg.as_str()).size(12.5).color(banner_color))
+                .width(Length::Fill)
+                .padding([9, 12])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color {
+                        a: 0.12,
+                        ..banner_color
+                    })),
+                    border: Border {
+                        color: Color {
+                            a: 0.35,
+                            ..banner_color
+                        },
+                        width: 1.0,
+                        radius: 8.0.into(),
+                    },
+                    ..container::Style::default()
+                });
+            body = body.push(banner);
+        }
+
+        self.settings_card("Import Bookmarks", body.into())
     }
 
     fn view_settings_updates_card(&self, p: UiPalette, accent: Color) -> Element<'_, Message> {
