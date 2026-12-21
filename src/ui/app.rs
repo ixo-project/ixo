@@ -4061,6 +4061,14 @@ impl IxoApp {
             Message::WindowIdLoaded(id) => {
                 self.window_id = id;
                 if let Some(wid) = id {
+                    if self.window_maximized {
+                        // Restore the saved maximized state now that the window exists. Asking
+                        // for windowed mode first also makes sure the window is visible.
+                        return Task::batch([
+                            window::set_mode(wid, window::Mode::Windowed),
+                            window::maximize(wid, true),
+                        ]);
+                    }
                     return window::is_maximized(wid).map(Message::WindowMaximized);
                 }
                 Task::none()
