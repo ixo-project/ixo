@@ -1,14 +1,236 @@
 use iced::widget::{
     button, column, container, image, mouse_area, row, stack, text, text_input, Space,
 };
-use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length};
+use iced::{Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Radians};
 
 use crate::ui::app::{is_internal_page, Message, IxoApp, ACCENT, ACCENT_SOFT};
 use crate::ui::loading::CometProgressBar;
 use crate::ui::viewport::CefViewport;
 
 impl IxoApp {
+    fn view_private_startpage(&self) -> Element<'_, Message> {
+        let violet = Color::from_rgb(0.753, 0.518, 0.988); // #c084fc
+        let violet_border = Color::from_rgba(0.659, 0.333, 0.969, 0.36);
+        let text_primary = Color::from_rgb(0.961, 0.953, 1.0); // #f5f3ff
+        let text_muted = Color::from_rgb(0.678, 0.635, 0.773); // #ada2c5
+        let text_body = Color::from_rgb(0.847, 0.820, 0.910); // #d8d1e8
+        let card_bg = Color::from_rgba(0.086, 0.063, 0.149, 0.84);
+        let card_border = Color::from_rgba(0.659, 0.333, 0.969, 0.24);
+        let divider_col = Color::from_rgba(0.659, 0.333, 0.969, 0.18);
+
+        let shield_badge = container(
+            image(self.icons.shield.clone())
+                .width(Length::Fixed(26.0))
+                .height(Length::Fixed(26.0)),
+        )
+        .width(Length::Fixed(54.0))
+        .height(Length::Fixed(54.0))
+        .center_x(Length::Fixed(54.0))
+        .center_y(Length::Fixed(54.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color::from_rgba(
+                0.659, 0.333, 0.969, 0.16,
+            ))),
+            border: Border {
+                color: Color::from_rgba(0.753, 0.518, 0.988, 0.42),
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+        let incognito_pill = container(
+            text("Incognito")
+                .size(11.0)
+                .font(iced::Font {
+                    weight: iced::font::Weight::Semibold,
+                    ..iced::Font::DEFAULT
+                })
+                .color(violet),
+        )
+        .padding([3, 10])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color::from_rgba(
+                0.659, 0.333, 0.969, 0.16,
+            ))),
+            border: Border {
+                color: Color::from_rgba(0.753, 0.518, 0.988, 0.38),
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+        let hero = column![
+            row![
+                shield_badge,
+                column![
+                    row![
+                        text("Ixo Private")
+                            .size(30)
+                            .font(iced::Font {
+                                weight: iced::font::Weight::Bold,
+                                ..iced::Font::DEFAULT
+                            })
+                            .color(text_primary),
+                        incognito_pill,
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                    text("Browse without leaving a trace on this device.")
+                        .size(13.5)
+                        .color(text_muted),
+                ]
+                .spacing(4),
+            ]
+            .spacing(16)
+            .align_y(Alignment::Center),
+        ]
+        .align_x(Alignment::Center);
+
+        let search_input = text_input(
+            &format!(
+                "Search privately with {} or enter address",
+                self.active_search_engine_name()
+            ),
+            &self.startpage_query,
+        )
+        .on_input(Message::StartpageQueryChanged)
+        .on_submit(Message::StartpageSubmitted)
+        .padding([13, 10])
+        .size(14.5)
+        .width(Length::Fill)
+        .style(move |_, _| text_input::Style {
+            background: Background::Color(Color::TRANSPARENT),
+            border: Border::default(),
+            icon: text_muted,
+            placeholder: text_muted,
+            value: text_primary,
+            selection: Color::from_rgba(0.659, 0.333, 0.969, 0.30),
+        });
+
+        let omnibar = container(
+            row![
+                self.engine_visual(&self.config.general.search_engine, 20.0),
+                search_input,
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .padding([0, 20]),
+        )
+        .width(Length::Fixed(720.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color::from_rgba(
+                0.094, 0.067, 0.165, 0.94,
+            ))),
+            border: Border {
+                color: violet_border,
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+        let bullet = |label: &'static str| {
+            row![
+                text("•").size(13).color(violet),
+                text(label).size(13).color(text_body),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+        };
+
+        let left_col = column![
+            text("Ixo won't save")
+                .size(13.5)
+                .font(iced::Font {
+                    weight: iced::font::Weight::Semibold,
+                    ..iced::Font::DEFAULT
+                })
+                .color(violet),
+            Space::new().height(4),
+            bullet("Your browsing history"),
+            bullet("Cookies and site data"),
+            bullet("Form entries and passwords"),
+        ]
+        .spacing(7)
+        .width(Length::FillPortion(1));
+
+        let right_col = column![
+            text("Still visible to")
+                .size(13.5)
+                .font(iced::Font {
+                    weight: iced::font::Weight::Semibold,
+                    ..iced::Font::DEFAULT
+                })
+                .color(text_muted),
+            Space::new().height(4),
+            bullet("Websites you visit"),
+            bullet("Your employer or school"),
+            bullet("Your internet service provider"),
+        ]
+        .spacing(7)
+        .width(Length::FillPortion(1));
+
+        let v_divider = container(Space::new().width(Length::Fixed(1.0)).height(Length::Fixed(96.0)))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(divider_col)),
+                ..container::Style::default()
+            });
+
+        let info_card = container(
+            row![left_col, v_divider, right_col]
+                .spacing(24)
+                .align_y(Alignment::Center),
+        )
+        .padding([20, 26])
+        .width(Length::Fixed(720.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(card_bg)),
+            border: Border {
+                color: card_border,
+                width: 1.0,
+                radius: 16.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+        let center_col = column![
+            Space::new().height(Length::FillPortion(2)),
+            hero,
+            Space::new().height(26),
+            omnibar,
+            Space::new().height(24),
+            info_card,
+            Space::new().height(Length::FillPortion(3)),
+        ]
+        .align_x(Alignment::Center)
+        .width(Length::Fill);
+
+        let bg_gradient = Gradient::Linear(
+            iced::gradient::Linear::new(Radians(std::f32::consts::PI))
+                .add_stop(0.0, Color::from_rgb(0.043, 0.031, 0.078)) // #0b0814
+                .add_stop(0.45, Color::from_rgb(0.075, 0.051, 0.141)) // #130d24
+                .add_stop(1.0, Color::from_rgb(0.035, 0.027, 0.059)), // #09070f
+        );
+
+        mouse_area(
+            container(center_col)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Gradient(bg_gradient)),
+                    ..container::Style::default()
+                }),
+        )
+        .on_press(Message::CloseOverlays)
+        .into()
+    }
+
     pub(super) fn view_startpage(&self) -> Element<'_, Message> {
+        if crate::storage::is_private_mode() {
+            return self.view_private_startpage();
+        }
         let p = self.palette();
         let accent = self.ui_accent();
         let has_bg_img = self.wallpaper_handle.is_some();
@@ -234,70 +456,10 @@ impl IxoApp {
         if self.config.startpage.show_search {
             center_col = center_col.push(omnibar).push(Space::new().height(24));
         }
-        if crate::storage::is_private_mode() {
-            let priv_accent = if p.is_light {
-                Color::from_rgb(0.494, 0.133, 0.808)
-            } else {
-                Color::from_rgb(0.753, 0.518, 0.988)
-            };
-            let priv_bg = if p.is_light {
-                Color::from_rgba(0.965, 0.945, 1.0, 0.92)
-            } else {
-                Color::from_rgba(0.118, 0.082, 0.180, 0.86)
-            };
-            let priv_border = Color::from_rgba(0.659, 0.333, 0.969, 0.42);
-            let priv_sub = if p.is_light {
-                p.text_muted
-            } else {
-                Color::from_rgba(0.86, 0.82, 0.94, 0.88)
-            };
-            let private_banner = container(
-                row![
-                    container(
-                        text("Private")
-                            .size(11.0)
-                            .font(iced::Font {
-                                weight: iced::font::Weight::Semibold,
-                                ..iced::Font::DEFAULT
-                            })
-                            .color(priv_accent),
-                    )
-                    .padding([3, 9])
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(Color::from_rgba(
-                            0.659, 0.333, 0.969, 0.18,
-                        ))),
-                        border: Border {
-                            color: priv_border,
-                            width: 1.0,
-                            radius: 999.0.into(),
-                        },
-                        ..container::Style::default()
-                    }),
-                    text("Private browsing is active — history, cookies, and site data are cleared when this window closes.")
-                        .size(12.5)
-                        .color(priv_sub),
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center),
-            )
-            .padding([10, 16])
-            .width(Length::Fixed(740.0))
-            .style(move |_| container::Style {
-                background: Some(Background::Color(priv_bg)),
-                border: Border {
-                    color: priv_border,
-                    width: 1.0,
-                    radius: 12.0.into(),
-                },
-                ..container::Style::default()
-            });
-            center_col = center_col.push(private_banner).push(Space::new().height(18));
-        }
         if self.config.startpage.show_shortcuts {
             center_col = center_col.push(sc_grid);
         }
-        if !crate::storage::is_private_mode() && self.config.startpage.show_recent_activity {
+        if self.config.startpage.show_recent_activity {
             let mut recent_row = row![].spacing(12).align_y(Alignment::Center);
             let mut any_card = false;
             if self.config.startpage.recent_visited {

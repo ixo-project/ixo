@@ -1173,6 +1173,9 @@ fn fetch_local_devtools_url(target_url: &str) -> Option<String> {
 }
 
 pub(super) fn load_wallpaper_handle_for(key: &str) -> Option<image::Handle> {
+    if crate::storage::is_private_mode() {
+        return None;
+    }
     match key {
         "none" | "dark" | "obsidian" | "pure_black" => None,
         "bg1" | "wallpaper1" => Some(image::Handle::from_bytes(WALLPAPER_1_BYTES.to_vec())),
