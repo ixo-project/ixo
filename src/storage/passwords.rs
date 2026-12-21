@@ -97,9 +97,11 @@ impl PasswordStore {
         Self::default()
     }
 
-    pub fn save(&self) {
-        let path = Self::vault_path();
-        let tmp_path = data_dir().join("passwords.vault.json.tmp");
+    pub fn save_to_path_if_allowed(&self, path: &std::path::Path, is_private: bool) {
+        if is_private {
+            return;
+        }
+        let tmp_path = path.with_extension("json.tmp");
         let key = match vault::load_or_create_vault_key() {
             Ok(k) => k,
             Err(err) => {
@@ -121,11 +123,15 @@ impl PasswordStore {
                     use std::os::unix::fs::PermissionsExt;
                     let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
                 }
-                if fs::rename(&tmp_path, &path).is_err() {
+                if fs::rename(&tmp_path, path).is_err() {
                     let _ = fs::remove_file(&tmp_path);
                 }
             }
         }
+    }
+
+    pub fn save(&self) {
+        self.save_to_path_if_allowed(&Self::vault_path(), super::is_private_mode());
     }
 
     pub(crate) fn upsert_mem(

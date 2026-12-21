@@ -76,6 +76,13 @@ impl DownloadStore {
     }
 
     pub fn load() -> Self {
+        if super::is_private_mode() {
+            return Self {
+                entries: Vec::new(),
+                next_id: 1,
+                last_progress_save: None,
+            };
+        }
         let path = Self::file_path();
         if let Ok(content) = fs::read_to_string(&path) {
             if let Ok(mut entries) = serde_json::from_str::<Vec<DownloadEntry>>(&content) {
@@ -100,6 +107,9 @@ impl DownloadStore {
     }
 
     pub fn save(&self) {
+        if super::is_private_mode() {
+            return;
+        }
         let path = Self::file_path();
         let tmp = path.with_extension("json.tmp");
         if let Ok(json) = serde_json::to_string(&self.entries) {

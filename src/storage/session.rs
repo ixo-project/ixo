@@ -54,16 +54,22 @@ impl SessionState {
         }
     }
 
-    pub fn save(&self) {
-        let path = Self::file_path();
+    pub fn save_to_path_if_allowed(&self, path: &std::path::Path, is_private: bool) {
+        if is_private {
+            return;
+        }
         let tmp = path.with_extension("json.tmp");
         if let Ok(json) = serde_json::to_string_pretty(self) {
             if fs::write(&tmp, &json).is_ok() {
-                if fs::rename(&tmp, &path).is_err() {
-                    let _ = fs::write(&path, &json);
+                if fs::rename(&tmp, path).is_err() {
+                    let _ = fs::write(path, &json);
                     let _ = fs::remove_file(&tmp);
                 }
             }
         }
+    }
+
+    pub fn save(&self) {
+        self.save_to_path_if_allowed(&Self::file_path(), super::is_private_mode());
     }
 }

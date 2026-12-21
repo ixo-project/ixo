@@ -3129,6 +3129,12 @@ impl IxoApp {
             ),
             ("New Tab", "Open a new tab in current Space", "Ctrl+T", Message::NewTab),
             (
+                "New Private Window",
+                "Open an isolated private window",
+                "Ctrl+Shift+N",
+                Message::NewPrivateWindow,
+            ),
+            (
                 "Reopen Closed Tab",
                 "Restore last closed tab",
                 "Ctrl+Shift+T",

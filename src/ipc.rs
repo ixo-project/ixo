@@ -179,6 +179,22 @@ pub fn try_forward_url_to_running_instance(url: &str) -> bool {
     false
 }
 
+/// Returns `false` in private mode so private windows always open as isolated instances
+/// instead of forwarding to or hijacking the normal single-instance IPC socket.
+pub fn should_use_single_instance_ipc(is_private: bool) -> bool {
+    !is_private
+}
+
+/// Launches a new isolated Private / Incognito Ixo window (`ixo --private`).
+pub fn spawn_private_window() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe)
+            .arg("--private")
+            .no_console()
+            .spawn();
+    }
+}
+
 /// Attempt to wake and focus an already-running Ixo instance when launched with no URL.
 pub fn try_focus_running_instance() -> bool {
     try_forward_url_to_running_instance(FOCUS_WINDOW_SIGNAL)
@@ -334,6 +350,12 @@ mod tests {
         // Another program on a reused port, or a cut-off answer.
         assert!(!wait_for_ack(Cursor::new(b"HTTP/1.1 400 Bad Request\r\n".to_vec())));
         assert!(!wait_for_ack(Cursor::new(b"ixo".to_vec())));
+    }
+
+    #[test]
+    fn private_mode_bypasses_single_instance_ipc() {
+        assert!(!super::should_use_single_instance_ipc(true));
+        assert!(super::should_use_single_instance_ipc(false));
     }
 
     #[cfg(unix)]

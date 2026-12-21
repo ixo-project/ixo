@@ -1609,8 +1609,10 @@ impl IxoApp {
                 Task::none()
             }
             Message::DeletePassword(id) => {
-                self.passwords.remove(id);
-                self.pw_revealed_ids.remove(&id);
+                if !crate::storage::is_private_mode() {
+                    self.passwords.remove(id);
+                    self.pw_revealed_ids.remove(&id);
+                }
                 Task::none()
             }
             Message::ToggleAddPassword => {
@@ -1637,12 +1639,14 @@ impl IxoApp {
                 Task::none()
             }
             Message::ConfirmAddPassword => {
-                let o = self.pw_add_origin.trim().to_string();
-                let u = self.pw_add_user.trim().to_string();
-                let p = self.pw_add_pass.clone();
-                if !o.is_empty() && !u.is_empty() && !p.is_empty() {
-                    let now = chrono::Local::now().format("%Y-%m-%d").to_string();
-                    self.passwords.upsert(o, u, p, now);
+                if !crate::storage::is_private_mode() {
+                    let o = self.pw_add_origin.trim().to_string();
+                    let u = self.pw_add_user.trim().to_string();
+                    let p = self.pw_add_pass.clone();
+                    if !o.is_empty() && !u.is_empty() && !p.is_empty() {
+                        let now = chrono::Local::now().format("%Y-%m-%d").to_string();
+                        self.passwords.upsert(o, u, p, now);
+                    }
                 }
                 self.pw_adding = false;
                 Task::none()
@@ -1681,16 +1685,18 @@ impl IxoApp {
                 || rfd::FileDialog::new().add_filter("CSV", &["csv"]).pick_file(),
             ),
             Message::FileDialogPicked(super::app::FileDialogPurpose::ImportPasswords, picked) => {
-                if let Some(path) = picked {
-                    let now = chrono::Local::now().format("%Y-%m-%d").to_string();
-                    match self.passwords.import_csv(&path, now) {
-                        Ok(n) => {
-                            self.settings_status_toast =
-                                Some(format!("Imported {} password(s) into encrypted vault.", n));
-                        }
-                        Err(_) => {
-                            self.settings_status_toast =
-                                Some("Failed to read passwords CSV file.".to_string());
+                if !crate::storage::is_private_mode() {
+                    if let Some(path) = picked {
+                        let now = chrono::Local::now().format("%Y-%m-%d").to_string();
+                        match self.passwords.import_csv(&path, now) {
+                            Ok(n) => {
+                                self.settings_status_toast =
+                                    Some(format!("Imported {} password(s) into encrypted vault.", n));
+                            }
+                            Err(_) => {
+                                self.settings_status_toast =
+                                    Some("Failed to read passwords CSV file.".to_string());
+                            }
                         }
                     }
                 }
@@ -1737,9 +1743,11 @@ impl IxoApp {
             }
             Message::AcceptPasswordOffer => {
                 if let Some(offer) = self.pending_password_offer.take() {
-                    let now = chrono::Local::now().format("%Y-%m-%d").to_string();
-                    self.passwords
-                        .upsert(offer.origin, offer.username, offer.password, now);
+                    if !crate::storage::is_private_mode() {
+                        let now = chrono::Local::now().format("%Y-%m-%d").to_string();
+                        self.passwords
+                            .upsert(offer.origin, offer.username, offer.password, now);
+                    }
                 }
                 Task::none()
             }

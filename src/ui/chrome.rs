@@ -949,6 +949,39 @@ impl IxoApp {
         if let Some(pill) = update_pill {
             bar = bar.push(pill);
         }
+        if crate::storage::is_private_mode() {
+            let priv_text = if p.is_light {
+                Color::from_rgb(0.494, 0.133, 0.808) // #7e22ce
+            } else {
+                Color::from_rgb(0.753, 0.518, 0.988) // #c084fc
+            };
+            let priv_bg = if p.is_light {
+                Color::from_rgba(0.576, 0.200, 0.918, 0.12)
+            } else {
+                Color::from_rgba(0.659, 0.333, 0.969, 0.16)
+            };
+            let priv_border = Color::from_rgba(0.659, 0.333, 0.969, 0.45);
+            let priv_pill = container(
+                text("Private")
+                    .size(11.0)
+                    .font(iced::Font {
+                        weight: iced::font::Weight::Semibold,
+                        ..iced::Font::DEFAULT
+                    })
+                    .color(priv_text),
+            )
+            .padding([3, 9])
+            .style(move |_| container::Style {
+                background: Some(Background::Color(priv_bg)),
+                border: Border {
+                    color: priv_border,
+                    width: 1.0,
+                    radius: 999.0.into(),
+                },
+                ..container::Style::default()
+            });
+            bar = bar.push(priv_pill);
+        }
         bar = bar.push(Self::svg_btn(
             self.icons.menu.clone(),
             15.0,

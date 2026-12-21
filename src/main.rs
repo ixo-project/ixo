@@ -13,6 +13,17 @@ pub mod ui;
 use iced::{window, Size};
 use ui::IxoApp;
 
+fn has_private_flag_in_args<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter().any(|a| {
+        let s = a.as_ref().trim();
+        s == "--private" || s == "--incognito"
+    })
+}
+
 fn extract_cli_url() -> Option<String> {
     for arg in std::env::args().skip(1) {
         let a = arg.trim();
@@ -90,6 +101,16 @@ mod file_url_tests {
             "file://server/share/x.html"
         );
         assert_eq!(path_to_file_url(r"C:\dir\100%.html"), "file:///C:/dir/100%25.html");
+    }
+
+    #[test]
+    fn parses_private_cli_flag() {
+        assert!(super::has_private_flag_in_args(["--private"]));
+        assert!(super::has_private_flag_in_args(["https://example.com", "--private"]));
+        assert!(super::has_private_flag_in_args(["--incognito"]));
+        assert!(!super::has_private_flag_in_args(["https://example.com"]));
+        assert!(!super::has_private_flag_in_args(["--private-other"]));
+        assert!(!super::has_private_flag_in_args(std::iter::empty::<&str>()));
     }
 }
 
@@ -203,22 +224,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(engine::cdp_pipe::run_self_test());
     }
 
+    let is_private = has_private_flag_in_args(std::env::args().skip(1));
+    storage::set_private_mode(is_private);
+
     let cli_url = extract_cli_url();
     // Anchor working directory to the bundle directory after parsing any relative CLI paths,
     // so shortcuts with empty/System32 WorkingDir (e.g. pinned taskbar icons) work reliably.
     ensure_runtime_working_dir();
 
-    if let Some(ref url) = cli_url {
-        if ipc::try_forward_url_to_running_instance(url) {
+    if ipc::should_use_single_instance_ipc(is_private) {
+        if let Some(ref url) = cli_url {
+            if ipc::try_forward_url_to_running_instance(url) {
+                return Ok(());
+            }
+        } else if ipc::try_focus_running_instance() {
             return Ok(());
         }
-    } else if ipc::try_focus_running_instance() {
-        return Ok(());
     }
 
-    // Only the instance that opens its own window starts a fresh run log; a launch that just
-    // handed its URL to a running window must not wipe that window's log.
-    diag::init();
+    // Only the normal instance that opens its own window starts a fresh run log; a launch
+    // that handed its URL to a running window or a private window must not wipe that log.
+    if !is_private {
+        diag::init();
+    }
 
     println!(
         "Ixo v{} Initializing Chromium (CEF) + GPU (iced/wgpu)...",

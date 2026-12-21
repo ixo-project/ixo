@@ -1298,9 +1298,39 @@ fn resolve_cef_runtime_dir() -> Option<std::path::PathBuf> {
     None
 }
 
+static PRIVATE_PROFILE_DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+fn create_private_profile_dir() -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "ixo-private-{}-{}",
+        std::process::id(),
+        nanos
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut g) = PRIVATE_PROFILE_DIR.lock() {
+        *g = Some(dir.clone());
+    }
+    dir
+}
+
+fn active_cef_profile_dir() -> std::path::PathBuf {
+    if crate::storage::is_private_mode() {
+        if let Ok(g) = PRIVATE_PROFILE_DIR.lock() {
+            if let Some(ref dir) = *g {
+                return dir.clone();
+            }
+        }
+    }
+    crate::storage::data_dir().join("cef_profile")
+}
+
 pub fn apply_doh_preference_live(doh_mode: &str, custom_url: &str) {
     crate::ipc::set_curl_doh(doh_mode, custom_url);
-    let profile_dir = crate::storage::data_dir().join("cef_profile");
+    let profile_dir = active_cef_profile_dir();
     let _ = std::fs::create_dir_all(&profile_dir);
     let (mode, templates) = match doh_mode {
         "off" => ("off", ""),
@@ -1538,10 +1568,17 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
     };
     CDP_PORT.store(cdp, Ordering::Relaxed);
 
-    let profile_dir = crate::storage::data_dir().join("cef_profile");
+    let is_private = crate::storage::is_private_mode();
+    let profile_dir = if is_private {
+        create_private_profile_dir()
+    } else {
+        crate::storage::data_dir().join("cef_profile")
+    };
     let _ = std::fs::create_dir_all(&profile_dir);
     let cfg = crate::config::Config::load();
-    widevine::prepare_on_startup(&profile_dir, cfg.privacy.enable_drm);
+    if !is_private {
+        widevine::prepare_on_startup(&profile_dir, cfg.privacy.enable_drm);
+    }
     sync_chromium_doh_local_state(&profile_dir);
     disable_google_safe_browsing(&profile_dir);
     let profile_str = profile_dir.to_string_lossy().to_string();
@@ -1576,7 +1613,7 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
         settings.external_message_pump = 0;
     }
     settings.windowless_rendering_enabled = 1;
-    settings.persist_session_cookies = 1;
+    settings.persist_session_cookies = if is_private { 0 } else { 1 };
     settings.remote_debugging_port = cdp as i32;
     settings.background_color = 0xFF0E1117;
     settings.log_severity = if debug_media_enabled() {
@@ -1586,11 +1623,21 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
     };
     // Chromium's own log. Left unset it goes next to ixo.exe, which is not writable in
     // Program Files, so a failed start left no trace there.
-    let chromium_log = crate::storage::data_dir().join("chromium.log");
+    let chromium_log = if is_private {
+        profile_dir.join("chromium.log")
+    } else {
+        crate::storage::data_dir().join("chromium.log")
+    };
     let _ = std::fs::remove_file(&chromium_log);
     settings.log_file = CefString::from(chromium_log.to_string_lossy().as_ref());
     settings.root_cache_path = CefString::from(profile_str.as_str());
-    settings.cache_path = CefString::from(profile_str.as_str());
+    // In private mode, leave cache_path empty so CEF uses in-memory storage for cookies,
+    // cache, localStorage, and IndexedDB while keeping root_cache_path in an isolated temp dir.
+    settings.cache_path = if is_private {
+        CefString::default()
+    } else {
+        CefString::from(profile_str.as_str())
+    };
 
     #[cfg(not(target_os = "macos"))]
     if let Ok(exe) = std::env::current_exe() {
@@ -1812,6 +1859,11 @@ pub fn clear_all_cookies() {
 
 pub fn shutdown_cef() {
     cef::shutdown();
+    if let Ok(mut g) = PRIVATE_PROFILE_DIR.lock() {
+        if let Some(dir) = g.take() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }
 
 static CANCEL_DOWNLOAD_IDS: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();

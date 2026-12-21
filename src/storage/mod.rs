@@ -102,6 +102,31 @@ pub fn downloads_dir() -> PathBuf {
 
 static CUSTOM_DOWNLOADS_DIR: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 static ASK_WHERE_TO_SAVE: AtomicBool = AtomicBool::new(false);
+static PRIVATE_MODE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_private_mode(enabled: bool) {
+    PRIVATE_MODE.store(enabled, Ordering::Relaxed);
+}
+
+pub fn is_private_mode() -> bool {
+    PRIVATE_MODE.load(Ordering::Relaxed)
+}
+
+pub fn should_persist_session(is_private: bool, history_mode: &str) -> bool {
+    !is_private && history_mode != "never"
+}
+
+pub fn should_record_history(is_private: bool, history_mode: &str) -> bool {
+    !is_private && history_mode != "never"
+}
+
+pub fn should_offer_save_password(
+    is_private: bool,
+    ask_save_passwords: bool,
+    is_never: bool,
+) -> bool {
+    !is_private && ask_save_passwords && !is_never
+}
 
 pub fn set_custom_downloads_dir(dir: &str) {
     let lock = CUSTOM_DOWNLOADS_DIR.get_or_init(|| Mutex::new(None));
@@ -472,5 +497,87 @@ mod env_dir_tests {
         let abs = std::env::temp_dir();
         std::env::set_var("IXO_TEST_ENV_DIR_ABS", &abs);
         assert_eq!(env_abs_dir("IXO_TEST_ENV_DIR_ABS"), Some(abs));
+    }
+}
+
+#[cfg(test)]
+mod private_mode_storage_tests {
+    use super::*;
+
+    #[test]
+    fn private_mode_guards_block_history_session_and_password_prompts() {
+        assert!(!should_persist_session(true, "remember"));
+        assert!(!should_persist_session(true, "never"));
+        assert!(should_persist_session(false, "remember"));
+        assert!(!should_persist_session(false, "never"));
+
+        assert!(!should_record_history(true, "remember"));
+        assert!(should_record_history(false, "remember"));
+        assert!(!should_record_history(false, "never"));
+
+        assert!(!should_offer_save_password(true, true, false));
+        assert!(should_offer_save_password(false, true, false));
+        assert!(!should_offer_save_password(false, false, false));
+        assert!(!should_offer_save_password(false, true, true));
+    }
+
+    #[test]
+    fn private_mode_session_save_does_not_write_file() {
+        let dir = std::env::temp_dir().join(format!("ixo_priv_sess_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.json");
+
+        let state = SessionState {
+            tabs: vec![SessionTab {
+                url: "https://example.com".into(),
+                title: "Example".into(),
+                is_pinned: false,
+                workspace_id: crate::tab::default_workspace_id(),
+            }],
+            closed_tabs: vec!["https://closed.example".into()],
+            ..SessionState::default()
+        };
+
+        state.save_to_path_if_allowed(&path, true);
+        assert!(!path.exists(), "private mode must never write session.json");
+
+        state.save_to_path_if_allowed(&path, false);
+        assert!(path.exists(), "normal mode should write session.json");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn in_memory_history_store_has_no_db_path() {
+        let mut store = HistoryStore::in_memory();
+        store.record(
+            "Example".into(),
+            "https://example.com".into(),
+            "12:00".into(),
+            "Today".into(),
+        );
+        assert_eq!(store.entries.len(), 1);
+        store.save();
+    }
+
+    #[test]
+    fn private_mode_password_save_does_not_write_vault() {
+        let dir = std::env::temp_dir().join(format!("ixo_priv_pw_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("passwords.vault.json");
+
+        let mut store = PasswordStore::default();
+        store.upsert_mem(
+            "https://example.com".into(),
+            "alice".into(),
+            "secret".into(),
+            "2026-12-21".into(),
+        );
+        store.save_to_path_if_allowed(&path, true);
+        assert!(!path.exists(), "private mode must never write passwords vault");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

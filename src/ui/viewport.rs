@@ -1998,6 +1998,7 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                                 | keyboard::key::Code::KeyH
                                 | keyboard::key::Code::KeyI
                                 | keyboard::key::Code::KeyM
+                                | keyboard::key::Code::KeyN
                                 | keyboard::key::Code::KeyT
                         )
                     ))

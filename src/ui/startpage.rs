@@ -234,10 +234,70 @@ impl IxoApp {
         if self.config.startpage.show_search {
             center_col = center_col.push(omnibar).push(Space::new().height(24));
         }
+        if crate::storage::is_private_mode() {
+            let priv_accent = if p.is_light {
+                Color::from_rgb(0.494, 0.133, 0.808)
+            } else {
+                Color::from_rgb(0.753, 0.518, 0.988)
+            };
+            let priv_bg = if p.is_light {
+                Color::from_rgba(0.965, 0.945, 1.0, 0.92)
+            } else {
+                Color::from_rgba(0.118, 0.082, 0.180, 0.86)
+            };
+            let priv_border = Color::from_rgba(0.659, 0.333, 0.969, 0.42);
+            let priv_sub = if p.is_light {
+                p.text_muted
+            } else {
+                Color::from_rgba(0.86, 0.82, 0.94, 0.88)
+            };
+            let private_banner = container(
+                row![
+                    container(
+                        text("Private")
+                            .size(11.0)
+                            .font(iced::Font {
+                                weight: iced::font::Weight::Semibold,
+                                ..iced::Font::DEFAULT
+                            })
+                            .color(priv_accent),
+                    )
+                    .padding([3, 9])
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba(
+                            0.659, 0.333, 0.969, 0.18,
+                        ))),
+                        border: Border {
+                            color: priv_border,
+                            width: 1.0,
+                            radius: 999.0.into(),
+                        },
+                        ..container::Style::default()
+                    }),
+                    text("Private browsing is active — history, cookies, and site data are cleared when this window closes.")
+                        .size(12.5)
+                        .color(priv_sub),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            )
+            .padding([10, 16])
+            .width(Length::Fixed(740.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(priv_bg)),
+                border: Border {
+                    color: priv_border,
+                    width: 1.0,
+                    radius: 12.0.into(),
+                },
+                ..container::Style::default()
+            });
+            center_col = center_col.push(private_banner).push(Space::new().height(18));
+        }
         if self.config.startpage.show_shortcuts {
             center_col = center_col.push(sc_grid);
         }
-        if self.config.startpage.show_recent_activity {
+        if !crate::storage::is_private_mode() && self.config.startpage.show_recent_activity {
             let mut recent_row = row![].spacing(12).align_y(Alignment::Center);
             let mut any_card = false;
             if self.config.startpage.recent_visited {

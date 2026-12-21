@@ -30,7 +30,17 @@ impl HistoryStore {
         data_dir().join("history.json")
     }
 
+    pub fn in_memory() -> Self {
+        Self {
+            entries: Vec::new(),
+            db_path: None,
+        }
+    }
+
     pub fn load() -> Self {
+        if super::is_private_mode() {
+            return Self::in_memory();
+        }
         Self::load_from_path(db::default_db_path(), Some(Self::legacy_file_path()))
     }
 
@@ -111,6 +121,9 @@ impl HistoryStore {
     }
 
     pub fn save(&self) {
+        if super::is_private_mode() {
+            return;
+        }
         let Some(path) = self.db_path.clone() else {
             return;
         };
@@ -130,6 +143,9 @@ impl HistoryStore {
     }
 
     pub fn record(&mut self, title: String, url: String, visited_at: String, visited_date: String) {
+        if super::is_private_mode() {
+            return;
+        }
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             return;
         }
@@ -162,6 +178,9 @@ impl HistoryStore {
     }
 
     pub fn update_title_for_url(&mut self, url: &str, title: &str) {
+        if super::is_private_mode() {
+            return;
+        }
         if let Some(entry) = self.entries.iter_mut().find(|e| e.url == url) {
             entry.title = title.to_string();
             self.save();

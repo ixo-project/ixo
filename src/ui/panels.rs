@@ -2564,6 +2564,11 @@ impl IxoApp {
         col = col
             .push(row_btn("Command Palette", "Ctrl+K", Message::OpenCommandPalette))
             .push(row_btn("New Tab", "Ctrl+T", Message::NewTab))
+            .push(row_btn(
+                "New Private Window",
+                "Ctrl+Shift+N",
+                Message::NewPrivateWindow,
+            ))
             .push(row_btn("Split View", "Ctrl+Shift+S", Message::ToggleSplitView))
             .push(divider())
             .push(row_btn("History", "Ctrl+H", Message::ToggleHistoryDrawer))

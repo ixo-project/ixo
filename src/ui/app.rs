@@ -409,6 +409,7 @@ pub enum Message {
     OpenInExternalBrowser,
     ToggleBookmarksToolbar,
     ReopenClosedTab,
+    NewPrivateWindow,
     NewTabInContainer(String),
     OpenAddContainerModal,
     OpenEditContainerModal(String),
@@ -780,7 +781,7 @@ pub struct IxoApp {
     pub(super) favicons: FaviconCache,
     pub(super) engine_tx: mpsc::Sender<EngineEvent>,
     pub(super) engine_rx: mpsc::Receiver<EngineEvent>,
-    pub(super) ipc_rx: mpsc::Receiver<crate::ipc::Forwarded>,
+    pub(super) ipc_rx: Option<mpsc::Receiver<crate::ipc::Forwarded>>,
     pub(super) devtools_tx: mpsc::Sender<Option<String>>,
     pub(super) devtools_rx: mpsc::Receiver<Option<String>>,
     pub(super) suggest_tx: mpsc::Sender<(String, Vec<String>)>,
@@ -1493,11 +1494,16 @@ impl IxoApp {
         let (suggest_tx, suggest_rx) = mpsc::channel();
         let (devtools_tx, devtools_rx) = mpsc::channel();
         let (scan_tx, scan_rx) = mpsc::channel();
+        let is_private = crate::storage::is_private_mode();
         let saved_raw = SessionState::load_raw();
-        let init_closed_tabs = saved_raw
-            .as_ref()
-            .map(|s| s.closed_tabs.clone())
-            .unwrap_or_default();
+        let init_closed_tabs = if is_private {
+            Vec::new()
+        } else {
+            saved_raw
+                .as_ref()
+                .map(|s| s.closed_tabs.clone())
+                .unwrap_or_default()
+        };
         let init_maximized = saved_raw
             .as_ref()
             .map(|s| s.window_maximized)
@@ -1548,7 +1554,7 @@ impl IxoApp {
             }
         }
 
-        if !had_cli_url && config.general.restore_session {
+        if !is_private && !had_cli_url && config.general.restore_session {
             if let Some(sess) = SessionState::load() {
                 for (i, st) in sess.tabs.iter().enumerate() {
                     let (id, _) = tabs.create_tab(&st.url);
@@ -1614,12 +1620,14 @@ impl IxoApp {
         // Firefox-style What's New tab: ONLY appears once on startup AFTER restarting into
         // a newer Ixo version (never pops up mid-session while browsing, and never interrupts
         // first-run Onboarding on fresh installs).
-        let should_show_whats_new = crate::browser::updater::should_show_whats_new_on_startup(
-            &config.general.last_seen_version,
-            crate::browser::updater::CURRENT_VERSION,
-            config.general.onboarding_completed,
-        );
-        if config.general.last_seen_version != crate::browser::updater::CURRENT_VERSION {
+        let should_show_whats_new = !is_private
+            && crate::browser::updater::should_show_whats_new_on_startup(
+                &config.general.last_seen_version,
+                crate::browser::updater::CURRENT_VERSION,
+                config.general.onboarding_completed,
+            );
+        if !is_private && config.general.last_seen_version != crate::browser::updater::CURRENT_VERSION
+        {
             config.general.last_seen_version =
                 crate::browser::updater::CURRENT_VERSION.to_string();
             let _ = config.save();
@@ -1652,7 +1660,11 @@ impl IxoApp {
         for wp in &config.web_panels {
             let _ = favicons.get_or_fetch(&wp.url);
         }
-        let ipc_rx = crate::ipc::start_ipc_server();
+        let ipc_rx = if crate::ipc::should_use_single_instance_ipc(is_private) {
+            Some(crate::ipc::start_ipc_server())
+        } else {
+            None
+        };
 
         let (logo_tab_handle, logo_start_handle) = load_crisp_logo_handles();
         let wallpaper_handle = if start_url == "ixo://start" {
@@ -1965,12 +1977,17 @@ impl IxoApp {
     }
 
     pub fn title(&self) -> String {
+        let suffix = if crate::storage::is_private_mode() {
+            "Ixo — Private"
+        } else {
+            "Ixo"
+        };
         if let Some(tab) = self.tabs.active_tab() {
             if !tab.title.is_empty() && tab.title != "New Tab" {
-                return format!("{} — Ixo", tab.title);
+                return format!("{} — {}", tab.title, suffix);
             }
         }
-        "Ixo".to_string()
+        suffix.to_string()
     }
 
     pub fn theme(&self) -> Theme {
@@ -2580,7 +2597,10 @@ impl IxoApp {
     }
 
     pub(super) fn save_session(&self) {
-        if self.config.privacy.history_mode == "never" {
+        if !crate::storage::should_persist_session(
+            crate::storage::is_private_mode(),
+            &self.config.privacy.history_mode,
+        ) {
             return;
         }
         let active_idx = self
@@ -3598,7 +3618,13 @@ impl IxoApp {
         if let Some((_reason, needs_recreate)) = crate::engine::take_zero_copy_fallback_pending() {
             self.apply_zero_copy_fallback(needs_recreate);
         }
-        while let Ok(fwd) = self.ipc_rx.try_recv() {
+        let mut forwarded_items = Vec::new();
+        if let Some(ref rx) = self.ipc_rx {
+            while let Ok(fwd) = rx.try_recv() {
+                forwarded_items.push(fwd);
+            }
+        }
+        for fwd in forwarded_items {
             if fwd.target != crate::ipc::FOCUS_WINDOW_SIGNAL {
                 self.open_tab_with_url(&fwd.target);
             }
@@ -3725,7 +3751,12 @@ impl IxoApp {
                         if tab.title != title {
                             tab.title = title.clone();
                             let u = tab.url.clone();
-                            self.history.update_title_for_url(&u, &title);
+                            if crate::storage::should_record_history(
+                                crate::storage::is_private_mode(),
+                                &self.config.privacy.history_mode,
+                            ) {
+                                self.history.update_title_for_url(&u, &title);
+                            }
                         }
                     }
                 }
@@ -3750,7 +3781,10 @@ impl IxoApp {
                     if url_changed {
                         self.save_session();
                     }
-                    if self.config.privacy.history_mode != "never" {
+                    if crate::storage::should_record_history(
+                        crate::storage::is_private_mode(),
+                        &self.config.privacy.history_mode,
+                    ) {
                         let hhmm = chrono::Local::now().format("%H:%M").to_string();
                         let date = chrono::Local::now()
                             .format("Today - %A, %B %e, %Y")
@@ -4053,7 +4087,11 @@ impl IxoApp {
                         let o_l = o.to_lowercase();
                         o_l == host.to_lowercase() || o_l == origin.to_lowercase()
                     });
-                    if self.config.privacy.ask_save_passwords && !is_never {
+                    if crate::storage::should_offer_save_password(
+                        crate::storage::is_private_mode(),
+                        self.config.privacy.ask_save_passwords,
+                        is_never,
+                    ) {
                         self.pending_password_offer = Some(PendingPasswordOffer {
                             origin,
                             username,

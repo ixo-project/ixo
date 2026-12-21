@@ -298,11 +298,13 @@ impl IxoApp {
                     .map(|t| t.id)
                     .collect();
                 for tid in to_close {
-                    if let Some(t) = self.tabs.get_tab(tid) {
-                        if !is_internal_page(&t.url) && !t.url.is_empty() {
-                            self.closed_tabs.push(t.url.clone());
-                            if self.closed_tabs.len() > 25 {
-                                self.closed_tabs.remove(0);
+                    if !crate::storage::is_private_mode() {
+                        if let Some(t) = self.tabs.get_tab(tid) {
+                            if !is_internal_page(&t.url) && !t.url.is_empty() {
+                                self.closed_tabs.push(t.url.clone());
+                                if self.closed_tabs.len() > 25 {
+                                    self.closed_tabs.remove(0);
+                                }
                             }
                         }
                     }
@@ -501,6 +503,15 @@ impl IxoApp {
                 self.url_focused = true;
                 iced::widget::operation::focus(self.url_input_id.clone())
             }
+            Message::NewPrivateWindow => {
+                self.chrome_ctx_menu = None;
+                self.app_menu_open = false;
+                self.cmd_palette_open = false;
+                self.tab_menu_id = None;
+                self.web_panel_menu = None;
+                crate::ipc::spawn_private_window();
+                Task::none()
+            }
             Message::SwitchTab(id) => {
                 self.tab_menu_id = None;
                 self.web_panel_menu = None;
@@ -541,11 +552,13 @@ impl IxoApp {
             }
             Message::CloseTab(id) => {
                 crate::ui::viewport::evict_gpu_tab(id);
-                if let Some(t) = self.tabs.get_tab(id) {
-                    if !is_internal_page(&t.url) && !t.url.is_empty() {
-                        self.closed_tabs.push(t.url.clone());
-                        if self.closed_tabs.len() > 25 {
-                            self.closed_tabs.remove(0);
+                if !crate::storage::is_private_mode() {
+                    if let Some(t) = self.tabs.get_tab(id) {
+                        if !is_internal_page(&t.url) && !t.url.is_empty() {
+                            self.closed_tabs.push(t.url.clone());
+                            if self.closed_tabs.len() > 25 {
+                                self.closed_tabs.remove(0);
+                            }
                         }
                     }
                 }
@@ -603,11 +616,13 @@ impl IxoApp {
                     return Ok(Task::none());
                 }
                 for tid in to_close {
-                    if let Some(t) = self.tabs.get_tab(tid) {
-                        if !is_internal_page(&t.url) && !t.url.is_empty() {
-                            self.closed_tabs.push(t.url.clone());
-                            if self.closed_tabs.len() > 25 {
-                                self.closed_tabs.remove(0);
+                    if !crate::storage::is_private_mode() {
+                        if let Some(t) = self.tabs.get_tab(tid) {
+                            if !is_internal_page(&t.url) && !t.url.is_empty() {
+                                self.closed_tabs.push(t.url.clone());
+                                if self.closed_tabs.len() > 25 {
+                                    self.closed_tabs.remove(0);
+                                }
                             }
                         }
                     }

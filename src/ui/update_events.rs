@@ -901,6 +901,9 @@ impl IxoApp {
                             Physical::Code(Code::KeyM) => {
                                 return self.update(Message::ToggleResponsiveMode)
                             }
+                            Physical::Code(Code::KeyN) => {
+                                return self.update(Message::NewPrivateWindow)
+                            }
                             Physical::Code(Code::KeyT) => {
                                 return self.update(Message::ReopenClosedTab)
                             }
