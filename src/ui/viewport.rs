@@ -113,6 +113,31 @@ const SMOOTH_SCROLL_TAU_SECS: f32 = 0.068;
 const SMOOTH_SCROLL_MAX_REM: f32 = 1800.0;
 const SMOOTH_SCROLL_SETTLE_PX: f32 = 0.35;
 
+/// Scales continuous touchpad `ScrollDelta::Pixels` into responsive browser scroll pixels.
+///
+/// On Linux Wayland, `winit` forwards raw `wl_pointer.axis` surface units (~10 units per
+/// discrete notch, 3–5x smaller than native Chrome/Firefox/GTK Wayland scroll scaling).
+/// A smoothstep precision-to-flick curve keeps slow reading precise (~2.6x) while fast
+/// flicks glide smoothly down long pages (up to ~4.8x), preserving exact scroll angle.
+fn scale_trackpad_pixels_for_os(px: f32, py: f32, is_linux: bool) -> (f32, f32) {
+    if !is_linux {
+        return (px, py);
+    }
+    let mag = px.hypot(py);
+    if mag <= 0.001 {
+        return (0.0, 0.0);
+    }
+    let t = ((mag - 4.0) / 24.0).clamp(0.0, 1.0);
+    let boost = t * t * (3.0 - 2.0 * t);
+    let factor = 2.6 + boost * 2.2;
+    (px * factor, py * factor)
+}
+
+#[inline]
+fn scale_trackpad_pixels(px: f32, py: f32) -> (f32, f32) {
+    scale_trackpad_pixels_for_os(px, py, cfg!(target_os = "linux"))
+}
+
 /// Advances a frame-rate-independent exponential smooth-scroll axis by `dt_secs`,
 /// conserving sub-pixel remainders in `frac` so total scrolled pixels match the target.
 fn advance_smooth_axis(rem: &mut f32, frac: &mut f32, dt_secs: f32) -> i32 {
@@ -1858,8 +1883,9 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                                 state.smooth_frac_x = 0.0;
                                 state.smooth_frac_y = 0.0;
                                 state.last_smooth_step = None;
-                                state.pixel_rem_x += px;
-                                state.pixel_rem_y += py;
+                                let (spx, spy) = scale_trackpad_pixels(px, py);
+                                state.pixel_rem_x += spx;
+                                state.pixel_rem_y += spy;
                                 state.pixel_pos = (x, y);
                                 let flush_now = state
                                     .last_pixel_flush
@@ -2608,5 +2634,24 @@ mod tests {
             }
             assert_eq!(total, -(WHEEL_NOTCH_PX as i32));
         }
+    }
+
+    #[test]
+    fn test_linux_trackpad_scroll_scales_and_preserves_angle() {
+        // Gentle reading scroll gets the precise ~2.6x Wayland baseline.
+        let (sx, sy) = scale_trackpad_pixels_for_os(0.0, -2.0, true);
+        assert!((sx).abs() < 1e-5);
+        assert!((sy - (-5.2)).abs() < 1e-4);
+
+        // Fast flick accelerates smoothly up to 4.8x for long pages.
+        let (_, fast_y) = scale_trackpad_pixels_for_os(0.0, -30.0, true);
+        assert!((fast_y - (-144.0)).abs() < 1e-3);
+
+        // Diagonal scroll preserves exact aspect ratio / angle.
+        let (dx, dy) = scale_trackpad_pixels_for_os(6.0, -12.0, true);
+        assert!(((dy / dx) - (-2.0)).abs() < 1e-4);
+
+        // Non-Linux platforms keep native 1:1 calibrated pixel deltas.
+        assert_eq!(scale_trackpad_pixels_for_os(3.5, -14.0, false), (3.5, -14.0));
     }
 }
