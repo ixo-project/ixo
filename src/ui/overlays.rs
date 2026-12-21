@@ -463,12 +463,12 @@ impl IxoApp {
                 folders_col = folders_col.push(btn);
             }
             header_col = header_col.push(
-                container(
+                container(crate::ui::viewport::boost_scrollable(
                     scrollable(folders_col)
                         .direction(Self::slim_scrollbar_dir())
                         .style(Self::slim_scrollbar_style(p.is_light))
                         .height(Length::Fixed(118.0)),
-                )
+                ))
                 .padding(6)
                 .style(move |_| container::Style {
                     background: Some(Background::Color(p.input_bg)),
@@ -2800,10 +2800,12 @@ impl IxoApp {
                         }),
                 ]
                 .align_y(Alignment::Center),
-                scrollable(list)
-                    .direction(Self::slim_scrollbar_dir())
-                    .style(Self::slim_scrollbar_style(self.is_light_theme()))
-                    .height(Length::Fixed(420.0)),
+                crate::ui::viewport::boost_scrollable(
+                    scrollable(list)
+                        .direction(Self::slim_scrollbar_dir())
+                        .style(Self::slim_scrollbar_style(self.is_light_theme()))
+                        .height(Length::Fixed(420.0)),
+                ),
             ]
             .spacing(12)
             .padding(18),
@@ -3415,10 +3417,12 @@ impl IxoApp {
         let card = container(
             column![
                 input,
-                scrollable(list)
-                    .direction(Self::slim_scrollbar_dir())
-                    .style(Self::slim_scrollbar_style(self.is_light_theme()))
-                    .height(Length::Shrink),
+                crate::ui::viewport::boost_scrollable(
+                    scrollable(list)
+                        .direction(Self::slim_scrollbar_dir())
+                        .style(Self::slim_scrollbar_style(self.is_light_theme()))
+                        .height(Length::Shrink),
+                ),
                 row![
                     text("↑↓ navigate · Enter run · Esc close")
                         .size(10.5)

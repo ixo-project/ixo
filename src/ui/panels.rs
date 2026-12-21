@@ -359,17 +359,19 @@ impl IxoApp {
             .spacing(4)
             .align_y(Alignment::Center),
             search,
-            scrollable(
-                container(list).padding(iced::Padding {
-                    top: 0.0,
-                    right: 14.0,
-                    bottom: 0.0,
-                    left: 0.0,
-                }),
-            )
-            .direction(Self::slim_scrollbar_dir())
-            .style(Self::slim_scrollbar_style(p.is_light))
-            .height(Length::Fill),
+            crate::ui::viewport::boost_scrollable(
+                scrollable(
+                    container(list).padding(iced::Padding {
+                        top: 0.0,
+                        right: 14.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    }),
+                )
+                .direction(Self::slim_scrollbar_dir())
+                .style(Self::slim_scrollbar_style(p.is_light))
+                .height(Length::Fill),
+            ),
             button(
                 container(text("Clear History").size(12).color(Color::from_rgb8(0xf8, 0x71, 0x71)))
                     .center_x(Length::Fill)
@@ -628,7 +630,7 @@ impl IxoApp {
         }
 
         col = col
-            .push(
+            .push(crate::ui::viewport::boost_scrollable(
                 scrollable(
                     container(list).padding(iced::Padding {
                         top: 0.0,
@@ -640,7 +642,7 @@ impl IxoApp {
                 .direction(Self::slim_scrollbar_dir())
                 .style(Self::slim_scrollbar_style(p.is_light))
                 .height(Length::Fill),
-            )
+            ))
             .push(
             row![
                 button(container(text("Import CSV").size(11.5).color(p.text)).center_x(Length::Fill))
@@ -1220,10 +1222,12 @@ impl IxoApp {
 
         let body = column![
             header,
-            scrollable(list)
-                .direction(Self::slim_scrollbar_dir())
-                .style(Self::slim_scrollbar_style(p.is_light))
-                .height(Length::Fill),
+            crate::ui::viewport::boost_scrollable(
+                scrollable(list)
+                    .direction(Self::slim_scrollbar_dir())
+                    .style(Self::slim_scrollbar_style(p.is_light))
+                    .height(Length::Fill),
+            ),
         ]
         .spacing(16)
         .padding(if self.window_width < 760.0 { 16 } else { 32 })
@@ -1314,10 +1318,12 @@ impl IxoApp {
             ]
             .spacing(10)
             .align_y(Alignment::Center),
-            scrollable(list)
-                .direction(Self::slim_scrollbar_dir())
-                .style(Self::slim_scrollbar_style(p.is_light))
-                .height(Length::Fill),
+            crate::ui::viewport::boost_scrollable(
+                scrollable(list)
+                    .direction(Self::slim_scrollbar_dir())
+                    .style(Self::slim_scrollbar_style(p.is_light))
+                    .height(Length::Fill),
+            ),
         ]
         .spacing(16)
         .padding(32)
@@ -3653,10 +3659,12 @@ impl IxoApp {
                     ..container::Style::default()
                 }
             ),
-            scrollable(list)
-                .direction(Self::slim_scrollbar_dir())
-                .style(Self::slim_scrollbar_style(p.is_light))
-                .height(Length::Fill),
+            crate::ui::viewport::boost_scrollable(
+                scrollable(list)
+                    .direction(Self::slim_scrollbar_dir())
+                    .style(Self::slim_scrollbar_style(p.is_light))
+                    .height(Length::Fill),
+            ),
         ]
         .spacing(10)
         .padding(14)
@@ -4191,12 +4199,12 @@ impl IxoApp {
 
         let scroll_content = column![list, store, gallery].spacing(14).width(Length::Fill);
 
-        body = body.push(
+        body = body.push(crate::ui::viewport::boost_scrollable(
             scrollable(scroll_content)
                 .direction(Self::slim_scrollbar_dir())
                 .style(Self::slim_scrollbar_style(p.is_light))
                 .height(Length::Fill),
-        );
+        ));
 
         container(body)
             .width(Length::Fill)
@@ -4430,22 +4438,25 @@ impl IxoApp {
             .center_x(Length::Fill);
 
         let page: Element<'_, Message> = if is_narrow {
-            scrollable(column![left_panel, hairline(), right_body].width(Length::Fill))
-                .direction(Self::slim_scrollbar_dir())
-                .style(Self::slim_scrollbar_style(p.is_light))
-                .height(Length::Fill)
-                .into()
+            crate::ui::viewport::boost_scrollable(
+                scrollable(column![left_panel, hairline(), right_body].width(Length::Fill))
+                    .direction(Self::slim_scrollbar_dir())
+                    .style(Self::slim_scrollbar_style(p.is_light))
+                    .height(Length::Fill),
+            )
         } else {
             let v_divider = container(Space::new().width(Length::Fixed(1.0)).height(Length::Fill))
                 .style(move |_| container::Style {
                     background: Some(Background::Color(p.divider)),
                     ..container::Style::default()
                 });
-            let right_scroll = scrollable(right_body)
-                .direction(Self::slim_scrollbar_dir())
-                .style(Self::slim_scrollbar_style(p.is_light))
-                .width(Length::FillPortion(7))
-                .height(Length::Fill);
+            let right_scroll = crate::ui::viewport::boost_scrollable(
+                scrollable(right_body)
+                    .direction(Self::slim_scrollbar_dir())
+                    .style(Self::slim_scrollbar_style(p.is_light))
+                    .width(Length::FillPortion(7))
+                    .height(Length::Fill),
+            );
             row![left_panel, v_divider, right_scroll]
                 .width(Length::Fill)
                 .height(Length::Fill)

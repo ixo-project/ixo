@@ -239,21 +239,23 @@ impl IxoApp {
             row![sticky_header_inner, Space::new().width(Length::Fixed(12.0))]
                 .width(Length::Fill);
 
-        let scrollable_body = scrollable(
-            container(body)
-                .padding(iced::Padding {
-                    top: 88.0,
-                    right: 36.0,
-                    bottom: 28.0,
-                    left: 36.0,
-                })
-                .max_width(820)
-                .width(Length::Fill),
-        )
-        .direction(Self::slim_scrollbar_dir())
-        .style(Self::slim_scrollbar_style(p.is_light))
-        .width(Length::Fill)
-        .height(Length::Fill);
+        let scrollable_body = crate::ui::viewport::boost_scrollable(
+            scrollable(
+                container(body)
+                    .padding(iced::Padding {
+                        top: 88.0,
+                        right: 36.0,
+                        bottom: 28.0,
+                        left: 36.0,
+                    })
+                    .max_width(820)
+                    .width(Length::Fill),
+            )
+            .direction(Self::slim_scrollbar_dir())
+            .style(Self::slim_scrollbar_style(p.is_light))
+            .width(Length::Fill)
+            .height(Length::Fill),
+        );
 
         let right = container(stack![scrollable_body, sticky_header_overlay])
             .width(Length::Fill)
@@ -2959,15 +2961,28 @@ impl IxoApp {
                         let speed = crate::config::clamp_scroll_speed(
                             self.config.performance.scroll_speed,
                         );
-                        let is_modified =
-                            (speed - crate::config::SCROLL_SPEED_DEFAULT).abs() > 0.01;
-                        let mut ctl = row![
-                            slider(
-                                crate::config::SCROLL_SPEED_MIN..=crate::config::SCROLL_SPEED_MAX,
-                                speed,
-                                Message::SettingScrollSpeed,
+                        let speed_tenths = (speed * 10.0).round().clamp(5.0, 20.0) as u8;
+                        let is_modified = speed_tenths != 10;
+                        let reset_slot: Element<'_, Message> = if is_modified {
+                            container(
+                                button(text("Reset").size(11.5).color(p.text_muted))
+                                    .on_press(Message::SettingScrollSpeed(
+                                        crate::config::SCROLL_SPEED_DEFAULT,
+                                    ))
+                                    .padding([3, 8])
+                                    .style(subtle_btn_style(p, 6.0)),
                             )
-                            .step(0.1_f32)
+                            .width(Length::Fixed(54.0))
+                            .align_x(Alignment::End)
+                            .into()
+                        } else {
+                            Space::new().width(Length::Fixed(54.0)).into()
+                        };
+                        let ctl = row![
+                            slider(5u8..=20u8, speed_tenths, |v| {
+                                Message::SettingScrollSpeed(v as f32 / 10.0)
+                            })
+                            .step(1u8)
                             .width(160)
                             .style(move |_, status| slider::Style {
                                 rail: slider::Rail {
@@ -2991,24 +3006,14 @@ impl IxoApp {
                                     border_color: p.surface,
                                 },
                             }),
-                            text(format!("{speed:.1}×"))
+                            text(format!("{:.1}×", speed_tenths as f32 / 10.0))
                                 .size(13)
                                 .color(p.text)
                                 .width(Length::Fixed(36.0)),
+                            reset_slot,
                         ]
                         .spacing(10)
                         .align_y(Alignment::Center);
-
-                        if is_modified {
-                            ctl = ctl.push(
-                                button(text("Reset").size(11.5).color(p.text_muted))
-                                    .on_press(Message::SettingScrollSpeed(
-                                        crate::config::SCROLL_SPEED_DEFAULT,
-                                    ))
-                                    .padding([3, 8])
-                                    .style(subtle_btn_style(p, 6.0)),
-                            );
-                        }
 
                         row![
                             column![

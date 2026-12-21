@@ -2054,7 +2054,7 @@ impl IxoApp {
         };
 
         let mut body = column![
-            mouse_area(
+            mouse_area(crate::ui::viewport::boost_scrollable(
                 scrollable(tab_list_el)
                     .direction(scrollable::Direction::Vertical(
                         scrollable::Scrollbar::new()
@@ -2062,7 +2062,7 @@ impl IxoApp {
                             .scroller_width(0),
                     ))
                     .height(Length::Fill),
-            )
+            ))
             .on_right_press(Message::OpenChromeMenu(ChromeContextMenu::SidebarEmpty)),
             container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(
                 move |_| container::Style {
@@ -2288,10 +2288,12 @@ impl IxoApp {
             ]
             .align_y(Alignment::Center),
             search,
-            scrollable(list)
-                .direction(Self::slim_scrollbar_dir())
-                .style(Self::slim_scrollbar_style(p.is_light))
-                .height(Length::Fill),
+            crate::ui::viewport::boost_scrollable(
+                scrollable(list)
+                    .direction(Self::slim_scrollbar_dir())
+                    .style(Self::slim_scrollbar_style(p.is_light))
+                    .height(Length::Fill),
+            ),
         ]
         .spacing(10)
         .padding(14)

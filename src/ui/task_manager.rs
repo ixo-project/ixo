@@ -1368,10 +1368,12 @@ impl IxoApp {
             }
         }
 
-        let list_scroll = scrollable(column(rows).spacing(2).padding([2, 2]))
-            .direction(Self::slim_scrollbar_dir())
-            .style(Self::slim_scrollbar_style(is_light))
-            .height(Length::Fill);
+        let list_scroll = crate::ui::viewport::boost_scrollable(
+            scrollable(column(rows).spacing(2).padding([2, 2]))
+                .direction(Self::slim_scrollbar_dir())
+                .style(Self::slim_scrollbar_style(is_light))
+                .height(Length::Fill),
+        );
 
         // ── Footer Action Bar ───────────────────────────────────────────────
         let (can_end_selected, end_label) = match &self.task_mgr_selected {

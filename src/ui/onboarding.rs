@@ -430,10 +430,12 @@ impl IxoApp {
             column![
                 header_row,
                 Space::new().height(Length::Fixed(22.0)),
-                scrollable(body_animated)
-                    .height(Length::Shrink)
-                    .direction(Self::slim_scrollbar_dir())
-                    .style(Self::slim_scrollbar_style(p.is_light)),
+                crate::ui::viewport::boost_scrollable(
+                    scrollable(body_animated)
+                        .height(Length::Shrink)
+                        .direction(Self::slim_scrollbar_dir())
+                        .style(Self::slim_scrollbar_style(p.is_light)),
+                ),
                 Space::new().height(Length::Fixed(24.0)),
                 footer_row,
             ]

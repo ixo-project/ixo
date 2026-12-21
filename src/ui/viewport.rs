@@ -135,9 +135,9 @@ const SMOOTH_SCROLL_SETTLE_PX: f32 = 0.35;
 /// Scales continuous touchpad `ScrollDelta::Pixels` into responsive browser scroll pixels.
 ///
 /// On Linux Wayland, `winit` forwards raw `wl_pointer.axis` surface units (~10 units per
-/// discrete notch, 3–5x smaller than native Chrome/Firefox/GTK Wayland scroll scaling).
-/// A smoothstep precision-to-flick curve keeps slow reading precise (~2.6x) while fast
-/// flicks glide smoothly down long pages (up to ~4.8x), preserving exact scroll angle.
+/// discrete notch, much smaller than native Chrome/Firefox/GTK Wayland scroll scaling).
+/// A smoothstep precision-to-flick curve keeps slow reading precise (~4.8x) while fast
+/// flicks glide smoothly down long pages (up to ~8.6x), preserving exact scroll angle.
 fn scale_trackpad_pixels_for_os(px: f32, py: f32, is_linux: bool) -> (f32, f32) {
     if !is_linux {
         return (px, py);
@@ -148,7 +148,7 @@ fn scale_trackpad_pixels_for_os(px: f32, py: f32, is_linux: bool) -> (f32, f32) 
     }
     let t = ((mag - 4.0) / 24.0).clamp(0.0, 1.0);
     let boost = t * t * (3.0 - 2.0 * t);
-    let factor = 2.6 + boost * 2.2;
+    let factor = 4.8 + boost * 3.8;
     (px * factor, py * factor)
 }
 
@@ -162,6 +162,184 @@ fn scale_trackpad_pixels_with_speed(px: f32, py: f32, is_linux: bool, speed: f32
 #[inline]
 fn scale_trackpad_pixels(px: f32, py: f32) -> (f32, f32) {
     scale_trackpad_pixels_with_speed(px, py, cfg!(target_os = "linux"), scroll_speed())
+}
+
+#[inline]
+fn scale_native_scroll_delta_for_os(
+    delta: mouse::ScrollDelta,
+    is_linux: bool,
+    speed: f32,
+) -> mouse::ScrollDelta {
+    match delta {
+        mouse::ScrollDelta::Pixels { x, y } => {
+            let (sx, sy) = scale_trackpad_pixels_with_speed(x, y, is_linux, speed);
+            mouse::ScrollDelta::Pixels { x: sx, y: sy }
+        }
+        mouse::ScrollDelta::Lines { x, y } => {
+            let mult = crate::config::clamp_scroll_speed(speed);
+            mouse::ScrollDelta::Lines {
+                x: x * mult,
+                y: y * mult,
+            }
+        }
+    }
+}
+
+/// Zero-overhead widget wrapper that applies Ixo's trackpad curve and user `scroll_speed`
+/// multiplier to wheel/trackpad events before handing them to a native Iced `scrollable`.
+struct ScrollBoost<'a, Message> {
+    content: Element<'a, Message>,
+}
+
+impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
+    for ScrollBoost<'_, Message>
+{
+    fn size(&self) -> iced::Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> iced::Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
+        vec![iced::advanced::widget::Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &Event,
+        layout: iced::advanced::Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        if let Event::Mouse(mouse::Event::WheelScrolled { delta }) = event {
+            let boosted = Event::Mouse(mouse::Event::WheelScrolled {
+                delta: scale_native_scroll_delta_for_os(
+                    *delta,
+                    cfg!(target_os = "linux"),
+                    scroll_speed(),
+                ),
+            });
+            self.content.as_widget_mut().update(
+                &mut tree.children[0],
+                &boosted,
+                layout,
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+        } else {
+            self.content.as_widget_mut().update(
+                &mut tree.children[0],
+                event,
+                layout,
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: iced::Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
+/// Wraps a native Iced `scrollable` so Linux Wayland trackpad deltas and the user's
+/// `Scroll & Trackpad Speed` setting apply consistently on internal pages and panels.
+pub fn boost_scrollable<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    Element::new(ScrollBoost {
+        content: content.into(),
+    })
 }
 
 /// Advances a frame-rate-independent exponential smooth-scroll axis by `dt_secs`,
@@ -2666,14 +2844,14 @@ mod tests {
 
     #[test]
     fn test_linux_trackpad_scroll_scales_and_preserves_angle() {
-        // Gentle reading scroll gets the precise ~2.6x Wayland baseline.
+        // Gentle reading scroll gets the precise ~4.8x Wayland baseline.
         let (sx, sy) = scale_trackpad_pixels_for_os(0.0, -2.0, true);
         assert!((sx).abs() < 1e-5);
-        assert!((sy - (-5.2)).abs() < 1e-4);
+        assert!((sy - (-9.6)).abs() < 1e-4);
 
-        // Fast flick accelerates smoothly up to 4.8x for long pages.
+        // Fast flick accelerates smoothly up to 8.6x for long pages.
         let (_, fast_y) = scale_trackpad_pixels_for_os(0.0, -30.0, true);
-        assert!((fast_y - (-144.0)).abs() < 1e-3);
+        assert!((fast_y - (-258.0)).abs() < 1e-3);
 
         // Diagonal scroll preserves exact aspect ratio / angle.
         let (dx, dy) = scale_trackpad_pixels_for_os(6.0, -12.0, true);
@@ -2681,6 +2859,33 @@ mod tests {
 
         // Non-Linux platforms keep native 1:1 calibrated pixel deltas.
         assert_eq!(scale_trackpad_pixels_for_os(3.5, -14.0, false), (3.5, -14.0));
+    }
+
+    #[test]
+    fn test_native_scroll_delta_boosts_wayland_pixels_and_lines() {
+        match scale_native_scroll_delta_for_os(
+            mouse::ScrollDelta::Pixels { x: 0.0, y: -2.0 },
+            true,
+            1.0,
+        ) {
+            mouse::ScrollDelta::Pixels { x, y } => {
+                assert!(x.abs() < 1e-5);
+                assert!((y - (-9.6)).abs() < 1e-4);
+            }
+            _ => panic!("expected Pixels delta"),
+        }
+
+        match scale_native_scroll_delta_for_os(
+            mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
+            true,
+            1.5,
+        ) {
+            mouse::ScrollDelta::Lines { x, y } => {
+                assert!(x.abs() < 1e-5);
+                assert!((y - (-1.5)).abs() < 1e-5);
+            }
+            _ => panic!("expected Lines delta"),
+        }
     }
 
     #[test]
