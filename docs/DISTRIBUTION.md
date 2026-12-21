@@ -10,9 +10,9 @@ Ixo Browser publishes **100% free, zero-external-hosting** package repositories 
 | :--- | :--- | :--- | :--- |
 | **Debian / Ubuntu / Mint (`apt`)** | `sudo apt install ixo` | Automatic (flat APT repo uploaded directly to GitHub Releases) | None — works out of the box |
 | **Fedora / RHEL / openSUSE (`dnf`)** | `sudo dnf install ixo` | Automatic (`createrepo_c --baseurl` → GitHub Releases CDN, metadata on GitHub Pages) | Enable **Settings → Pages → Source: GitHub Actions** once |
-| **Nix / NixOS (`flake.nix`)** | `nix run github:ryhndastra/ixo` | Automatic (`packaging/nix/release.json` updated on every tag) | None — works out of the box |
-| **Windows (`Scoop`)** | `scoop bucket add ixo https://github.com/ryhndastra/ixo.git && scoop install ixo/ixo` | Automatic (`bucket/ixo.json` updated on every tag) | None — works out of the box |
-| **macOS (`Homebrew`)** | `brew tap ryhndastra/ixo https://github.com/ryhndastra/ixo.git && brew install --cask --no-quarantine ryhndastra/ixo/ixo` | Automatic (`Casks/ixo.rb` updated on every tag) | None — works out of the box |
+| **Nix / NixOS (`flake.nix`)** | `nix run github:ixo-project/ixo` | Automatic (`packaging/nix/release.json` updated on every tag) | None — works out of the box |
+| **Windows (`Scoop`)** | `scoop bucket add ixo https://github.com/ixo-project/ixo.git && scoop install ixo/ixo` | Automatic (`bucket/ixo.json` updated on every tag) | None — works out of the box |
+| **macOS (`Homebrew`)** | `brew tap ixo-project/ixo https://github.com/ixo-project/ixo.git && brew install --cask --no-quarantine ixo-project/ixo/ixo` | Automatic (`Casks/ixo.rb` updated on every tag) | None — works out of the box |
 | **Arch Linux (`AUR: ixo-bin`)** | `yay -S ixo-bin` | Auto-generated `packaging/aur/PKGBUILD` + `.SRCINFO`; auto-pushes when `AUR_SSH_PRIVATE_KEY` secret is set | 1-time AUR account + SSH key |
 | **Windows (`WinGet: Ixo.Browser`)** | `winget install Ixo.Browser` | Auto-generated Schema 1.6.0 manifests in `packaging/winget/`; auto-PRs via `winget-releaser` when `WINGET_TOKEN` secret is set | 1-time initial PR to `microsoft/winget-pkgs` + Classic PAT |
 
@@ -23,7 +23,7 @@ Ixo Browser publishes **100% free, zero-external-hosting** package repositories 
 ### 1. Enable GitHub Pages (Activates Fedora/RHEL `dnf` Repo)
 1. Open your GitHub repository → **Settings → Pages**.
 2. Under **Build and deployment → Source**, select **GitHub Actions**.
-3. On the next `v*` tag release (or re-run of `publish-dnf-pages`), `https://ryhndastra.github.io/ixo/rpm/` goes live automatically with `< 10 KB` `repodata/` pointing DNF straight to the GitHub Releases `.rpm` binary.
+3. On the next `v*` tag release (or re-run of `publish-dnf-pages`), `https://ixo-project.github.io/ixo/rpm/` goes live automatically with `< 10 KB` `repodata/` pointing DNF straight to the GitHub Releases `.rpm` binary.
 
 ### 2. Arch Linux AUR (`ixo-bin`) — Optional Auto-Push
 1. Create a free account at [aur.archlinux.org](https://aur.archlinux.org/) and add an SSH public key in your AUR profile.
@@ -41,5 +41,5 @@ By default, users add the APT flat repo with `[trusted=yes]`. To publish GPG-sig
 - Repository Secret `REPO_GPG_PRIVATE_KEY` (ASCII-armored GPG private key)
 - Repository Secret `REPO_GPG_PASSPHRASE` (if key has a passphrase)
 
-### 5. Optional Dedicated Homebrew Tap (`ryhndastra/homebrew-tap`)
-Users can already tap directly from this repo. If you want the shorter `brew install --cask ryhndastra/tap/ixo` command, create an empty public repo `ryhndastra/homebrew-tap`, set Repository Variable `HOMEBREW_TAP_REPO=ryhndastra/homebrew-tap` and Secret `HOMEBREW_TAP_TOKEN` (PAT with `repo` scope), and CI will sync `Casks/ixo.rb` automatically on every release.
+### 5. Optional Dedicated Homebrew Tap (`ixo-project/homebrew-tap`)
+Users can already tap directly from this repo. If you want the shorter `brew install --cask ixo-project/tap/ixo` command, create an empty public repo `ixo-project/homebrew-tap`, set Repository Variable `HOMEBREW_TAP_REPO=ixo-project/homebrew-tap` and Secret `HOMEBREW_TAP_TOKEN` (PAT with `repo` scope), and CI will sync `Casks/ixo.rb` automatically on every release.

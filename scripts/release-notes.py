@@ -56,7 +56,7 @@ def main() -> None:
         lines = [f"## What's New in Ixo v{cv}", "", body, ""]
         if older:
             lines.append(
-                f"**Full changelog**: https://github.com/ryhndastra/ixo/compare/v{older}...{tag}"
+                f"**Full changelog**: https://github.com/ixo-project/ixo/compare/v{older}...{tag}"
             )
         out.write_text("\n".join(lines) + "\n", encoding="utf-8")
         print(out.read_text(encoding="utf-8"))

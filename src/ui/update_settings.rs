@@ -163,7 +163,7 @@ impl IxoApp {
                     | crate::browser::updater::UpdateStatus::Downloading { info: i, .. } => {
                         i.release_url.clone()
                     }
-                    _ => "https://github.com/ryhndastra/ixo/releases/latest".to_string(),
+                    _ => "https://github.com/ixo-project/ixo/releases/latest".to_string(),
                 };
                 self.open_tab_with_url(&url);
                 Task::none()

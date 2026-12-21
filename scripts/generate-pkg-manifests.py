@@ -21,8 +21,8 @@ import sys
 from typing import Dict, Optional
 
 
-REPO_DEFAULT = "ryhndastra/ixo"
-HOMEPAGE = "https://github.com/ryhndastra/ixo"
+REPO_DEFAULT = "ixo-project/ixo"
+HOMEPAGE = "https://github.com/ixo-project/ixo"
 SHORT_DESC = "Ultra-lightweight, privacy-first, GPU-accelerated native Rust web browser"
 LONG_DESC = (
     "Ixo is an ultra-lightweight, cross-platform, GPU-accelerated native Rust web "

@@ -1,6 +1,6 @@
 [ixo]
 name=Ixo Browser Repository
-baseurl=https://ryhndastra.github.io/ixo/rpm/
+baseurl=https://ixo-project.github.io/ixo/rpm/
 enabled=1
 gpgcheck=0
 repo_gpgcheck=0

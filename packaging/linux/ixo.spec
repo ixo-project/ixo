@@ -9,7 +9,7 @@ Version:        %{version}
 Release:        1%{?dist}
 Summary:        Ultra-lightweight, private, native Rust web browser
 License:        MIT
-URL:            https://github.com/ryhndastra/ixo
+URL:            https://github.com/ixo-project/ixo
 AutoReqProv:    no
 
 %description

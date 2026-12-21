@@ -40,8 +40,8 @@ Key pair created in $OUT_DIR
 
 Next, add both to GitHub (repository owner or admin), with the GitHub CLI:
 
-  gh secret set IXO_UPDATE_SIGNING_KEY --repo ryhndastra/ixo < "$PRIV"
-  gh variable set IXO_UPDATE_PUBKEY --repo ryhndastra/ixo --body "$(cat "$PUB")"
+  gh secret set IXO_UPDATE_SIGNING_KEY --repo ixo-project/ixo < "$PRIV"
+  gh variable set IXO_UPDATE_PUBKEY --repo ixo-project/ixo --body "$(cat "$PUB")"
 
 or in the browser: Settings > Secrets and variables > Actions
   - Secrets tab   > New repository secret   > IXO_UPDATE_SIGNING_KEY = contents of $PRIV

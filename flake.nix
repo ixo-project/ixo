@@ -100,7 +100,7 @@
 
             meta = with pkgs.lib; {
               description = "Ultra-lightweight, privacy-first, GPU-accelerated native Rust web browser";
-              homepage = "https://github.com/ryhndastra/ixo";
+              homepage = "https://github.com/ixo-project/ixo";
               license = licenses.mit;
               platforms = [ "x86_64-linux" ];
               mainProgram = "ixo";

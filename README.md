@@ -23,7 +23,7 @@
   <img alt="Platform Windows" src="https://img.shields.io/badge/Platform-Windows_x64-0078D4" />
   <img alt="Platform macOS" src="https://img.shields.io/badge/Platform-macOS_Apple_Silicon-000000?logo=apple&logoColor=white" />
   <img alt="Platform Linux" src="https://img.shields.io/badge/Platform-Linux_x86__64-FCC624?logo=linux&logoColor=black" />
-  <a href="https://github.com/ryhndastra/ixo/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/ryhndastra/ixo?label=Release&color=2EA44F" /></a>
+  <a href="https://github.com/ixo-project/ixo/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/ixo-project/ixo?label=Release&color=2EA44F" /></a>
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-blue" /></a>
 </p>
 
@@ -94,7 +94,7 @@
 - **Cross-Platform Fixes:** `Cmd` shortcuts on macOS (`Cmd+[` / `Cmd+]` for Back/Forward), AltGr typing on Windows non-US layouts, valid `file://` URLs for files opened from Explorer, atomic config writes, no lost logins on Linux when `XDG_DATA_HOME` is empty, cookie encryption through the desktop keyring on Linux, and DoH for ixo's own background requests.
 - **Includes all `v1.3.4` improvements:** HTML5 in-page drag-and-drop, public package manager distribution, safe idle reclaim and the built-in Ixo Task Manager (`Shift+Esc`).
 
-> See [CHANGELOG.md](CHANGELOG.md) and [GitHub Releases](https://github.com/ryhndastra/ixo/releases) for full version-by-version notes.
+> See [CHANGELOG.md](CHANGELOG.md) and [GitHub Releases](https://github.com/ixo-project/ixo/releases) for full version-by-version notes.
 
 ## Demo
 
@@ -243,18 +243,18 @@ Measured on Windows 11 (RTX 3050 Laptop GPU, 1920×1080 @ 144 Hz, CPU seconds pe
 
 ## Installation
 
-Install via your OS package manager or download installers directly from [GitHub Releases](https://github.com/ryhndastra/ixo/releases). See [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) for full repository details.
+Install via your OS package manager or download installers directly from [GitHub Releases](https://github.com/ixo-project/ixo/releases). See [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) for full repository details.
 
 ### Linux (x86_64)
 
 - **Debian / Ubuntu / Linux Mint (APT repository):**
   ```bash
-  echo "deb [arch=amd64 trusted=yes] https://github.com/ryhndastra/ixo/releases/latest/download/ ./" | sudo tee /etc/apt/sources.list.d/ixo.list
+  echo "deb [arch=amd64 trusted=yes] https://github.com/ixo-project/ixo/releases/latest/download/ ./" | sudo tee /etc/apt/sources.list.d/ixo.list
   sudo apt update && sudo apt install ixo
   ```
 - **Fedora / RHEL / openSUSE (DNF repository):**
   ```bash
-  sudo curl -fsSL https://ryhndastra.github.io/ixo/rpm/ixo.repo -o /etc/yum.repos.d/ixo.repo
+  sudo curl -fsSL https://ixo-project.github.io/ixo/rpm/ixo.repo -o /etc/yum.repos.d/ixo.repo
   sudo dnf install ixo
   ```
 - **Arch Linux (AUR — `ixo-bin`):**
@@ -263,9 +263,9 @@ Install via your OS package manager or download installers directly from [GitHub
   ```
 - **Nix / NixOS (Flake):**
   ```bash
-  nix run github:ryhndastra/ixo
+  nix run github:ixo-project/ixo
   # or install permanently:
-  nix profile install github:ryhndastra/ixo
+  nix profile install github:ixo-project/ixo
   ```
 - **Manual `.deb` / `.rpm` / Universal `.tar.gz` (no `sudo` required):**
   ```bash
@@ -279,7 +279,7 @@ Install via your OS package manager or download installers directly from [GitHub
 
 - **Scoop:**
   ```powershell
-  scoop bucket add ixo https://github.com/ryhndastra/ixo.git
+  scoop bucket add ixo https://github.com/ixo-project/ixo.git
   scoop install ixo/ixo
   ```
 - **WinGet** *(once initial `microsoft/winget-pkgs` PR is merged)*:
@@ -294,8 +294,8 @@ Install via your OS package manager or download installers directly from [GitHub
 
 - **Homebrew Cask:**
   ```bash
-  brew tap ryhndastra/ixo https://github.com/ryhndastra/ixo.git
-  brew install --cask --no-quarantine ryhndastra/ixo/ixo
+  brew tap ixo-project/ixo https://github.com/ixo-project/ixo.git
+  brew install --cask --no-quarantine ixo-project/ixo/ixo
   ```
 - **Direct `.dmg`:** Download `Ixo-*-macos-arm64.dmg`, drag **Ixo.app** into **Applications**, and on first launch of an unsigned build right-click **Ixo.app → Open** (or run `xattr -cr /Applications/Ixo.app`).
 
@@ -312,7 +312,7 @@ Install via your OS package manager or download installers directly from [GitHub
 ### Build & Test
 
 ```bash
-git clone https://github.com/ryhndastra/ixo.git
+git clone https://github.com/ixo-project/ixo.git
 cd ixo
 python3 scripts/fetch-cef-codecs.py
 cargo test --locked
@@ -351,7 +351,7 @@ Bug reports and pull requests are welcome.
 3. Make your change, then run `cargo test --locked` and `cargo build --release --locked`.
 4. Open a pull request to `main`. CI builds and smoke-tests Ixo on Windows, macOS and Linux.
 
-For bugs, open an [issue](https://github.com/ryhndastra/ixo/issues) with your OS, Ixo version and steps to reproduce.
+For bugs, open an [issue](https://github.com/ixo-project/ixo/issues) with your OS, Ixo version and steps to reproduce.
 
 ---
 

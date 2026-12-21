@@ -74,9 +74,9 @@ pub fn current_release_notes() -> &'static ReleaseNotes {
     })
 }
 const DEFAULT_MANIFEST_URL: &str =
-    "https://github.com/ryhndastra/ixo/releases/latest/download/latest.json";
-const DEFAULT_GITHUB_API_URL: &str = "https://api.github.com/repos/ryhndastra/ixo/releases/latest";
-const DEFAULT_RELEASES_PAGE: &str = "https://github.com/ryhndastra/ixo/releases/latest";
+    "https://github.com/ixo-project/ixo/releases/latest/download/latest.json";
+const DEFAULT_GITHUB_API_URL: &str = "https://api.github.com/repos/ixo-project/ixo/releases/latest";
+const DEFAULT_RELEASES_PAGE: &str = "https://github.com/ixo-project/ixo/releases/latest";
 
 const TRUSTED_RELEASE_HOSTS: &[&str] = &[
     "github.com",
@@ -2151,7 +2151,7 @@ mod tests {
     fn aur_installs_are_never_downloaded() {
         let a = |n: &str| ReleaseAsset {
             name: n.into(),
-            url: format!("https://github.com/ryhndastra/ixo/releases/download/v9.9.9/{n}"),
+            url: format!("https://github.com/ixo-project/ixo/releases/download/v9.9.9/{n}"),
             sha256: String::new(),
             size: 1,
         };
@@ -2375,25 +2375,25 @@ mod tests {
         let assets = vec![
             ReleaseAsset {
                 name: "Ixo-Setup-1.3.0-x64.exe".into(),
-                url: "https://github.com/ryhndastra/ixo/releases/download/v1.3.0/Ixo-Setup-1.3.0-x64.exe".into(),
+                url: "https://github.com/ixo-project/ixo/releases/download/v1.3.0/Ixo-Setup-1.3.0-x64.exe".into(),
                 sha256: "a".repeat(64),
                 size: 100,
             },
             ReleaseAsset {
                 name: "ixo-1.3.0-windows-x86_64-portable.zip".into(),
-                url: "https://github.com/ryhndastra/ixo/releases/download/v1.3.0/ixo-1.3.0-windows-x86_64-portable.zip".into(),
+                url: "https://github.com/ixo-project/ixo/releases/download/v1.3.0/ixo-1.3.0-windows-x86_64-portable.zip".into(),
                 sha256: "b".repeat(64),
                 size: 100,
             },
             ReleaseAsset {
                 name: "ixo_1.3.0_amd64.deb".into(),
-                url: "https://github.com/ryhndastra/ixo/releases/download/v1.3.0/ixo_1.3.0_amd64.deb".into(),
+                url: "https://github.com/ixo-project/ixo/releases/download/v1.3.0/ixo_1.3.0_amd64.deb".into(),
                 sha256: "c".repeat(64),
                 size: 100,
             },
             ReleaseAsset {
                 name: "Ixo-1.3.0-macos-arm64.dmg".into(),
-                url: "https://github.com/ryhndastra/ixo/releases/download/v1.3.0/Ixo-1.3.0-macos-arm64.dmg".into(),
+                url: "https://github.com/ixo-project/ixo/releases/download/v1.3.0/Ixo-1.3.0-macos-arm64.dmg".into(),
                 sha256: "d".repeat(64),
                 size: 100,
             },
@@ -2432,7 +2432,7 @@ mod tests {
     #[test]
     fn test_trusted_release_url_validation() {
         assert!(is_trusted_release_url(
-            "https://github.com/ryhndastra/ixo/releases/latest/download/latest.json",
+            "https://github.com/ixo-project/ixo/releases/latest/download/latest.json",
             false
         ));
         assert!(is_trusted_release_url(
@@ -2440,7 +2440,7 @@ mod tests {
             false
         ));
         assert!(!is_trusted_release_url(
-            "http://github.com/ryhndastra/ixo/releases/latest/download/latest.json",
+            "http://github.com/ixo-project/ixo/releases/latest/download/latest.json",
             false
         ));
         assert!(!is_trusted_release_url("https://evil.example/ixo.exe", false));
@@ -2460,12 +2460,12 @@ mod tests {
         let raw = r#"{
             "version": "1.3.0",
             "tag": "v1.3.0",
-            "release_url": "https://github.com/ryhndastra/ixo/releases/tag/v1.3.0",
+            "release_url": "https://github.com/ixo-project/ixo/releases/tag/v1.3.0",
             "published_at": "2026-12-18T00:00:00Z",
             "assets": [
                 {
                     "name": "Ixo-Setup-1.3.0-x64.exe",
-                    "url": "https://github.com/ryhndastra/ixo/releases/download/v1.3.0/Ixo-Setup-1.3.0-x64.exe",
+                    "url": "https://github.com/ixo-project/ixo/releases/download/v1.3.0/Ixo-Setup-1.3.0-x64.exe",
                     "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
                     "size": 123456
                 }
