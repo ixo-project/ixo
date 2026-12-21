@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.5.2</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
+  <strong>Status:</strong> <code>v1.5.3</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
 </p>
 
 <p align="center">
@@ -28,6 +28,12 @@
 </p>
 
 ---
+
+## What's New in v1.5.3
+
+- **Ixo Always Opens Its Window on Windows:** If Ixo was closed while maximized, it could start with no window at all and keep running in the background. The window now opens at its normal size and is maximized right after it appears.
+- **Snappier Ixo on Linux with zram:** Ixo moves its memory to swap only while it is in the background, so it no longer feels slow right after startup on Fedora and other systems that use zram.
+- **Small Updates for the .rpm:** Ixo installed from the .rpm (Fedora) now gets the ~17 MB update with one administrator prompt instead of the full 171 MB package.
 
 ## What's New in v1.5.2
 
