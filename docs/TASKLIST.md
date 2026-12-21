@@ -364,3 +364,21 @@
   - [x] Build stdlib manifest generator `scripts/generate-pkg-manifests.py` with `--self-test` producing SHA-256-verified manifests for Arch AUR (`packaging/aur/`), Nix (`packaging/nix/release.json` + root `flake.nix`), Windows Scoop (`bucket/ixo.json`), Windows WinGet v1.6.0 (`packaging/winget/`), and macOS Homebrew Cask (`Casks/ixo.rb`)
   - [x] Upgrade `.github/workflows/release.yml` with `concurrency` cancellation, flat APT repo generation (`Packages`, `Packages.gz`, `Release`), DNF/RPM `createrepo_c --baseurl` GitHub Pages deployment (`packaging/linux/ixo.repo`), auto-commit manifest sync, and optional AUR/WinGet/Homebrew Tap publishing
   - [x] Document package installation & 1-time maintainer setup in `README.md` and `docs/DISTRIBUTION.md`
+
+---
+
+### Phase 27: v1.6 Zero-Bloat Feature Pack (`feat/v1.6-features`)
+> **Goal:** Deliver high-value daily-driver features with zero new crates, zero background overhead, and zero changes to resource/efficiency/hibernation/GPU/zram subsystems.
+
+- [x] **27.1 — Per-Site Zoom Memory (`src/storage/site_prefs.rs`, `src/ui/`)**
+  - [x] Persist optional per-host `zoom_level` in `SitePrefsStore` (pruning default-only entries when reset to `0.0`)
+  - [x] Automatically apply saved host zoom level on startup, webview creation, tab switches, split-pane swaps, URL changes, and load completion
+- [x] **27.2 — Trackpad & Scroll Speed Slider (`src/config.rs`, `src/ui/viewport.rs`, `src/ui/settings_view.rs`)**
+  - [x] Add clamped `scroll_speed: f32` (`0.5..=2.0`, default `1.0`) in `PerformanceConfig` and lock-free `AtomicU32` multiplier in `viewport.rs` preserving the Linux Wayland smoothstep baseline
+  - [x] Add `Scroll & Trackpad Speed` slider (`0.5×`–`2.0×`, step `0.1`, live readout + Reset) in `Settings -> Tabs & Browsing`
+- [x] **27.3 — 1-Click Bookmark Import (`src/browser/import.rs`, `src/ui/settings_view.rs`)**
+  - [x] Auto-detect installed Chromium-family (`Bookmarks` JSON) and Firefox-family (lock-safe temp-copy read-only `places.sqlite`) profiles on demand across Linux, macOS, and Windows, plus Netscape HTML import via `rfd`
+  - [x] Deduplicate against `BookmarkStore` and display 1-click browser buttons + inline import report banner in `Settings -> Home & Startup`
+- [x] **27.4 — Private / Incognito Window (`src/main.rs`, `src/ipc.rs`, `src/engine/mod.rs`, `src/storage/`, `src/ui/`)**
+  - [x] Support `--private` / `--incognito` CLI launch (`Ctrl+Shift+N`, Hamburger menu, Command Palette) bypassing single-instance IPC
+  - [x] Use isolated temp `root_cache_path` (cleaned on exit) with in-memory `cache_path`, block writes to history/session/closed tabs/downloads/passwords, and render purple `Private` badge + Startpage banner
