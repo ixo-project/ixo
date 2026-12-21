@@ -73,9 +73,9 @@
 ---
 
 ### Phase 8: Polish, Storage & Release
-- [ ] Implement local SQLite database for search history and bookmarks
+- [x] Implement local SQLite database for search history and bookmarks
 - [x] Add session restore (reopen tabs from previous session in sleeping state)
-- [ ] Package standalone release binary (`cargo build --release`)
+- [x] Package standalone release binary (`cargo build --release`)
 - [ ] Comprehensive performance profiling and leak checks
 
 ---
@@ -164,7 +164,7 @@
   - [x] Upgrade Content Shield (`src/filter/`) to a full native Rust filter engine (`adblock-rust` + EasyList/EasyPrivacy) to block heavy ad/tracker scripts at the network layer before JS parsing
 
 #### Tier 3 — Ultimate Native-Class 120–144Hz & Video Smoothness (Cross-Platform)
-- [-] **12.6 — Zero-Copy Shared GPU Texture (`on_accelerated_paint`) & 2D Dirty-Rect GPU Upload**
+- [x] **12.6 — Zero-Copy Shared GPU Texture (`on_accelerated_paint`) & 2D Dirty-Rect GPU Upload**
   - [x] **2D Sub-Rect Dirty GPU Upload (`on_paint` → `wgpu`):** Upload exact 2D `dirty_rects` sub-regions via `queue.write_texture` (with automatic band/full fallback above 65% area) to cut partial-paint PCIe/RAM bandwidth by up to 90% on Linux, Windows, and macOS
   - [x] **True Zero-Copy `on_accelerated_paint` (`wgpu 27` + `vendor/wgpu-hal` DMA-BUF patch + Settings Kill-Switch):**
     - [x] **Linux:** Vulkan DMA-BUF direct bind (`VK_KHR_external_memory_fd`, `VK_EXT_external_memory_dma_buf`, `VK_EXT_image_drm_format_modifier`, `VK_EXT_queue_family_foreign`) via `ash 0.38` + `wgpu-hal 27` (0 CPU copy, 0 GPU copy, 0 extra `queue.submit`)
@@ -196,8 +196,9 @@
   - [x] **Windows:** Setup Wizard (**Inno Setup** `shoclaw.iss`) + portable `.zip` bundling CEF DLLs, Start Menu shortcuts, Default Browser registry registration, and clean Uninstaller
   - [x] **macOS:** Signed & notarization-ready **`.dmg`** containing `Shoclaw.app` bundle (`Info.plist`, `.icns`, CEF Framework)
   - [x] **Trust & Anti-False-Positive:** Configured CI `SHA256SUMS.txt` checksums, optional Windows Authenticode signing, and macOS Developer ID + `notarytool` notarization hooks
-- [ ] **14.3 — Long-Run Profiling & `v1.0.0` Stable Tag**
-  - [ ] Run 24h soak test / memory leak profiling across 50+ tabs and release official `v1.0.0` Stable
+- [-] **14.3 — Long-Run Profiling & Stable Releases**
+  - [x] Release stable tags (`v1.0.0` – `v1.5.3`) across Linux, Windows, and macOS
+  - [ ] Run 24h soak test / memory leak profiling across 50+ tabs
 
 ---
 

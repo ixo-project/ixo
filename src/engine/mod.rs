@@ -705,6 +705,8 @@ pub fn take_zero_copy_fallback_pending() -> Option<(String, bool)> {
 
 pub fn init_platform_env() {
     let zero_copy = is_zero_copy_gpu_enabled();
+    let is_browser_process = !std::env::args_os()
+        .any(|a| a.to_string_lossy().starts_with("--type="));
     #[cfg(target_os = "linux")]
     {
         if std::env::var_os("__NV_DISABLE_EXPLICIT_SYNC").is_none() {
@@ -746,8 +748,10 @@ pub fn init_platform_env() {
             if std::env::var_os("AMD_DEBUG").is_none() {
                 std::env::set_var("AMD_DEBUG", "nodcc");
             }
-            eprintln!("[ixo][gpu] Render mode: Zero-Copy GPU (Linux Vulkan DMA-BUF, auto-fallback enabled)");
-        } else {
+            if is_browser_process {
+                eprintln!("[ixo][gpu] Render mode: Zero-Copy GPU (Linux Vulkan DMA-BUF, auto-fallback enabled)");
+            }
+        } else if is_browser_process {
             eprintln!("[ixo][gpu] Render mode: Compatibility (CPU->GPU on_paint)");
         }
     }
@@ -761,18 +765,22 @@ pub fn init_platform_env() {
                 std::env::set_var("WGPU_BACKEND", "gl");
             }
         }
-        if zero_copy {
-            eprintln!("[ixo][gpu] Render mode: Zero-Copy GPU (Windows DX12 DXGI, auto-fallback enabled)");
-        } else {
-            eprintln!("[ixo][gpu] Render mode: Compatibility (OpenGL + CPU->GPU on_paint)");
+        if is_browser_process {
+            if zero_copy {
+                eprintln!("[ixo][gpu] Render mode: Zero-Copy GPU (Windows DX12 DXGI, auto-fallback enabled)");
+            } else {
+                eprintln!("[ixo][gpu] Render mode: Compatibility (OpenGL + CPU->GPU on_paint)");
+            }
         }
     }
     #[cfg(target_os = "macos")]
     {
-        if zero_copy {
-            eprintln!("[ixo][gpu] Render mode: Zero-Copy GPU (macOS Metal IOSurface, auto-fallback enabled)");
-        } else {
-            eprintln!("[ixo][gpu] Render mode: Compatibility (CPU->GPU on_paint)");
+        if is_browser_process {
+            if zero_copy {
+                eprintln!("[ixo][gpu] Render mode: Zero-Copy GPU (macOS Metal IOSurface, auto-fallback enabled)");
+            } else {
+                eprintln!("[ixo][gpu] Render mode: Compatibility (CPU->GPU on_paint)");
+            }
         }
     }
 }
