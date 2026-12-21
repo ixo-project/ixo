@@ -247,10 +247,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|s| s.window_height)
         .filter(|&h| h >= 420.0 && h <= 4320.0)
         .unwrap_or(820.0);
-    let init_maximized = saved_session
-        .as_ref()
-        .map(|s| s.window_maximized)
-        .unwrap_or(false);
 
     diag::note("Chromium started; opening the window");
     let res = iced::application(move || IxoApp::boot(cli_url.clone()), IxoApp::update, IxoApp::view)
@@ -261,7 +257,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .window(window::Settings {
             size: Size::new(init_w, init_h),
             min_size: Some(Size::new(640.0, 420.0)),
-            maximized: init_maximized,
+            // Never open maximized: on Windows a window created maximized while still hidden
+            // could stay invisible for good (Ixo kept running with no window). The saved
+            // maximized state is applied once the window is on screen.
+            maximized: false,
             decorations: false,
             exit_on_close_request: false,
             icon: load_window_icon(),
