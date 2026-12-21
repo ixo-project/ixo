@@ -2,7 +2,19 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Smaller updates for Ixo in Program Files, and pages fill the window right after you restore Ixo."
+tagline = "Full YouTube homepage rows with zero empty ad holes, faster Startpage memory trim, and quieter Linux startup."
+
+[[fixes]]
+title = "YouTube Homepage Ad-Slot Backfill"
+summary = "Blocked feed ads are stripped before layout runs and slots above shelves like Shorts are backfilled with real videos so rows stay full, with ad blocking kept strictly on."
+
+[[fixes]]
+title = "Restore After Minimize & Wayland Logs"
+summary = "Adds extra 0×0 viewport protection and immediate restore on focus, and silences the Linux Wayland+Vulkan startup error."
+
+[[fixes]]
+title = "Startpage Startup Trim & Linux zram Reclaim"
+summary = "Trims idle working sets ~2 seconds after opening on the Startpage (skipped when restoring websites) and safely reclaims cold memory on Linux zram/swap."
 
 [[fixes]]
 title = "Small Updates in Program Files"
@@ -29,5 +41,5 @@ title = "Honest Memory on Linux"
 summary = "On Linux, Ixo's Task Manager no longer counts shared program files as memory, so its numbers now match Windows and Chrome."
 
 [[fixes]]
-title = "Includes all v1.5.0 and v1.4 Improvements"
+title = "Includes all v1.5.1, v1.5.0 and v1.4 Improvements"
 summary = "No more typing lag in WhatsApp and other pages, Ixo opens reliably after an update, Google sign-in works, updates you can see that are about 10x smaller, and Chrome extensions you can find and add from Ixo."

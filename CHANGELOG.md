@@ -7,6 +7,27 @@ same pull request that changes the version in `Cargo.toml`.
 Versions follow `major.minor.patch`: new features raise the minor number, fixes only raise the
 patch number.
 
+## [1.5.2] - 2026-12-21
+
+Cleaner YouTube homepage grids with zero empty ad slots, faster idle startup memory trim with safe
+Linux zram/swap reclaim, harder minimize-restore protection, and quieter Linux Wayland logs.
+
+### Fixes
+
+- **YouTube Homepage Ad-Slot Backfill:** Blocked homepage feed ads (`adSlotRenderer`, `inFeedAdLayoutRenderer`, `displayAdRenderer`, promoted cards, and masthead banners) are now stripped at the JSON layer before layout runs, and removed slots above full-width shelves (such as Shorts) are automatically backfilled with the next real video card so rows stay completely full. Watch sidebar and search ad slots are pruned as well, and player/mid-roll ad blocking remains strictly enforced.
+- **Extra Restore-After-Minimize Protection:** Alongside the `v1.5.1` `Resized(0×0)` fix, `CefViewport::update` now ignores minimized `0×0` bounds and immediately restores viewport dimensions on `Window::Focused` so pages never get stuck squeezed in a corner on Windows.
+- **Quiet Linux Wayland / Compatibility Logs:** Appended `Vulkan` to Linux `--disable-features` when running Compatibility Mode or `--ozone-platform=wayland`, silencing Chromium's Wayland+Vulkan startup error.
+
+### Performance
+
+- **Startpage-Only Startup Memory Trim:** Triggers a single lightweight working-set trim ~2 seconds after launch when Ixo opens with no live webviews (Startpage / internal UI only). When session restore opens directly into an active website, the trim is skipped.
+- **Safe Linux zram / Swap Reclaim:** `trim_os_working_sets()` now reclaims cold memory through `cgroup v2 memory.reclaim` strictly when running inside a dedicated Ixo scope/service, falling back safely to `madvise(MADV_PAGEOUT)` on own anonymous pages and `malloc_trim(0)`.
+
+### Contributors
+
+- [@ryhndastra](https://github.com/ryhndastra)
+- [@iReexus](https://github.com/iReexus)
+
 ## [1.5.1] - 2026-12-20
 
 Small updates now work for Ixo installed in Program Files, and pages fill the window again

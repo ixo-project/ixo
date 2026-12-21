@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.5.1</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
+  <strong>Status:</strong> <code>v1.5.2</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
 </p>
 
 <p align="center">
@@ -28,6 +28,12 @@
 </p>
 
 ---
+
+## What's New in v1.5.2
+
+- **YouTube Homepage Ad-Slot Backfill:** Blocked feed ads are stripped in JSON before layout runs, and removed slots above shelves like Shorts are backfilled with real videos so rows stay full without loosening ad blocking.
+- **Startpage Startup Trim & Linux zram Reclaim:** Trims idle working sets ~2 seconds after opening on the Startpage (skipped when restoring websites) and safely reclaims cold memory on Linux zram/swap.
+- **Extra Minimize-Restore Guard & Quiet Wayland Logs:** Hardens `0×0` viewport guards on restore-from-minimize and silences the Linux Wayland+Vulkan startup error.
 
 ## What's New in v1.5.1
 
