@@ -442,24 +442,17 @@ impl IxoApp {
                 Task::none()
             }
             Message::ZoomIn => {
-                self.zoom_level = (self.zoom_level + 0.5).min(5.0);
-                if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
-                    wv.set_zoom_level(self.zoom_level);
-                }
+                let next = (self.zoom_level + 0.5).min(5.0);
+                self.set_active_tab_zoom(next);
                 Task::none()
             }
             Message::ZoomOut => {
-                self.zoom_level = (self.zoom_level - 0.5).max(-3.0);
-                if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
-                    wv.set_zoom_level(self.zoom_level);
-                }
+                let next = (self.zoom_level - 0.5).max(-3.0);
+                self.set_active_tab_zoom(next);
                 Task::none()
             }
             Message::ZoomReset => {
-                self.zoom_level = 0.0;
-                if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
-                    wv.set_zoom_level(0.0);
-                }
+                self.set_active_tab_zoom(0.0);
                 Task::none()
             }
             Message::OpenPrivacySettings => {

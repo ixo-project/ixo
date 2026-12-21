@@ -154,6 +154,7 @@ impl IxoApp {
                 self.suggest_open = false;
                 self.viewport_focused = false;
                 self.split_focused = false;
+                self.sync_active_tab_zoom();
                 self.save_session();
                 self.url_focused = true;
                 self.url_selected_all = false;
@@ -533,6 +534,8 @@ impl IxoApp {
                     if self.devtools_open {
                         self.open_devtools_for_active_tab(None);
                     }
+                } else {
+                    self.sync_active_tab_zoom();
                 }
                 Task::none()
             }
@@ -1082,6 +1085,7 @@ impl IxoApp {
                     if let Some(t) = self.tabs.active_tab() {
                         self.url_input = format_display_url(&t.url);
                     }
+                    self.sync_active_tab_zoom();
                     self.sync_tab_visibility();
                 }
                 Task::none()

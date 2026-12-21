@@ -695,12 +695,13 @@ impl IxoApp {
             }
             Message::SettingDefaultZoom(z) => {
                 self.config.appearance.default_zoom = z;
-                self.zoom_level = z;
                 for tab in &self.tabs.tabs {
                     if let Some(ref wv) = tab.webview {
-                        wv.set_zoom_level(z);
+                        let tab_zoom = self.zoom_for_url(&tab.url);
+                        wv.set_zoom_level(tab_zoom);
                     }
                 }
+                self.sync_active_tab_zoom();
                 let _ = self.config.save();
                 Task::none()
             }

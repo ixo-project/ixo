@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::data_dir;
 
@@ -53,12 +53,35 @@ fn default_true() -> bool {
     true
 }
 
+/// Extract a normalized lowercase host from an `http://` or `https://` URL.
+pub fn host_from_url(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let after_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))?;
+    let authority = after_scheme.split(['/', '?', '#']).next()?;
+    let host_port = authority.rsplit('@').next()?;
+    let host = if host_port.starts_with('[') {
+        host_port.split(']').next()?.trim_start_matches('[')
+    } else {
+        host_port.split(':').next()?
+    };
+    let host = host.trim().to_ascii_lowercase();
+    if host.is_empty() {
+        None
+    } else {
+        Some(host)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SitePref {
     #[serde(default = "default_true")]
     pub shield_enabled: bool,
     #[serde(default)]
     pub permissions: HashMap<SitePermissionKind, PermissionState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoom_level: Option<f64>,
 }
 
 impl Default for SitePref {
@@ -66,7 +89,14 @@ impl Default for SitePref {
         Self {
             shield_enabled: true,
             permissions: HashMap::new(),
+            zoom_level: None,
         }
+    }
+}
+
+impl SitePref {
+    fn is_default(&self) -> bool {
+        self.shield_enabled && self.permissions.is_empty() && self.zoom_level.is_none()
     }
 }
 
@@ -81,8 +111,11 @@ impl SitePrefsStore {
     }
 
     pub fn load() -> Self {
-        let path = Self::file_path();
-        if let Ok(content) = fs::read_to_string(&path) {
+        Self::load_from(&Self::file_path())
+    }
+
+    pub fn load_from(path: &Path) -> Self {
+        if let Ok(content) = fs::read_to_string(path) {
             if let Ok(store) = serde_json::from_str::<SitePrefsStore>(&content) {
                 return store;
             }
@@ -91,9 +124,12 @@ impl SitePrefsStore {
     }
 
     pub fn save(&self) {
-        let path = Self::file_path();
+        self.save_to(&Self::file_path());
+    }
+
+    pub fn save_to(&self, path: &Path) {
         if let Ok(json) = serde_json::to_string_pretty(&self) {
-            let _ = crate::storage::atomic_write(&path, json.as_bytes());
+            let _ = crate::storage::atomic_write(path, json.as_bytes());
         }
     }
 
@@ -136,5 +172,159 @@ impl SitePrefsStore {
             .collect();
         out.sort();
         out
+    }
+
+    /// Returns the per-site zoom override if one is stored (non-zero), or `None`.
+    pub fn zoom_level_override(&self, host: &str) -> Option<f64> {
+        let key = host.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return None;
+        }
+        self.sites
+            .get(&key)
+            .and_then(|p| p.zoom_level)
+            .filter(|z| z.is_finite() && z.abs() > 1e-6)
+    }
+
+    /// Returns the saved zoom level for `host`, falling back to `0.0`.
+    pub fn zoom_level(&self, host: &str) -> f64 {
+        self.zoom_level_override(host).unwrap_or(0.0)
+    }
+
+    fn update_zoom_level(&mut self, host: &str, zoom: f64) -> bool {
+        let key = host.trim().to_ascii_lowercase();
+        if key.is_empty() || !zoom.is_finite() {
+            return false;
+        }
+        if zoom.abs() < 1e-6 {
+            if let Some(entry) = self.sites.get_mut(&key) {
+                if entry.zoom_level.take().is_some() {
+                    if entry.is_default() {
+                        self.sites.remove(&key);
+                    }
+                    return true;
+                }
+            }
+            return false;
+        }
+        let entry = self.sites.entry(key).or_default();
+        let changed = entry
+            .zoom_level
+            .map(|prev| (prev - zoom).abs() > 1e-9)
+            .unwrap_or(true);
+        if changed {
+            entry.zoom_level = Some(zoom);
+        }
+        changed
+    }
+
+    /// Persist a per-site zoom level for `host`. Passing `0.0` clears the override.
+    pub fn set_zoom_level(&mut self, host: &str, zoom: f64) {
+        if self.update_zoom_level(host, zoom) {
+            self.save();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_prefs_path(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "ixo_site_prefs_test_{}_{}_{}.json",
+            tag,
+            std::process::id(),
+            nanos
+        ))
+    }
+
+    #[test]
+    fn zoom_level_defaults_to_zero_for_unknown_host() {
+        let store = SitePrefsStore::default();
+        assert_eq!(store.zoom_level("example.com"), 0.0);
+        assert_eq!(store.zoom_level_override("example.com"), None);
+        assert_eq!(store.zoom_level(""), 0.0);
+    }
+
+    #[test]
+    fn zoom_level_persists_per_host_and_reloads_from_disk() {
+        let path = temp_prefs_path("persist");
+        let mut store = SitePrefsStore::default();
+        assert!(store.update_zoom_level("GitHub.com", 1.5));
+        assert!(store.update_zoom_level("docs.rs", -0.5));
+        store.save_to(&path);
+
+        let reloaded = SitePrefsStore::load_from(&path);
+        let _ = fs::remove_file(&path);
+
+        assert_eq!(reloaded.zoom_level("github.com"), 1.5);
+        assert_eq!(reloaded.zoom_level("GITHUB.COM"), 1.5);
+        assert_eq!(reloaded.zoom_level("docs.rs"), -0.5);
+        assert_eq!(reloaded.zoom_level("example.org"), 0.0);
+    }
+
+    #[test]
+    fn zoom_level_reset_to_zero_clears_override_and_prunes_default_entry() {
+        let path = temp_prefs_path("reset");
+        let mut store = SitePrefsStore::default();
+        assert!(store.update_zoom_level("example.com", 1.0));
+        assert_eq!(store.zoom_level("example.com"), 1.0);
+        assert!(store.sites.contains_key("example.com"));
+
+        // Resetting to 0.0 removes zoom_level and prunes the now-default site entry.
+        assert!(store.update_zoom_level("example.com", 0.0));
+        assert_eq!(store.zoom_level("example.com"), 0.0);
+        assert_eq!(store.zoom_level_override("example.com"), None);
+        assert!(!store.sites.contains_key("example.com"));
+
+        // Resetting an already-default host is a no-op.
+        assert!(!store.update_zoom_level("example.com", 0.0));
+
+        // When another preference exists, resetting zoom keeps the other pref and omits zoom_level in JSON.
+        store.sites.entry("shield-off.test".to_string()).or_default().shield_enabled = false;
+        assert!(store.update_zoom_level("shield-off.test", 0.5));
+        assert!(store.update_zoom_level("shield-off.test", 0.0));
+        assert!(store.sites.contains_key("shield-off.test"));
+        assert!(!store.shield_enabled("shield-off.test"));
+        assert_eq!(store.zoom_level("shield-off.test"), 0.0);
+
+        store.save_to(&path);
+        let raw = fs::read_to_string(&path).expect("saved json");
+        let _ = fs::remove_file(&path);
+        assert!(!raw.contains("zoom_level"));
+    }
+
+    #[test]
+    fn legacy_json_without_zoom_level_deserializes_with_default_zero() {
+        let legacy = r#"{"sites":{"example.com":{"shield_enabled":false,"permissions":{}}}}"#;
+        let store: SitePrefsStore = serde_json::from_str(legacy).expect("deserialize legacy");
+        assert!(!store.shield_enabled("example.com"));
+        assert_eq!(store.zoom_level("example.com"), 0.0);
+        assert_eq!(store.zoom_level_override("example.com"), None);
+    }
+
+    #[test]
+    fn host_from_url_normalizes_http_and_ignores_internal_pages() {
+        assert_eq!(
+            host_from_url("https://GitHub.com:443/ixo/browser?tab=1"),
+            Some("github.com".to_string())
+        );
+        assert_eq!(
+            host_from_url("http://localhost:3000/app"),
+            Some("localhost".to_string())
+        );
+        assert_eq!(
+            host_from_url("https://user@Example.Org?foo=bar"),
+            Some("example.org".to_string())
+        );
+        assert_eq!(host_from_url("ixo://settings"), None);
+        assert_eq!(host_from_url("about:blank"), None);
+        assert_eq!(host_from_url(""), None);
     }
 }

@@ -1943,6 +1943,7 @@ impl IxoApp {
         app.apply_performance_mode();
         app.refresh_workspace_icons();
         app.sync_internal_assets_memory();
+        app.zoom_level = app.zoom_for_url(&start_url);
         crate::filter::start_filter_list_sync();
 
         if app.config.general.onboarding_completed && !is_internal_page(&start_url) {
@@ -2610,6 +2611,51 @@ impl IxoApp {
         state.save();
     }
 
+    pub(super) fn zoom_for_url(&self, url: &str) -> f64 {
+        if let Some(host) = crate::storage::site_prefs::host_from_url(url) {
+            self.site_prefs
+                .zoom_level_override(&host)
+                .unwrap_or(self.config.appearance.default_zoom)
+        } else {
+            self.config.appearance.default_zoom
+        }
+    }
+
+    pub(super) fn apply_tab_zoom(&mut self, tab_id: u64) {
+        let Some(url) = self.tabs.get_tab(tab_id).map(|t| t.url.clone()) else {
+            return;
+        };
+        let zoom = self.zoom_for_url(&url);
+        if let Some(wv) = self.tabs.get_tab(tab_id).and_then(|t| t.webview.as_ref()) {
+            wv.set_zoom_level(zoom);
+        }
+        if self.tabs.active_tab_id == Some(tab_id) {
+            self.zoom_level = zoom;
+        }
+    }
+
+    pub(super) fn sync_active_tab_zoom(&mut self) {
+        if let Some(id) = self.tabs.active_tab_id {
+            self.apply_tab_zoom(id);
+        } else {
+            self.zoom_level = self.config.appearance.default_zoom;
+        }
+    }
+
+    pub(super) fn set_active_tab_zoom(&mut self, zoom: f64) {
+        let zoom = if zoom.abs() < 1e-6 { 0.0 } else { zoom };
+        self.zoom_level = zoom;
+        if let Some(tab) = self.tabs.active_tab() {
+            let url = tab.url.clone();
+            if let Some(ref wv) = tab.webview {
+                wv.set_zoom_level(zoom);
+            }
+            if let Some(host) = crate::storage::site_prefs::host_from_url(&url) {
+                self.site_prefs.set_zoom_level(&host, zoom);
+            }
+        }
+    }
+
     pub(super) fn ensure_tab_webview(&mut self, tab_id: u64, size: (i32, i32)) {
         let (url, needs_create) = match self.tabs.get_tab(tab_id) {
             Some(t) => (t.url.clone(), t.webview.is_none() && !is_internal_page(&t.url)),
@@ -2626,6 +2672,7 @@ impl IxoApp {
                         tab.mark_idle();
                     }
                 }
+                self.apply_tab_zoom(tab_id);
                 let _ = self.tabs.enforce_hibernation_limit();
             }
         }
@@ -2971,6 +3018,7 @@ impl IxoApp {
             let sz = self.viewport_size;
             self.ensure_tab_webview(id, sz);
         }
+        self.sync_active_tab_zoom();
         self.sync_tab_visibility();
     }
 
@@ -3704,6 +3752,7 @@ impl IxoApp {
                     if self.tabs.active_tab_id == Some(tab_id) && !self.suggest_open {
                         self.url_input = format_display_url(&url);
                     }
+                    self.apply_tab_zoom(tab_id);
                 }
                 EngineEvent::NavStateChanged {
                     tab_id,
@@ -3723,6 +3772,9 @@ impl IxoApp {
                         tab.is_loading = is_loading;
                         tab.can_go_back = can_go_back;
                         tab.can_go_forward = can_go_forward;
+                    }
+                    if !is_loading {
+                        self.apply_tab_zoom(tab_id);
                     }
                 }
                 EngineEvent::FaviconChanged { tab_id, icon_url } => {
@@ -3827,6 +3879,7 @@ impl IxoApp {
                         self.favicons.get_or_fetch(&url);
                         self.url_input = format_display_url(&url);
                         self.viewport_focused = true;
+                        self.sync_active_tab_zoom();
                         self.sync_tab_visibility();
                     }
                 }
