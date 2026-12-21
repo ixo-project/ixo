@@ -26,7 +26,7 @@ pub fn devtools_host() -> String {
 pub use efficiency::{
     latest_process_tree_memory_bytes, process_tree_memory_bytes,
     request_process_tree_memory_refresh, set_efficiency_mode, snapshot_task_manager,
-    terminate_child_process, trim_os_working_sets, OsProcessInfo, ProcessRole,
+    terminate_child_process, trim_os_working_sets, trim_os_working_sets_in_background, OsProcessInfo, ProcessRole,
     TaskManagerSnapshot,
 };
 #[cfg(windows)]
