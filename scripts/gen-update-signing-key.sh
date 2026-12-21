@@ -18,8 +18,8 @@ OUT_DIR="${1:-$HOME/ixo-update-signing}"
 PRIV="$OUT_DIR/ixo-update-signing.pem"
 PUB="$OUT_DIR/ixo-update-signing.pub"
 
-if ! openssl version 2>/dev/null | grep -q "^OpenSSL 3"; then
-    echo "OpenSSL 3 is required (found: $(openssl version 2>/dev/null || echo none))." >&2
+if ! openssl version 2>/dev/null | grep -qE "^OpenSSL ([3-9]|[1-9][0-9])"; then
+    echo "OpenSSL 3 or newer is required (found: $(openssl version 2>/dev/null || echo none))." >&2
     exit 1
 fi
 if [[ -e "$PRIV" ]]; then
