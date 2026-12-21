@@ -1041,8 +1041,17 @@ pub fn trim_os_working_sets() {
         unsafe {
             let _ = malloc_trim(0);
         }
-        linux_reclaim_idle_pages();
     }
+}
+
+/// Like `trim_os_working_sets`, and on Linux with swap or zram also pushes cold pages of Ixo
+/// out to swap. Only for when Ixo is in the background: pages pushed out while the user is
+/// working have to come back from swap right away, which made Ixo sluggish (Fedora uses zram
+/// by default), most of all right after startup.
+pub fn trim_os_working_sets_in_background() {
+    trim_os_working_sets();
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    linux_reclaim_idle_pages();
 }
 
 #[cfg(target_os = "linux")]
