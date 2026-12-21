@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.5.3</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
+  <strong>Status:</strong> <code>v1.6.0</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
 </p>
 
 <p align="center">
@@ -28,6 +28,13 @@
 </p>
 
 ---
+
+## What's New in v1.6.0
+
+- **Private / Incognito Window (`Ctrl+Shift+N`):** Isolated in-memory private window with zero writes to history, session, closed tabs, downloads, or passwords, a subtle `Private` badge, and a clean dedicated Incognito Startpage with its own private-only wallpaper.
+- **1-Click Bookmark Import:** Auto-detects Chrome, Chromium, Brave, Edge, Vivaldi, Firefox, Zen, and LibreWolf profiles on demand (plus Netscape HTML files) in `Settings → Home & Startup` with automatic deduplication.
+- **Per-Site Zoom Memory:** Automatically saves and restores zoom levels per website across tab switches, reloads, and restarts.
+- **Scroll & Trackpad Speed Slider (`0.5×`–`2.0×`) & Smooth Wayland Scrolling:** Live scroll sensitivity tuning in `Settings → Tabs & Browsing`, plus responsive Linux Wayland trackpad scrolling across both webpages and native Iced pages.
 
 ## What's New in v1.5.3
 

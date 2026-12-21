@@ -2,56 +2,28 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Ixo always opens its window on Windows, feels snappier on Linux, and .rpm installs get small updates."
-
-[[fixes]]
-title = "Window Always Opens on Windows"
-summary = "Closing Ixo while maximized could leave the next start running with no window. It now opens normally and maximizes right after it appears."
-
-[[fixes]]
-title = "Snappier Linux with zram"
-summary = "Ixo moves memory to swap only while it is in the background, so it no longer feels slow right after startup on Fedora and other zram systems."
-
-[[fixes]]
-title = "Small Updates for the .rpm"
-summary = "Ixo installed from the .rpm now gets the ~17 MB update with one administrator prompt instead of the full 171 MB package."
-
-[[fixes]]
-title = "YouTube Homepage Ad-Slot Backfill"
-summary = "Blocked feed ads are stripped before layout runs and slots above shelves like Shorts are backfilled with real videos so rows stay full, with ad blocking kept strictly on."
-
-[[fixes]]
-title = "Restore After Minimize & Wayland Logs"
-summary = "Adds extra 0×0 viewport protection and immediate restore on focus, and silences the Linux Wayland+Vulkan startup error."
-
-[[fixes]]
-title = "Startpage Startup Trim & Linux zram Reclaim"
-summary = "Trims idle working sets ~2 seconds after opening on the Startpage (skipped when restoring websites) and safely reclaims cold memory on Linux zram/swap."
-
-[[fixes]]
-title = "Small Updates in Program Files"
-summary = "If Ixo is installed for all users, updates now download about 15 MB instead of 145 MB. Windows asks once for permission to install them, just like the installer does."
-
-[[fixes]]
-title = "Restore After Minimize"
-summary = "After you minimize Ixo and open it again, the page fills the window right away instead of sitting squeezed in a corner."
+tagline = "Private / Incognito windows, 1-click bookmark import, per-site zoom memory, scroll speed tuning, and smooth Wayland trackpad scrolling."
 
 [[new]]
-title = "See Your Download Start"
-summary = "When a download starts, the file's icon pops up in the middle of the page, flies over to the download button and turns into the progress ring, so you always know the file is downloading."
+title = "Private / Incognito Window (Ctrl+Shift+N)"
+summary = "Open an isolated Private window with an in-memory profile, zero writes to history/session/passwords, a subtle Private badge, and a clean dedicated Incognito Startpage."
+
+[[new]]
+title = "1-Click Bookmark Import"
+summary = "Import bookmarks in one click from Chrome, Chromium, Brave, Edge, Vivaldi, Firefox, Zen, LibreWolf, or any Netscape HTML file in Settings → Home & Startup, with automatic deduplication."
+
+[[new]]
+title = "Per-Site Zoom Memory"
+summary = "Ixo now remembers your zoom level per website and restores it automatically when switching tabs or navigating."
+
+[[new]]
+title = "Scroll & Trackpad Speed Slider (0.5×–2.0×)"
+summary = "Fine-tune trackpad and mouse wheel sensitivity live in Settings → Tabs & Browsing with a one-click Reset to 1.0×."
 
 [[fixes]]
-title = "Add to Chrome Works in Ixo"
-summary = "The Chrome Web Store's own Add to Chrome button no longer closes Ixo. It now installs the extension through Ixo, just like the Add to Ixo button in the toolbar."
+title = "Smooth Linux Wayland Trackpad Scrolling"
+summary = "Raised the Linux Wayland trackpad 1.0× baseline and boosted scrolling across both webpages and native pages like Settings, History, Bookmarks, and Downloads."
 
 [[fixes]]
-title = "Less Memory"
-summary = "The camera and screen-capture service now closes when no tab has used it for a minute, and Ixo's interface uses up to 32 MB less memory."
-
-[[fixes]]
-title = "Honest Memory on Linux"
-summary = "On Linux, Ixo's Task Manager no longer counts shared program files as memory, so its numbers now match Windows and Chrome."
-
-[[fixes]]
-title = "Includes all v1.5.2, v1.5.1, v1.5.0 and v1.4 Improvements"
-summary = "No more typing lag in WhatsApp and other pages, Ixo opens reliably after an update, Google sign-in works, updates you can see that are about 10x smaller, and Chrome extensions you can find and add from Ixo."
+title = "Includes all v1.5.3, v1.5.2, v1.5.1 and v1.5.0 Improvements"
+summary = "Reliable maximized window startup on Windows, snappy Linux zram behavior, small .rpm and Program Files updates, YouTube ad-slot backfill, download launch animation, and Chrome Web Store install."

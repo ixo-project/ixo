@@ -7,6 +7,30 @@ same pull request that changes the version in `Cargo.toml`.
 Versions follow `major.minor.patch`: new features raise the minor number, fixes only raise the
 patch number.
 
+## [1.6.0] - 2026-12-21
+
+Private / Incognito windows with a dedicated wallpaper, 1-click bookmark import from Chrome,
+Brave, Edge, Firefox and HTML, per-site zoom memory, a Scroll & Trackpad Speed slider, and
+responsive Linux Wayland trackpad scrolling — all with zero new dependencies and zero extra
+background RAM.
+
+### New
+
+- **Private / Incognito Window (`Ctrl+Shift+N` / `--private`):** Opens an isolated private window with an in-memory CEF cache and a temporary profile cleaned up on exit. Never writes to browsing history, saved sessions, closed tabs, downloads, or the password vault. Features a subtle purple `Private` badge, `Ixo — Private` window title, and a clean dedicated Incognito Startpage with its own private-only wallpaper.
+- **1-Click Bookmark Import:** Auto-detects installed Chrome, Chromium, Brave, Microsoft Edge, Vivaldi, Firefox, Zen, and LibreWolf profiles on demand across Linux, Windows, and macOS (including lock-safe read-only SQLite import for Firefox-family browsers), plus Netscape HTML file import. Deduplicates against existing bookmarks and reports imported vs. skipped counts right in `Settings → Home & Startup`.
+- **Per-Site Zoom Memory:** Remembers zoom levels per host (`ZoomIn`, `ZoomOut`, `ZoomReset`) and automatically restores each site's zoom when switching tabs, creating webviews, or finishing navigation. Resetting to `100%` clears the host override cleanly.
+- **Scroll & Trackpad Speed Slider (`0.5×`–`2.0×`):** Tune scroll sensitivity live from `Settings → Tabs & Browsing` with a step-snapped slider and one-click Reset to `1.0×`, applied lock-free to both trackpad gestures and mouse wheel notches.
+
+### Fixes & Improvements
+
+- **Responsive Linux Wayland Trackpad Scrolling:** Raised the Linux Wayland trackpad `1.0×` baseline with a smooth precision-to-flick curve (preserving exact scroll angle while leaving macOS and Windows native 1:1 scaling untouched) and boosted native Iced scrollables (`ixo://settings`, History, Bookmarks, Downloads, Passwords, Extensions, Sidebar, and overlays) so scrolling feels consistently smooth everywhere.
+- **Organization Migration & Release Signing Readiness:** Migrated repository, auto-updater, and package repository URLs to the `ixo-project/ixo` GitHub organization and added OpenSSL 3+/4.x support in the Ed25519 release-signing key helper.
+- **Single-Line GPU Startup Log:** Guarded the `[ixo][gpu] Render mode:` log so it prints once from the main browser process instead of duplicating from CEF subprocesses.
+
+### Contributors
+
+- [@ryhndastra](https://github.com/ryhndastra)
+
 ## [1.5.3] - 2026-12-21
 
 Ixo always opens its window again on Windows, feels snappier on Linux systems with zram, and
