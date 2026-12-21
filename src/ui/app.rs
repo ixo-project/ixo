@@ -23,6 +23,7 @@ use crate::ui::viewport::ViewportInput;
 const LOGO_BYTES: &[u8] = include_bytes!("../../assets/logo.png");
 const WALLPAPER_1_BYTES: &[u8] = include_bytes!("../../assets/ixo_bg1.png");
 const WALLPAPER_2_BYTES: &[u8] = include_bytes!("../../assets/ixo_bg2.png");
+const WALLPAPER_PRIVATE_BYTES: &[u8] = include_bytes!("../../assets/ixo_bg_private.jpg");
 
 pub(super) const ACCENT: Color = Color::from_rgb(0.976, 0.451, 0.086); // #f97316
 pub(super) const ACCENT_SOFT: Color = Color::from_rgb(0.212, 0.133, 0.086);
@@ -1174,7 +1175,7 @@ fn fetch_local_devtools_url(target_url: &str) -> Option<String> {
 
 pub(super) fn load_wallpaper_handle_for(key: &str) -> Option<image::Handle> {
     if crate::storage::is_private_mode() {
-        return None;
+        return Some(image::Handle::from_bytes(WALLPAPER_PRIVATE_BYTES.to_vec()));
     }
     match key {
         "none" | "dark" | "obsidian" | "pure_black" => None,
@@ -4505,5 +4506,16 @@ impl IxoApp {
 
         layers.into()
     }
+}
 
+#[cfg(test)]
+mod private_wallpaper_tests {
+    use super::WALLPAPER_PRIVATE_BYTES;
+
+    #[test]
+    fn private_wallpaper_jpeg_decodes_cleanly() {
+        let img = ::image::load_from_memory(WALLPAPER_PRIVATE_BYTES)
+            .expect("assets/ixo_bg_private.jpg must decode cleanly as JPEG");
+        assert!(img.width() > 0 && img.height() > 0);
+    }
 }

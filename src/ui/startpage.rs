@@ -1,7 +1,7 @@
 use iced::widget::{
     button, column, container, image, mouse_area, row, stack, text, text_input, Space,
 };
-use iced::{Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Radians};
+use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length};
 
 use crate::ui::app::{is_internal_page, Message, IxoApp, ACCENT, ACCENT_SOFT};
 use crate::ui::loading::CometProgressBar;
@@ -9,222 +9,129 @@ use crate::ui::viewport::CefViewport;
 
 impl IxoApp {
     fn view_private_startpage(&self) -> Element<'_, Message> {
-        let violet = Color::from_rgb(0.753, 0.518, 0.988); // #c084fc
-        let violet_border = Color::from_rgba(0.659, 0.333, 0.969, 0.36);
-        let text_primary = Color::from_rgb(0.961, 0.953, 1.0); // #f5f3ff
-        let text_muted = Color::from_rgb(0.678, 0.635, 0.773); // #ada2c5
-        let text_body = Color::from_rgb(0.847, 0.820, 0.910); // #d8d1e8
-        let card_bg = Color::from_rgba(0.086, 0.063, 0.149, 0.84);
-        let card_border = Color::from_rgba(0.659, 0.333, 0.969, 0.24);
-        let divider_col = Color::from_rgba(0.659, 0.333, 0.969, 0.18);
+        let title_color = Color::from_rgb(0.953, 0.957, 0.973); // #F3F4F8
+        let caption_color = Color::from_rgb(0.576, 0.584, 0.671); // #9395AB
+        let placeholder_color = Color::from_rgb(0.525, 0.533, 0.620);
+        let fill_color = Color::from_rgba(12.0 / 255.0, 14.0 / 255.0, 20.0 / 255.0, 0.78);
+        let border_idle = Color::from_rgba(165.0 / 255.0, 148.0 / 255.0, 217.0 / 255.0, 0.20);
+        let border_focus = Color::from_rgb(0.604, 0.549, 0.831); // #9A8CD4
+        let selection_color = Color::from_rgba(0.604, 0.549, 0.831, 0.28);
 
-        let shield_badge = container(
-            image(self.icons.shield.clone())
-                .width(Length::Fixed(26.0))
-                .height(Length::Fixed(26.0)),
-        )
-        .width(Length::Fixed(54.0))
-        .height(Length::Fixed(54.0))
-        .center_x(Length::Fixed(54.0))
-        .center_y(Length::Fixed(54.0))
-        .style(move |_| container::Style {
-            background: Some(Background::Color(Color::from_rgba(
-                0.659, 0.333, 0.969, 0.16,
-            ))),
-            border: Border {
-                color: Color::from_rgba(0.753, 0.518, 0.988, 0.42),
-                width: 1.0,
-                radius: 999.0.into(),
-            },
-            ..container::Style::default()
-        });
-
-        let incognito_pill = container(
-            text("Incognito")
-                .size(11.0)
+        let hero = row![
+            image(self.logo_start_handle.clone()).width(30).height(30),
+            text("Ixo Private")
+                .size(24)
                 .font(iced::Font {
                     weight: iced::font::Weight::Semibold,
                     ..iced::Font::DEFAULT
                 })
-                .color(violet),
-        )
-        .padding([3, 10])
-        .style(move |_| container::Style {
-            background: Some(Background::Color(Color::from_rgba(
-                0.659, 0.333, 0.969, 0.16,
-            ))),
-            border: Border {
-                color: Color::from_rgba(0.753, 0.518, 0.988, 0.38),
-                width: 1.0,
-                radius: 999.0.into(),
-            },
-            ..container::Style::default()
-        });
-
-        let hero = column![
-            row![
-                shield_badge,
-                column![
-                    row![
-                        text("Ixo Private")
-                            .size(30)
-                            .font(iced::Font {
-                                weight: iced::font::Weight::Bold,
-                                ..iced::Font::DEFAULT
-                            })
-                            .color(text_primary),
-                        incognito_pill,
-                    ]
-                    .spacing(10)
-                    .align_y(Alignment::Center),
-                    text("Browse without leaving a trace on this device.")
-                        .size(13.5)
-                        .color(text_muted),
-                ]
-                .spacing(4),
-            ]
-            .spacing(16)
-            .align_y(Alignment::Center),
+                .color(title_color),
         ]
-        .align_x(Alignment::Center);
+        .spacing(10)
+        .align_y(Alignment::Center);
 
-        let search_input = text_input(
-            &format!(
-                "Search privately with {} or enter address",
-                self.active_search_engine_name()
-            ),
-            &self.startpage_query,
-        )
-        .on_input(Message::StartpageQueryChanged)
-        .on_submit(Message::StartpageSubmitted)
-        .padding([13, 10])
-        .size(14.5)
-        .width(Length::Fill)
-        .style(move |_, _| text_input::Style {
-            background: Background::Color(Color::TRANSPARENT),
-            border: Border::default(),
-            icon: text_muted,
-            placeholder: text_muted,
-            value: text_primary,
-            selection: Color::from_rgba(0.659, 0.333, 0.969, 0.30),
-        });
-
-        let omnibar = container(
-            row![
-                self.engine_visual(&self.config.general.search_engine, 20.0),
-                search_input,
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center)
-            .padding([0, 20]),
-        )
-        .width(Length::Fixed(720.0))
-        .style(move |_| container::Style {
-            background: Some(Background::Color(Color::from_rgba(
-                0.094, 0.067, 0.165, 0.94,
-            ))),
-            border: Border {
-                color: violet_border,
-                width: 1.0,
-                radius: 999.0.into(),
-            },
-            ..container::Style::default()
-        });
-
-        let bullet = |label: &'static str| {
-            row![
-                text("•").size(13).color(violet),
-                text(label).size(13).color(text_body),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-        };
-
-        let left_col = column![
-            text("Ixo won't save")
-                .size(13.5)
-                .font(iced::Font {
-                    weight: iced::font::Weight::Semibold,
-                    ..iced::Font::DEFAULT
-                })
-                .color(violet),
-            Space::new().height(4),
-            bullet("Your browsing history"),
-            bullet("Cookies and site data"),
-            bullet("Form entries and passwords"),
-        ]
-        .spacing(7)
-        .width(Length::FillPortion(1));
-
-        let right_col = column![
-            text("Still visible to")
-                .size(13.5)
-                .font(iced::Font {
-                    weight: iced::font::Weight::Semibold,
-                    ..iced::Font::DEFAULT
-                })
-                .color(text_muted),
-            Space::new().height(4),
-            bullet("Websites you visit"),
-            bullet("Your employer or school"),
-            bullet("Your internet service provider"),
-        ]
-        .spacing(7)
-        .width(Length::FillPortion(1));
-
-        let v_divider = container(Space::new().width(Length::Fixed(1.0)).height(Length::Fixed(96.0)))
-            .style(move |_| container::Style {
-                background: Some(Background::Color(divider_col)),
-                ..container::Style::default()
+        let search_input = text_input("Search privately or enter address", &self.startpage_query)
+            .on_input(Message::StartpageQueryChanged)
+            .on_submit(Message::StartpageSubmitted)
+            .padding(iced::Padding {
+                top: 13.0,
+                right: 20.0,
+                bottom: 13.0,
+                left: 46.0,
+            })
+            .size(14.0)
+            .width(Length::Fill)
+            .style(move |_, status| {
+                let focused = matches!(status, text_input::Status::Focused { .. });
+                text_input::Style {
+                    background: Background::Color(fill_color),
+                    border: Border {
+                        color: if focused { border_focus } else { border_idle },
+                        width: 1.0,
+                        radius: 999.0.into(),
+                    },
+                    icon: caption_color,
+                    placeholder: placeholder_color,
+                    value: title_color,
+                    selection: selection_color,
+                }
             });
 
-        let info_card = container(
-            row![left_col, v_divider, right_col]
-                .spacing(24)
-                .align_y(Alignment::Center),
-        )
-        .padding([20, 26])
-        .width(Length::Fixed(720.0))
-        .style(move |_| container::Style {
-            background: Some(Background::Color(card_bg)),
-            border: Border {
-                color: card_border,
-                width: 1.0,
-                radius: 16.0.into(),
-            },
-            ..container::Style::default()
-        });
+        let engine_btn = button(self.engine_visual(&self.config.general.search_engine, 18.0))
+            .on_press(Message::ToggleEnginePicker)
+            .padding([6, 6])
+            .style(move |_, status| button::Style {
+                background: if matches!(status, button::Status::Hovered) {
+                    Some(Background::Color(Color::from_rgba(
+                        165.0 / 255.0,
+                        148.0 / 255.0,
+                        217.0 / 255.0,
+                        0.14,
+                    )))
+                } else {
+                    None
+                },
+                border: Border {
+                    radius: 999.0.into(),
+                    ..Border::default()
+                },
+                ..button::Style::default()
+            });
+
+        let engine_slot = container(engine_btn)
+            .height(Length::Fill)
+            .center_y(Length::Fill)
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 10.0,
+            });
+
+        let omnibar = container(stack![search_input, engine_slot].width(Length::Fill))
+            .width(Length::Fill)
+            .max_width(580.0);
+
+        let caption = text("History, cookies, and site data clear when this window closes.")
+            .size(12.5)
+            .color(caption_color);
 
         let center_col = column![
             Space::new().height(Length::FillPortion(2)),
             hero,
-            Space::new().height(26),
-            omnibar,
             Space::new().height(24),
-            info_card,
+            omnibar,
+            Space::new().height(18),
+            caption,
             Space::new().height(Length::FillPortion(3)),
         ]
+        .padding([0, 24])
         .align_x(Alignment::Center)
         .width(Length::Fill);
 
-        let bg_gradient = Gradient::Linear(
-            iced::gradient::Linear::new(Radians(std::f32::consts::PI))
-                .add_stop(0.0, Color::from_rgb(0.043, 0.031, 0.078)) // #0b0814
-                .add_stop(0.45, Color::from_rgb(0.075, 0.051, 0.141)) // #130d24
-                .add_stop(1.0, Color::from_rgb(0.035, 0.027, 0.059)), // #09070f
-        );
-
-        mouse_area(
+        let fg = mouse_area(
             container(center_col)
                 .width(Length::Fill)
-                .height(Length::Fill)
-                .style(move |_| container::Style {
-                    background: Some(Background::Gradient(bg_gradient)),
-                    ..container::Style::default()
-                }),
+                .height(Length::Fill),
         )
-        .on_press(Message::CloseOverlays)
-        .into()
+        .on_press(Message::CloseOverlays);
+
+        if let Some(ref wp) = self.wallpaper_handle {
+            let bg_img = image(wp.clone())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(ContentFit::Cover);
+            stack![bg_img, fg].width(Length::Fill).height(Length::Fill).into()
+        } else {
+            container(fg)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(Background::Color(Color::from_rgb(0.043, 0.051, 0.078))),
+                    ..container::Style::default()
+                })
+                .into()
+        }
     }
 
     pub(super) fn view_startpage(&self) -> Element<'_, Message> {
