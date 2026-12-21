@@ -7,6 +7,25 @@ same pull request that changes the version in `Cargo.toml`.
 Versions follow `major.minor.patch`: new features raise the minor number, fixes only raise the
 patch number.
 
+## [1.5.3] - 2026-12-21
+
+Ixo always opens its window again on Windows, feels snappier on Linux systems with zram, and
+.rpm installs get small updates.
+
+### Fixes
+
+- **Window Missing After Closing Maximized (Windows):** If Ixo was closed while maximized, the next start could run in the background with all tabs loaded but never show a window, a taskbar button or an Alt+Tab entry. The window now opens at its normal size and the saved maximized state is applied as soon as the window exists.
+- **Slow Ixo on Linux with zram:** v1.5.2 moved Ixo's memory to swap/zram ~2 seconds after startup and on every idle memory trim, so the next clicks had to wait for it to come back. Ixo now moves memory to swap only while it is minimized or unfocused for a while; trims while you use it only release freed memory.
+
+### Updates
+
+- **Small Updates for .rpm Installs:** Ixo installed from the .rpm (Fedora) downloaded the full ~171 MB package for every update. It now downloads the ~17 MB update and asks once for administrator rights (pkexec) to put the changed files in `/opt/ixo`, then starts again as you. The .rpm package also no longer strips Chromium's files, which had kept small updates from ever matching; .rpm installs older than 1.5.3 download the full package once more.
+
+### Contributors
+
+- [@iReexus](https://github.com/iReexus)
+- [@ryhndastra](https://github.com/ryhndastra)
+
 ## [1.5.2] - 2026-12-21
 
 Cleaner YouTube homepage grids with zero empty ad slots, faster idle startup memory trim with safe

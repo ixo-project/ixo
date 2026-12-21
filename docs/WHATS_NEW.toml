@@ -2,7 +2,19 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Full YouTube homepage rows with zero empty ad holes, faster Startpage memory trim, and quieter Linux startup."
+tagline = "Ixo always opens its window on Windows, feels snappier on Linux, and .rpm installs get small updates."
+
+[[fixes]]
+title = "Window Always Opens on Windows"
+summary = "Closing Ixo while maximized could leave the next start running with no window. It now opens normally and maximizes right after it appears."
+
+[[fixes]]
+title = "Snappier Linux with zram"
+summary = "Ixo moves memory to swap only while it is in the background, so it no longer feels slow right after startup on Fedora and other zram systems."
+
+[[fixes]]
+title = "Small Updates for the .rpm"
+summary = "Ixo installed from the .rpm now gets the ~17 MB update with one administrator prompt instead of the full 171 MB package."
 
 [[fixes]]
 title = "YouTube Homepage Ad-Slot Backfill"
@@ -41,5 +53,5 @@ title = "Honest Memory on Linux"
 summary = "On Linux, Ixo's Task Manager no longer counts shared program files as memory, so its numbers now match Windows and Chrome."
 
 [[fixes]]
-title = "Includes all v1.5.1, v1.5.0 and v1.4 Improvements"
+title = "Includes all v1.5.2, v1.5.1, v1.5.0 and v1.4 Improvements"
 summary = "No more typing lag in WhatsApp and other pages, Ixo opens reliably after an update, Google sign-in works, updates you can see that are about 10x smaller, and Chrome extensions you can find and add from Ixo."
