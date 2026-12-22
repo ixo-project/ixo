@@ -6,7 +6,8 @@ use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length};
 
 use crate::config::TabLayout;
 use crate::storage::{BookmarkStore, PermissionState, SitePermissionKind};
-use crate::ui::app::{Message, IxoApp, ACCENT};
+use crate::tab::manager::{TabWakeStatus, ACTIVE_WORK_GRACE_SECS};
+use crate::ui::app::{is_internal_page, Message, IxoApp, ACCENT};
 use crate::ui::loading::PopoverArrow;
 
 impl IxoApp {
@@ -1139,8 +1140,13 @@ impl IxoApp {
         if Some(tid) == self.tabs.active_tab_id {
             return None;
         }
+        let (cx, cy) = self.live_cursor_pos();
+        if !self.is_pos_in_tab_strip(cx, cy) {
+            return None;
+        }
         let tab = self.tabs.get_tab(tid)?;
         let p = self.palette();
+        let accent = self.ui_accent();
         let title = if tab.title.chars().count() > 30 {
             format!("{}…", tab.title.chars().take(29).collect::<String>())
         } else {
@@ -1149,11 +1155,74 @@ impl IxoApp {
         let host = crate::ui::favicon_cache::extract_host(&tab.url)
             .unwrap_or_else(|| tab.url.clone());
 
+        let format_mins = |secs: u64| -> String {
+            if secs < 60 {
+                "<1m".to_string()
+            } else {
+                format!("{}m", secs / 60)
+            }
+        };
+        let wake_status = self.tabs.tab_wake_status(
+            tid,
+            self.config.performance.hibernate_after_minutes,
+            self.config.performance.keep_audio_awake,
+            self.config.performance.keep_pinned_awake,
+        );
+        let status_caption: Option<(String, Color)> = match wake_status {
+            TabWakeStatus::Permanent { label } => Some((format!("★ {label}"), accent)),
+            TabWakeStatus::ActiveWork {
+                remaining_secs,
+                brightness,
+            } => {
+                let t = ((brightness - 0.15) / 0.85).clamp(0.0, 1.0);
+                let col = Color::from_rgba(
+                    p.text_muted.r + (accent.r - p.text_muted.r) * t,
+                    p.text_muted.g + (accent.g - p.text_muted.g) * t,
+                    p.text_muted.b + (accent.b - p.text_muted.b) * t,
+                    (0.55 + 0.45 * brightness).clamp(0.0, 1.0),
+                );
+                Some((
+                    format!("★ Active work · sleeps in {}", format_mins(remaining_secs)),
+                    col,
+                ))
+            }
+            TabWakeStatus::NormalLive { remaining_secs } => {
+                if self.config.performance.hibernate_after_minutes == 0 {
+                    None
+                } else {
+                    Some((format!("Sleeps in {}", format_mins(remaining_secs)), p.text_muted))
+                }
+            }
+            TabWakeStatus::Sleeping => Some(("Sleeping · 0 MB".to_string(), p.text_muted)),
+            TabWakeStatus::Active => {
+                if tab.keep_awake_session {
+                    Some(("★ Kept awake (until closed)".to_string(), accent))
+                } else if tab
+                    .has_active_work_grace(std::time::Instant::now(), ACTIVE_WORK_GRACE_SECS)
+                {
+                    Some(("★ Active work (30m grace)".to_string(), accent))
+                } else if self.tabs.is_url_protected_from_hibernation(&tab.url) {
+                    Some(("★ Never hibernate".to_string(), accent))
+                } else {
+                    None
+                }
+            }
+        };
+
         let mut col = column![
             text(title).size(12.5).color(p.text),
             text(host).size(11).color(p.text_muted),
         ]
         .spacing(2);
+
+        if let Some((caption, caption_col)) = status_caption {
+            col = col.push(
+                text(caption)
+                    .size(10.5)
+                    .color(caption_col)
+                    .wrapping(text::Wrapping::None),
+            );
+        }
 
         if !self.effective_eco_mode() {
             if let Some((thumb_id, ref handle)) = self.hovered_tab_thumb {
@@ -1260,7 +1329,7 @@ impl IxoApp {
             .padding([4, 8])
             .into()
         };
-        let menu_item = |label: &'static str, danger: bool, msg: Message| -> Element<'_, Message> {
+        let menu_item = |label: String, danger: bool, msg: Message| -> Element<'_, Message> {
             let txt_col = if danger {
                 Color::from_rgb8(0xf8, 0x71, 0x71)
             } else {
@@ -1287,30 +1356,67 @@ impl IxoApp {
         };
 
         let mut items = column![
-            menu_item("New Tab", false, Message::NewTab),
+            menu_item("New Tab".to_string(), false, Message::NewTab),
             sep(),
-            menu_item("Reload Tab", false, Message::ReloadTab(tid)),
+            menu_item("Reload Tab".to_string(), false, Message::ReloadTab(tid)),
             menu_item(
-                if tab.is_pinned { "Unpin Tab" } else { "Pin Tab" },
+                if tab.is_pinned { "Unpin Tab" } else { "Pin Tab" }.to_string(),
                 false,
                 Message::TogglePinTab(tid),
             ),
             menu_item(
-                if tab.is_muted { "Unmute Tab" } else { "Mute Tab" },
+                if tab.is_muted { "Unmute Tab" } else { "Mute Tab" }.to_string(),
                 false,
                 Message::ToggleMuteTab(tid),
             ),
             menu_item(
-                "Split View with This Tab",
+                "Split View with This Tab".to_string(),
                 false,
                 Message::OpenInSplitView(tid),
             ),
-            menu_item("Unload Tab (Sleep)", false, Message::SleepTab(tid)),
-            menu_item("Duplicate Tab", false, Message::DuplicateTab(tid)),
+            menu_item("Unload Tab (Sleep)".to_string(), false, Message::SleepTab(tid)),
+            menu_item(
+                if tab.keep_awake_session {
+                    "✓ Keep Awake (Until Closed)"
+                } else {
+                    "Keep Awake (Until Closed)"
+                }
+                .to_string(),
+                false,
+                Message::TabToggleKeepAwake(tid),
+            ),
         ]
         .spacing(2)
         .padding(8)
-        .width(Length::Fixed(224.0));
+        .width(Length::Fixed(244.0));
+
+        if !is_internal_page(&tab.url) {
+            if let Some(host) = crate::filter::extract_host_lower(&tab.url) {
+                let already = self
+                    .config
+                    .performance
+                    .never_hibernate_hosts
+                    .iter()
+                    .any(|h| h.trim().eq_ignore_ascii_case(&host));
+                let short_host = if host.chars().count() > 18 {
+                    format!("{}…", host.chars().take(17).collect::<String>())
+                } else {
+                    host
+                };
+                let label = if already {
+                    format!("✓ Never Hibernate {short_host}")
+                } else {
+                    format!("Never Hibernate {short_host}")
+                };
+                items = items.push(menu_item(label, false, Message::TabNeverHibernateHost(tid)));
+            }
+        }
+
+        items = items.push(menu_item(
+            "Duplicate Tab".to_string(),
+            false,
+            Message::DuplicateTab(tid),
+        ));
 
         if self.tabs.workspaces.len() > 1 {
             items = items.push(sep());
@@ -1366,9 +1472,9 @@ impl IxoApp {
 
         items = items
             .push(sep())
-            .push(menu_item("Close Tab", true, Message::CloseTab(tid)))
+            .push(menu_item("Close Tab".to_string(), true, Message::CloseTab(tid)))
             .push(menu_item(
-                "Close Other Tabs",
+                "Close Other Tabs".to_string(),
                 false,
                 Message::CloseOtherTabs(tid),
             ));
@@ -3135,6 +3241,42 @@ impl IxoApp {
                 "Open an isolated private window",
                 "Ctrl+Shift+N",
                 Message::NewPrivateWindow,
+            ),
+            (
+                "Ixo AI Side Panel",
+                "Open BYOK / Local Ollama AI assistant",
+                "",
+                Message::ToggleAiDrawer,
+            ),
+            (
+                "Reminders (Local Tasks & Alarms)",
+                "Schedule desktop / ntfy.sh / .ics reminders",
+                "",
+                Message::OpenRemindersDrawer,
+            ),
+            (
+                "AI: Summarize Page (/tldr)",
+                "Bullet-point summary of the active tab",
+                "/tldr",
+                Message::AiRunSkill("/tldr".to_string()),
+            ),
+            (
+                "AI: Explain Page (/explain)",
+                "Explain this page simply and clearly",
+                "/explain",
+                Message::AiRunSkill("/explain".to_string()),
+            ),
+            (
+                "AI: Draft Reply (/email)",
+                "Draft a concise reply from this page",
+                "/email",
+                Message::AiRunSkill("/email".to_string()),
+            ),
+            (
+                "AI: Translate Page (/translate)",
+                "Translate main content or selection",
+                "/translate",
+                Message::AiRunSkill("/translate".to_string()),
             ),
             (
                 "Reopen Closed Tab",

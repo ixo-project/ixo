@@ -490,6 +490,7 @@ impl IxoApp {
                 Task::none()
             }
             Message::NewTab => {
+                self.clear_tab_hover();
                 self.chrome_ctx_menu = None;
                 self.app_menu_open = false;
                 self.tab_menu_id = None;
@@ -513,6 +514,7 @@ impl IxoApp {
                 Task::none()
             }
             Message::SwitchTab(id) => {
+                self.clear_tab_hover();
                 self.tab_menu_id = None;
                 self.web_panel_menu = None;
                 self.app_menu_open = false;
@@ -551,6 +553,7 @@ impl IxoApp {
                 Task::none()
             }
             Message::CloseTab(id) => {
+                self.clear_tab_hover();
                 crate::ui::viewport::evict_gpu_tab(id);
                 if !crate::storage::is_private_mode() {
                     if let Some(t) = self.tabs.get_tab(id) {
@@ -639,6 +642,7 @@ impl IxoApp {
             Message::ReloadTab(id) => {
                 self.tab_menu_id = None;
                 self.web_panel_menu = None;
+                self.tabs.clear_tab_active_work(id);
                 if let Some(wv) = self.tabs.get_tab(id).and_then(|t| t.webview.as_ref()) {
                     wv.reload();
                 }
@@ -680,6 +684,38 @@ impl IxoApp {
                     if let Some(tab) = self.tabs.get_tab_mut(id) {
                         tab.detach_webview();
                     }
+                }
+                Task::none()
+            }
+            Message::TabToggleKeepAwake(id) => {
+                self.tab_menu_id = None;
+                self.web_panel_menu = None;
+                let _ = self.tabs.toggle_keep_awake(id);
+                Task::none()
+            }
+            Message::TabNeverHibernateHost(id) => {
+                self.tab_menu_id = None;
+                self.web_panel_menu = None;
+                if let Some(host) = self
+                    .tabs
+                    .get_tab(id)
+                    .filter(|t| !is_internal_page(&t.url))
+                    .and_then(|t| crate::filter::extract_host_lower(&t.url))
+                {
+                    let existing_idx = self
+                        .config
+                        .performance
+                        .never_hibernate_hosts
+                        .iter()
+                        .position(|h| h.trim().eq_ignore_ascii_case(&host));
+                    if let Some(idx) = existing_idx {
+                        self.config.performance.never_hibernate_hosts.remove(idx);
+                    } else {
+                        self.config.performance.never_hibernate_hosts.push(host);
+                    }
+                    self.tabs.never_hibernate_hosts =
+                        self.config.performance.never_hibernate_hosts.clone();
+                    let _ = self.config.save();
                 }
                 Task::none()
             }
@@ -894,6 +930,7 @@ impl IxoApp {
                     if tab.workspace_id != active_ws
                         && !tab.is_sleeping()
                         && !is_prot
+                        && !tab.keep_awake_session
                         && !(tab.is_audio_playing && keep_audio)
                         && !(tab.is_pinned && keep_pinned)
                     {
@@ -974,11 +1011,17 @@ impl IxoApp {
                 Task::none()
             }
             Message::HoverTab(id) => {
-                if id != self.hovered_tab {
-                    self.hovered_tab_since = id.map(|_| Instant::now());
-                }
-                self.hovered_tab = id;
                 if let Some(tid) = id {
+                    let pos = self.live_cursor_pos();
+                    if !self.is_pos_in_tab_strip(pos.0, pos.1) {
+                        self.clear_tab_hover();
+                        return Ok(Task::none());
+                    }
+                    if id != self.hovered_tab {
+                        self.hovered_tab_since = Some(Instant::now());
+                    }
+                    self.hovered_tab = Some(tid);
+                    self.hovered_tab_anchor = Some(pos);
                     if self.config.tabs.show_tab_hover_preview && !self.effective_eco_mode() {
                         let same = self
                             .hovered_tab_thumb
@@ -996,7 +1039,13 @@ impl IxoApp {
                         }
                     }
                 } else {
-                    self.hovered_tab_thumb = None;
+                    self.clear_tab_hover();
+                }
+                Task::none()
+            }
+            Message::HoverTabExit(tid) => {
+                if self.hovered_tab == Some(tid) {
+                    self.clear_tab_hover();
                 }
                 Task::none()
             }
@@ -1112,12 +1161,18 @@ impl IxoApp {
                 Task::none()
             }
             Message::GoBack => {
+                if let Some(tid) = self.tabs.active_tab_id {
+                    self.tabs.clear_tab_active_work(tid);
+                }
                 if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
                     wv.go_back();
                 }
                 Task::none()
             }
             Message::GoForward => {
+                if let Some(tid) = self.tabs.active_tab_id {
+                    self.tabs.clear_tab_active_work(tid);
+                }
                 if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
                     wv.go_forward();
                 }
@@ -1125,6 +1180,14 @@ impl IxoApp {
             }
             Message::StopOrReload => {
                 self.chrome_ctx_menu = None;
+                let reloading_tid = self
+                    .tabs
+                    .active_tab()
+                    .filter(|t| !t.is_loading)
+                    .map(|t| t.id);
+                if let Some(tid) = reloading_tid {
+                    self.tabs.clear_tab_active_work(tid);
+                }
                 if let Some(tab) = self.tabs.active_tab() {
                     if let Some(ref wv) = tab.webview {
                         if tab.is_loading {
@@ -1200,16 +1263,38 @@ impl IxoApp {
                         }
                     }
                     ViewportInput::NavigateBack => {
+                        if let Some(tid) = self.tabs.active_tab_id {
+                            self.tabs.clear_tab_active_work(tid);
+                        }
                         if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
                             wv.go_back();
                         }
                     }
                     ViewportInput::NavigateForward => {
+                        if let Some(tid) = self.tabs.active_tab_id {
+                            self.tabs.clear_tab_active_work(tid);
+                        }
                         if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
                             wv.go_forward();
                         }
                     }
                     ViewportInput::KeyEvent { kind, vk, ch, native } => {
+                        if !self.modifiers.control()
+                            && !self.modifiers.alt()
+                            && !self.modifiers.logo()
+                            && ((kind == 2 && ch >= 0x20)
+                                || (kind == 0 && (vk == 0x08 || vk == 0x0D)))
+                        {
+                            if let Some(tid) = self.tabs.active_tab_id {
+                                if self
+                                    .tabs
+                                    .get_tab(tid)
+                                    .is_some_and(|t| !is_internal_page(&t.url))
+                                {
+                                    self.tabs.note_tab_typed_char(tid);
+                                }
+                            }
+                        }
                         if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
                             if kind == 0
                                 && self.modifiers.control()
@@ -1296,16 +1381,32 @@ impl IxoApp {
                         }
                     }
                     ViewportInput::NavigateBack => {
+                        self.tabs.clear_tab_active_work(sid);
                         if let Some(wv) = self.tabs.get_tab(sid).and_then(|t| t.webview.as_ref()) {
                             wv.go_back();
                         }
                     }
                     ViewportInput::NavigateForward => {
+                        self.tabs.clear_tab_active_work(sid);
                         if let Some(wv) = self.tabs.get_tab(sid).and_then(|t| t.webview.as_ref()) {
                             wv.go_forward();
                         }
                     }
                     ViewportInput::KeyEvent { kind, vk, ch, native } => {
+                        if !self.modifiers.control()
+                            && !self.modifiers.alt()
+                            && !self.modifiers.logo()
+                            && ((kind == 2 && ch >= 0x20)
+                                || (kind == 0 && (vk == 0x08 || vk == 0x0D)))
+                        {
+                            if self
+                                .tabs
+                                .get_tab(sid)
+                                .is_some_and(|t| !is_internal_page(&t.url))
+                            {
+                                self.tabs.note_tab_typed_char(sid);
+                            }
+                        }
                         if let Some(wv) = self.tabs.get_tab(sid).and_then(|t| t.webview.as_ref()) {
                             if kind == 0
                                 && self.modifiers.control()

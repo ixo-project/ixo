@@ -272,9 +272,7 @@ impl IxoApp {
                         wv.set_window_focus(focused);
                     }
                     if !focused {
-                        self.hovered_tab = None;
-                        self.hovered_tab_since = None;
-                        self.hovered_tab_thumb = None;
+                        self.clear_tab_hover();
                         self.web_drag_preview = None;
                     }
                     self.unfocused_since = if focused { None } else { Some(Instant::now()) };
@@ -334,24 +332,21 @@ impl IxoApp {
                     }
                     return Task::none();
                 } else if let Event::Mouse(iced::mouse::Event::CursorLeft) = ev {
-                    self.hovered_tab = None;
-                    self.hovered_tab_since = None;
-                    self.hovered_tab_thumb = None;
+                    self.clear_tab_hover();
                     return Task::none();
                 } else if let Event::Mouse(iced::mouse::Event::CursorMoved { position }) = ev {
                     self.cursor_pos = (position.x, position.y);
                     if self.hovered_tab.is_some() {
-                        let in_tab_strip = if self.config.tabs.tab_layout == TabLayout::Horizontal {
-                            position.y <= 40.0
-                        } else if self.config.sidebar.position_right {
-                            position.x >= (self.window_width - self.sidebar_width - 8.0)
-                        } else {
-                            position.x <= (self.sidebar_width + 8.0)
-                        };
-                        if !in_tab_strip {
-                            self.hovered_tab = None;
-                            self.hovered_tab_since = None;
-                            self.hovered_tab_thumb = None;
+                        let in_strip = self.is_pos_in_tab_strip(position.x, position.y);
+                        let moved_off_tab = self.hovered_tab_anchor.is_some_and(|(ax, ay)| {
+                            if self.config.tabs.tab_layout == TabLayout::Horizontal {
+                                (position.x - ax).abs() > 260.0
+                            } else {
+                                (position.y - ay).abs() > 46.0
+                            }
+                        });
+                        if !in_strip || moved_off_tab {
+                            self.clear_tab_hover();
                         }
                     }
                     if self.resizing_devtools {
@@ -415,9 +410,7 @@ impl IxoApp {
                             let dist = ((position.x - sx).powi(2) + (position.y - sy).powi(2)).sqrt();
                             if dist > 5.0 {
                                 self.drag_active = true;
-                                self.hovered_tab = None;
-                                self.hovered_tab_since = None;
-                                self.hovered_tab_thumb = None;
+                                self.clear_tab_hover();
                                 self.drag_thumb = self
                                     .tabs
                                     .get_tab(drag_tid)
@@ -682,6 +675,9 @@ impl IxoApp {
                     } else {
                         false
                     };
+                    if !in_tab_strip {
+                        self.clear_tab_hover();
+                    }
                     if in_tab_strip
                         && self.tab_menu_id.is_none()
                         && self.chrome_ctx_menu.is_none()
@@ -739,9 +735,13 @@ impl IxoApp {
                     key,
                     physical_key,
                     modifiers,
+                    text,
                     ..
                 }) = ev
                 {
+                    if self.hovered_tab.is_some() {
+                        self.clear_tab_hover();
+                    }
                     // URL suggestion keyboard arrow navigation
                     if self.suggest_open {
                         let items = self.build_suggestions();
@@ -929,6 +929,9 @@ impl IxoApp {
                                 // macOS: Cmd+[ / Cmd+] for Back/Forward, since Option+Arrow
                                 // is word navigation in text fields there.
                                 "[" if cfg!(target_os = "macos") => {
+                                    if let Some(tid) = self.tabs.active_tab_id {
+                                        self.tabs.clear_tab_active_work(tid);
+                                    }
                                     if let Some(wv) =
                                         self.tabs.active_tab().and_then(|t| t.webview.as_ref())
                                     {
@@ -937,6 +940,9 @@ impl IxoApp {
                                     return Task::none();
                                 }
                                 "]" if cfg!(target_os = "macos") => {
+                                    if let Some(tid) = self.tabs.active_tab_id {
+                                        self.tabs.clear_tab_active_work(tid);
+                                    }
                                     if let Some(wv) =
                                         self.tabs.active_tab().and_then(|t| t.webview.as_ref())
                                     {
@@ -981,6 +987,9 @@ impl IxoApp {
                                     return self.update(Message::ToggleSidebar);
                                 }
                                 "r" | "R" => {
+                                    if let Some(tid) = self.tabs.active_tab_id {
+                                        self.tabs.clear_tab_active_work(tid);
+                                    }
                                     if let Some(wv) =
                                         self.tabs.active_tab().and_then(|t| t.webview.as_ref())
                                     {
@@ -1033,6 +1042,9 @@ impl IxoApp {
                             iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowLeft)
                                 if !cfg!(target_os = "macos") =>
                             {
+                                if let Some(tid) = self.tabs.active_tab_id {
+                                    self.tabs.clear_tab_active_work(tid);
+                                }
                                 if let Some(wv) =
                                     self.tabs.active_tab().and_then(|t| t.webview.as_ref())
                                 {
@@ -1042,6 +1054,9 @@ impl IxoApp {
                             iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowRight)
                                 if !cfg!(target_os = "macos") =>
                             {
+                                if let Some(tid) = self.tabs.active_tab_id {
+                                    self.tabs.clear_tab_active_work(tid);
+                                }
                                 if let Some(wv) =
                                     self.tabs.active_tab().and_then(|t| t.webview.as_ref())
                                 {
@@ -1054,8 +1069,47 @@ impl IxoApp {
                         key,
                         iced::keyboard::Key::Named(iced::keyboard::key::Named::F5)
                     ) {
+                        if let Some(tid) = self.tabs.active_tab_id {
+                            self.tabs.clear_tab_active_work(tid);
+                        }
                         if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
                             wv.reload();
+                        }
+                    } else if !modifiers.control()
+                        && !modifiers.alt()
+                        && !modifiers.logo()
+                        && (self.viewport_focused || self.split_focused)
+                        && !self.web_panel_focused
+                        && self.glance.is_none()
+                        && !self.url_focused
+                        && !self.find_bar_open
+                        && !self.cmd_palette_open
+                    {
+                        let is_typing = text
+                            .as_ref()
+                            .is_some_and(|t| t.chars().any(|c| !c.is_control()))
+                            || matches!(
+                                key,
+                                iced::keyboard::Key::Named(
+                                    iced::keyboard::key::Named::Backspace
+                                        | iced::keyboard::key::Named::Enter
+                                )
+                            );
+                        if is_typing {
+                            let target_tid = if self.split_focused {
+                                self.split_tab_id
+                            } else {
+                                self.tabs.active_tab_id
+                            };
+                            if let Some(tid) = target_tid {
+                                if self
+                                    .tabs
+                                    .get_tab(tid)
+                                    .is_some_and(|t| !is_internal_page(&t.url))
+                                {
+                                    self.tabs.note_tab_typed_char(tid);
+                                }
+                            }
                         }
                     }
                 }

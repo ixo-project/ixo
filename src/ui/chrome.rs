@@ -5,7 +5,8 @@ use iced::{Alignment, Background, Border, Color, Element, Length};
 
 use crate::config::TabLayout;
 use crate::storage::BookmarkStore;
-use crate::tab::TabState;
+use crate::tab::manager::{TabWakeStatus, ACTIVE_WORK_GRACE_SECS};
+use crate::tab::{Tab, TabState};
 use crate::ui::app::{
     is_internal_page, ActiveDrawer, ChromeContextMenu, Message, IxoApp, ACCENT, ACCENT_SOFT,
 };
@@ -21,6 +22,44 @@ fn format_mem(bytes: u64) -> String {
 }
 
 impl IxoApp {
+    fn wake_star_color(&self, tab: &Tab) -> Option<Color> {
+        let status = self.tabs.tab_wake_status(
+            tab.id,
+            self.config.performance.hibernate_after_minutes,
+            self.config.performance.keep_audio_awake,
+            self.config.performance.keep_pinned_awake,
+        );
+        let accent = self.ui_accent();
+        let p = self.palette();
+        let bright = Color::from_rgb(
+            accent.r * 0.5 + 0.98 * 0.5,
+            accent.g * 0.5 + 0.75 * 0.5,
+            accent.b * 0.5 + 0.14 * 0.5,
+        );
+        match status {
+            TabWakeStatus::Permanent { .. } => Some(bright),
+            TabWakeStatus::ActiveWork { brightness, .. } => {
+                let t = ((brightness - 0.15) / 0.85).clamp(0.0, 1.0);
+                let r = p.text_muted.r + (bright.r - p.text_muted.r) * t;
+                let g = p.text_muted.g + (bright.g - p.text_muted.g) * t;
+                let b = p.text_muted.b + (bright.b - p.text_muted.b) * t;
+                let a = (0.35 + 0.65 * brightness).clamp(0.0, 1.0);
+                Some(Color::from_rgba(r, g, b, a))
+            }
+            TabWakeStatus::Active => {
+                if tab.keep_awake_session
+                    || tab.has_active_work_grace(std::time::Instant::now(), ACTIVE_WORK_GRACE_SECS)
+                    || self.tabs.is_url_protected_from_hibernation(&tab.url)
+                {
+                    Some(bright)
+                } else {
+                    None
+                }
+            }
+            TabWakeStatus::NormalLive { .. } | TabWakeStatus::Sleeping => None,
+        }
+    }
+
     fn update_progress_pill<'a>(label: String, accent: Color) -> Element<'a, Message> {
         button(text(label).size(11.0).color(accent))
             .on_press(Message::OpenInternalPage("ixo://settings".to_string()))
@@ -128,14 +167,28 @@ impl IxoApp {
                     })
                     .into()
             } else {
-                mouse_area(
-                    button(
-                        container(self.tab_visual(&tab.url, tab.is_loading, 16.0))
+                let star_col = self.wake_star_color(tab);
+                let icon_box = container(self.tab_visual(&tab.url, tab.is_loading, 16.0))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill);
+                let btn_content: Element<'_, Message> = if let Some(col) = star_col {
+                    stack![
+                        icon_box,
+                        container(text("★").size(11.5).color(col))
                             .width(Length::Fill)
                             .height(Length::Fill)
-                            .center_x(Length::Fill)
-                            .center_y(Length::Fill),
-                    )
+                            .align_x(iced::alignment::Horizontal::Right)
+                            .align_y(iced::alignment::Vertical::Bottom)
+                            .padding([1, 3]),
+                    ]
+                    .into()
+                } else {
+                    icon_box.into()
+                };
+                mouse_area(
+                    button(btn_content)
                     .on_press(Message::SwitchTab(tid))
                     .padding(0)
                     .width(Length::Fixed(34.0))
@@ -157,7 +210,7 @@ impl IxoApp {
                     }),
                 )
                 .on_enter(Message::HoverTab(Some(tid)))
-                .on_exit(Message::HoverTab(None))
+                .on_exit(Message::HoverTabExit(tid))
                 .on_right_press(Message::OpenTabMenu(tid))
                 .into()
             };
@@ -210,11 +263,15 @@ impl IxoApp {
                 continue;
             }
             let compact_tab = reg_w < 68.0;
+            let star_col = self.wake_star_color(tab);
             let mut inner = row![self.tab_visual(&tab.url, tab.is_loading, 15.0)]
                 .spacing(6)
                 .align_y(Alignment::Center);
             if !compact_tab {
-                let max_chars = ((reg_w - 54.0) / 6.8).floor().clamp(3.0, 22.0) as usize;
+                let star_chars = if star_col.is_some() { 2 } else { 0 };
+                let max_chars = (((reg_w - 54.0) / 6.8).floor().clamp(3.0, 22.0) as usize)
+                    .saturating_sub(star_chars)
+                    .max(3);
                 let short = if tab.title.chars().count() > max_chars {
                     format!(
                         "{}…",
@@ -236,6 +293,14 @@ impl IxoApp {
                         })
                         .wrapping(text::Wrapping::None),
                 );
+                if let Some(col) = star_col {
+                    inner = inner.push(
+                        text("★")
+                            .size(9.0)
+                            .color(col)
+                            .wrapping(text::Wrapping::None),
+                    );
+                }
             }
 
             if !compact_tab && (tab.is_audio_playing || tab.is_muted) {
@@ -252,7 +317,25 @@ impl IxoApp {
             }
 
             let tab_click = button(if compact_tab {
-                Element::from(container(inner).width(Length::Fill).center_x(Length::Fill))
+                let centered = container(inner)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill);
+                if let Some(col) = star_col {
+                    stack![
+                        centered,
+                        container(text("★").size(11.5).color(col))
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .align_x(iced::alignment::Horizontal::Right)
+                            .align_y(iced::alignment::Vertical::Bottom)
+                            .padding([1, 2]),
+                    ]
+                    .into()
+                } else {
+                    Element::from(centered)
+                }
             } else {
                 inner.into()
             })
@@ -312,7 +395,7 @@ impl IxoApp {
                     }),
             )
             .on_enter(Message::HoverTab(Some(tid)))
-            .on_exit(Message::HoverTab(None))
+            .on_exit(Message::HoverTabExit(tid))
             .on_right_press(Message::OpenTabMenu(tid));
             if self.config.tabs.middle_click_close {
                 pill_ma = pill_ma.on_middle_press(Message::CloseTab(tid));
@@ -1215,6 +1298,27 @@ impl IxoApp {
                     Message::OpenInternalPage("ixo://downloads".to_string()),
                 ));
             }
+            if self.config.sidebar.show_scratchpad {
+                top_tools = top_tools.push(tool_btn(
+                    self.icons.scratchpad.clone(),
+                    self.active_drawer == ActiveDrawer::Scratchpad,
+                    Message::ToggleScratchpadDrawer,
+                ));
+            }
+            if self.config.sidebar.show_ai {
+                top_tools = top_tools.push(tool_btn(
+                    self.icons.ai.clone(),
+                    self.active_drawer == ActiveDrawer::Ai,
+                    Message::ToggleAiDrawer,
+                ));
+            }
+            if self.config.sidebar.show_reminders {
+                top_tools = top_tools.push(tool_btn(
+                    self.icons.reminders.clone(),
+                    self.active_drawer == ActiveDrawer::Reminders,
+                    Message::ToggleRemindersDrawer,
+                ));
+            }
             for (idx, wp) in self.config.web_panels.iter().enumerate() {
                 let icon_h = self
                     .favicons
@@ -1313,14 +1417,28 @@ impl IxoApp {
                     let is_logo_tab =
                         tab.url.is_empty() || tab.url == "about:blank" || tab.url == "ixo://start";
                     let pin_sz = if is_logo_tab { 22.0 } else { 16.0 };
-                    let btn = mouse_area(
-                        button(
-                            container(self.tab_visual(&tab.url, tab.is_loading, pin_sz))
+                    let star_col = self.wake_star_color(tab);
+                    let icon_box = container(self.tab_visual(&tab.url, tab.is_loading, pin_sz))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .center_x(Length::Fill)
+                        .center_y(Length::Fill);
+                    let pin_content: Element<'_, Message> = if let Some(col) = star_col {
+                        stack![
+                            icon_box,
+                            container(text("★").size(11.5).color(col))
                                 .width(Length::Fill)
                                 .height(Length::Fill)
-                                .center_x(Length::Fill)
-                                .center_y(Length::Fill),
-                        )
+                                .align_x(iced::alignment::Horizontal::Right)
+                                .align_y(iced::alignment::Vertical::Bottom)
+                                .padding([1, 3]),
+                        ]
+                        .into()
+                    } else {
+                        icon_box.into()
+                    };
+                    let btn = mouse_area(
+                        button(pin_content)
                         .on_press(Message::SwitchTab(tid))
                         .padding(0)
                         .width(Length::Fill)
@@ -1342,7 +1460,7 @@ impl IxoApp {
                         }),
                     )
                     .on_enter(Message::HoverTab(Some(tid)))
-                    .on_exit(Message::HoverTab(None))
+                    .on_exit(Message::HoverTabExit(tid))
                     .on_right_press(Message::OpenTabMenu(tid));
                     list = list.push(btn);
                 }
@@ -1372,14 +1490,28 @@ impl IxoApp {
                     let is_logo_tab =
                         tab.url.is_empty() || tab.url == "about:blank" || tab.url == "ixo://start";
                     let pin_sz = if is_logo_tab { 22.0 } else { 16.0 };
-                    let btn = mouse_area(
-                        button(
-                            container(self.tab_visual(&tab.url, tab.is_loading, pin_sz))
+                    let star_col = self.wake_star_color(tab);
+                    let icon_box = container(self.tab_visual(&tab.url, tab.is_loading, pin_sz))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .center_x(Length::Fill)
+                        .center_y(Length::Fill);
+                    let pin_content: Element<'_, Message> = if let Some(col) = star_col {
+                        stack![
+                            icon_box,
+                            container(text("★").size(11.5).color(col))
                                 .width(Length::Fill)
                                 .height(Length::Fill)
-                                .center_x(Length::Fill)
-                                .center_y(Length::Fill),
-                        )
+                                .align_x(iced::alignment::Horizontal::Right)
+                                .align_y(iced::alignment::Vertical::Bottom)
+                                .padding([1, 4]),
+                        ]
+                        .into()
+                    } else {
+                        icon_box.into()
+                    };
+                    let btn = mouse_area(
+                        button(pin_content)
                         .on_press(Message::SwitchTab(tid))
                         .padding(0)
                         .width(Length::Fill)
@@ -1401,7 +1533,7 @@ impl IxoApp {
                         }),
                     )
                     .on_enter(Message::HoverTab(Some(tid)))
-                    .on_exit(Message::HoverTab(None))
+                    .on_exit(Message::HoverTabExit(tid))
                     .on_right_press(Message::OpenTabMenu(tid));
                     pin_row = pin_row.push(btn);
                 }
@@ -1429,15 +1561,17 @@ impl IxoApp {
             let is_split = self.split_tab_id == Some(tab.id);
             let is_hovered = self.hovered_tab == Some(tab.id);
             let tid = tab.id;
+            let star_col = self.wake_star_color(tab);
             let container_profile = tab.container_id.as_deref().and_then(|cid| {
                 self.config.tabs.containers.iter().find(|c| c.id == cid)
             });
             let base_chars = ((self.sidebar_width - 96.0) / 7.2).floor().clamp(8.0, 44.0) as usize;
             let mem_label_chars = if tab.mem_bytes > 0 { 7 } else { 0 };
+            let star_chars = if star_col.is_some() { 2 } else { 0 };
             let max_title_chars = if tab.is_audio_playing || tab.is_muted {
-                base_chars.saturating_sub(4 + mem_label_chars).max(6)
+                base_chars.saturating_sub(4 + mem_label_chars + star_chars).max(6)
             } else {
-                base_chars.saturating_sub(mem_label_chars).max(6)
+                base_chars.saturating_sub(mem_label_chars + star_chars).max(6)
             };
             let short_title = if tab.title.chars().count() > max_title_chars {
                 format!(
@@ -1584,6 +1718,20 @@ impl IxoApp {
                     .padding([1, 1]);
                     compact_layers = compact_layers.push(audio_badge);
                 }
+                if let Some(col) = star_col {
+                    let has_audio_badge = tab.is_audio_playing || tab.is_muted;
+                    let star_badge = container(text("★").size(11.5).color(col))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .align_x(if has_audio_badge {
+                            iced::alignment::Horizontal::Left
+                        } else {
+                            iced::alignment::Horizontal::Right
+                        })
+                        .align_y(iced::alignment::Vertical::Bottom)
+                        .padding([2, 4]);
+                    compact_layers = compact_layers.push(star_badge);
+                }
                 if is_hovered {
                     let close_badge = container(
                         button(
@@ -1619,7 +1767,7 @@ impl IxoApp {
 
                 let mut compact_ma = mouse_area(compact_el)
                     .on_enter(Message::HoverTab(Some(tid)))
-                    .on_exit(Message::HoverTab(None))
+                    .on_exit(Message::HoverTabExit(tid))
                     .on_right_press(Message::OpenTabMenu(tid));
                 if self.config.tabs.middle_click_close {
                     compact_ma = compact_ma.on_middle_press(Message::CloseTab(tid));
@@ -1702,6 +1850,16 @@ impl IxoApp {
                         )
                         .padding([0, 4]),
                     );
+                } else if let Some(col) = star_col {
+                    inner = inner.push(
+                        container(
+                            text("★")
+                                .size(9.5)
+                                .color(col)
+                                .wrapping(text::Wrapping::None),
+                        )
+                        .padding([0, 3]),
+                    );
                 }
 
                 if tab.is_audio_playing || tab.is_muted {
@@ -1768,7 +1926,7 @@ impl IxoApp {
 
                 let mut pill_ma = mouse_area(pill)
                     .on_enter(Message::HoverTab(Some(tid)))
-                    .on_exit(Message::HoverTab(None))
+                    .on_exit(Message::HoverTabExit(tid))
                     .on_right_press(Message::OpenTabMenu(tid));
                 if self.config.tabs.middle_click_close {
                     pill_ma = pill_ma.on_middle_press(Message::CloseTab(tid));
@@ -1895,6 +2053,20 @@ impl IxoApp {
                 Message::ToggleScratchpadDrawer,
             ));
         }
+        if self.config.sidebar.show_ai {
+            footer_btns.push(footer_btn(
+                self.icons.ai.clone(),
+                self.active_drawer == ActiveDrawer::Ai,
+                Message::ToggleAiDrawer,
+            ));
+        }
+        if self.config.sidebar.show_reminders {
+            footer_btns.push(footer_btn(
+                self.icons.reminders.clone(),
+                self.active_drawer == ActiveDrawer::Reminders,
+                Message::ToggleRemindersDrawer,
+            ));
+        }
         footer_btns.push(footer_btn(
             self.icons.settings.clone(),
             self.active_drawer == ActiveDrawer::Customize,
@@ -1910,6 +2082,7 @@ impl IxoApp {
             row(footer_btns)
                 .spacing(4)
                 .align_y(Alignment::Center)
+                .wrap()
                 .into()
         };
 

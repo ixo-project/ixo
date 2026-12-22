@@ -649,6 +649,218 @@ impl IxoApp {
                 self.set_drawer(ActiveDrawer::Scratchpad);
                 Task::none()
             }
+            Message::ToggleAiDrawer => {
+                self.chrome_ctx_menu = None;
+                self.app_menu_open = false;
+                self.set_drawer(ActiveDrawer::Ai);
+                Task::none()
+            }
+            Message::ToggleRemindersDrawer => {
+                self.chrome_ctx_menu = None;
+                self.app_menu_open = false;
+                self.set_drawer(ActiveDrawer::Reminders);
+                Task::none()
+            }
+            Message::OpenRemindersDrawer => {
+                self.chrome_ctx_menu = None;
+                self.app_menu_open = false;
+                self.cmd_palette_open = false;
+                if self.active_drawer != ActiveDrawer::Reminders {
+                    self.set_drawer(ActiveDrawer::Reminders);
+                }
+                Task::none()
+            }
+            Message::ReminderTitleChanged(v) => {
+                self.reminder_title_input = v;
+                self.reminder_status = None;
+                Task::none()
+            }
+            Message::ReminderWhenChanged(v) => {
+                self.reminder_when_input = v;
+                self.reminder_status = None;
+                Task::none()
+            }
+            Message::ReminderRepeatChanged(v) => {
+                self.reminder_repeat = v;
+                Task::none()
+            }
+            Message::ReminderToggleAttachTab(v) => {
+                self.reminder_attach_tab = v;
+                Task::none()
+            }
+            Message::ReminderAdd => {
+                let title = self.reminder_title_input.trim().to_string();
+                let when_raw = self.reminder_when_input.trim().to_string();
+                if title.is_empty() {
+                    self.reminder_status = Some("Enter a reminder title.".to_string());
+                    return Ok(Task::none());
+                }
+                match crate::storage::reminders::parse_due_input(&when_raw, chrono::Local::now()) {
+                    Ok(due_at) => {
+                        let tab_url = if self.reminder_attach_tab {
+                            self.tabs
+                                .active_tab()
+                                .map(|t| t.url.clone())
+                                .filter(|u| !is_internal_page(u))
+                                .unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
+                        match self.reminders.add(
+                            title,
+                            due_at,
+                            self.reminder_repeat.clone(),
+                            tab_url,
+                        ) {
+                            Ok(entry) => {
+                                let ntfy_topic =
+                                    crate::storage::reminders::sanitize_ntfy_topic(
+                                        &self.config.ai.ntfy_topic,
+                                    );
+                                if !ntfy_topic.is_empty() {
+                                    crate::storage::reminders::schedule_ntfy_push(
+                                        &ntfy_topic,
+                                        &entry,
+                                    );
+                                }
+                                if self.gcal_connected {
+                                    crate::browser::gcal::sync_reminder_async(
+                                        entry.clone(),
+                                        self.gcal_tx.clone(),
+                                    );
+                                }
+                                self.reminder_status = Some(match (
+                                    !ntfy_topic.is_empty(),
+                                    self.gcal_connected,
+                                ) {
+                                    (true, true) => {
+                                        "Saved + syncing to Google Calendar & ntfy.sh.".to_string()
+                                    }
+                                    (false, true) => {
+                                        "Saved + syncing to Google Calendar…".to_string()
+                                    }
+                                    (true, false) => {
+                                        "Reminder saved + scheduled to ntfy.sh.".to_string()
+                                    }
+                                    (false, false) => "Reminder saved.".to_string(),
+                                });
+                                self.reminder_title_input.clear();
+                            }
+                            Err(err) => {
+                                self.reminder_status = Some(err);
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        self.reminder_status = Some(err);
+                    }
+                }
+                Task::none()
+            }
+            Message::ReminderToggleDone(id) => {
+                self.reminders.toggle_done(id);
+                Task::none()
+            }
+            Message::ReminderDelete(id) => {
+                self.reminders.delete(id);
+                self.missed_reminders.retain(|r| r.id != id);
+                Task::none()
+            }
+            Message::ReminderExportIcs(id) => {
+                if let Some(entry) = self.reminders.entries.iter().find(|e| e.id == id).cloned() {
+                    let ics = crate::storage::reminders::format_ics(&entry);
+                    let default_name = format!("ixo-reminder-{}.ics", entry.id);
+                    if let Some(path) = rfd::FileDialog::new()
+                        .set_file_name(&default_name)
+                        .add_filter("Calendar (.ics)", &["ics"])
+                        .save_file()
+                    {
+                        match std::fs::write(&path, ics) {
+                            Ok(_) => {
+                                self.reminder_status = Some("Exported .ics calendar file.".to_string());
+                            }
+                            Err(err) => {
+                                self.reminder_status = Some(format!("Export failed: {err}"));
+                            }
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::ReminderOpenGcal(id) => {
+                if let Some(entry) = self.reminders.entries.iter().find(|e| e.id == id).cloned() {
+                    let url = crate::browser::gcal::build_gcal_template_url(&entry);
+                    self.open_tab_with_url(&url);
+                }
+                Task::none()
+            }
+            Message::ReminderOpenUrl(url) => {
+                if !url.is_empty() {
+                    self.open_tab_with_url(&url);
+                }
+                Task::none()
+            }
+            Message::ReminderDismissMissed => {
+                self.missed_reminders.clear();
+                Task::none()
+            }
+            Message::AiInputChanged(v) => {
+                self.ai_input = v;
+                Task::none()
+            }
+            Message::AiSendPrompt => {
+                let prompt = std::mem::take(&mut self.ai_input);
+                if !prompt.trim().is_empty() {
+                    self.start_ai_request(prompt);
+                }
+                Task::none()
+            }
+            Message::AiRunSkill(cmd) => {
+                self.web_ctx_menu = None;
+                self.chrome_ctx_menu = None;
+                self.cmd_palette_open = false;
+                if self.active_drawer != ActiveDrawer::Ai {
+                    self.set_drawer(ActiveDrawer::Ai);
+                }
+                self.start_ai_request(cmd);
+                Task::none()
+            }
+            Message::AiClearChat => {
+                self.ai_messages.clear();
+                self.ai_error = None;
+                self.ai_loading = false;
+                self.ai_collected_contexts.clear();
+                self.ai_expected_contexts = 0;
+                self.ai_context_deadline = None;
+                Task::none()
+            }
+            Message::AiToggleIncludePage(v) => {
+                self.config.ai.include_page_context = v;
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::AiToggleExtraTab(tid) => {
+                if !self.ai_extra_tab_ids.remove(&tid) && self.ai_extra_tab_ids.len() < 2 {
+                    self.ai_extra_tab_ids.insert(tid);
+                }
+                Task::none()
+            }
+            Message::AiOpenSettings => {
+                self.settings_category = SettingsCategory::AiAssistant;
+                self.open_tab_with_url("ixo://settings");
+                Task::none()
+            }
+            Message::AiQuickEnableOllama => {
+                self.config.ai.enabled = true;
+                self.config.ai.provider = "ollama".to_string();
+                self.config.ai.endpoint.clear();
+                self.config.ai.model.clear();
+                self.ai_endpoint_input.clear();
+                self.ai_model_input.clear();
+                self.ai_error = None;
+                let _ = self.config.save();
+                Task::none()
+            }
             Message::ToggleReaderMode => {
                 self.app_menu_open = false;
                 self.chrome_ctx_menu = None;
@@ -753,6 +965,7 @@ impl IxoApp {
                     if !tab.is_sleeping()
                         && Some(tab.id) != active_id
                         && Some(tab.id) != split_id
+                        && !tab.keep_awake_session
                         && !(tab.is_audio_playing && keep_audio)
                         && !(tab.is_pinned && keep_pinned)
                         && !is_prot

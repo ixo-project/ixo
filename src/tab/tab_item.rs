@@ -82,6 +82,9 @@ pub struct Tab {
     pub webview: Option<CefTabHandle>,
     pub container_id: Option<String>,
     pub workspace_id: String,
+    pub keep_awake_session: bool,
+    pub typing_chars: u8,
+    pub active_work_at: Option<Instant>,
 }
 
 impl fmt::Debug for Tab {
@@ -94,6 +97,7 @@ impl fmt::Debug for Tab {
             .field("scroll_pos", &self.scroll_pos)
             .field("is_pinned", &self.is_pinned)
             .field("is_audio_playing", &self.is_audio_playing)
+            .field("keep_awake_session", &self.keep_awake_session)
             .field("has_webview", &self.webview.is_some())
             .finish()
     }
@@ -119,7 +123,29 @@ impl Tab {
             webview: None,
             container_id: None,
             workspace_id: default_workspace_id(),
+            keep_awake_session: false,
+            typing_chars: 0,
+            active_work_at: None,
         }
+    }
+
+    pub fn note_typed_char(&mut self) {
+        let now = Instant::now();
+        self.last_accessed = now;
+        self.typing_chars = self.typing_chars.saturating_add(1);
+        if self.typing_chars >= 5 {
+            self.active_work_at = Some(now);
+        }
+    }
+
+    pub fn clear_active_work(&mut self) {
+        self.typing_chars = 0;
+        self.active_work_at = None;
+    }
+
+    pub fn has_active_work_grace(&self, now: Instant, grace_secs: u64) -> bool {
+        self.active_work_at
+            .is_some_and(|t| now.saturating_duration_since(t).as_secs() < grace_secs)
     }
 
     pub fn mark_active(&mut self) {
@@ -139,6 +165,7 @@ impl Tab {
         self.is_audio_playing = false;
         self.can_go_back = false;
         self.can_go_forward = false;
+        self.clear_active_work();
         self.webview = None;
         crate::ui::viewport::evict_gpu_tab(self.id);
     }
@@ -148,8 +175,11 @@ impl Tab {
     }
 
     pub fn can_hibernate(&self) -> bool {
-        // Pinned tabs or tabs actively playing audio must never hibernate
-        !self.is_pinned && !self.is_audio_playing && self.state != TabState::Active
+        // Pinned tabs, audio-playing tabs, or session keep-awake tabs must never hibernate
+        !self.is_pinned
+            && !self.is_audio_playing
+            && !self.keep_awake_session
+            && self.state != TabState::Active
     }
 
     pub fn attach_webview(&mut self, webview: CefTabHandle) {

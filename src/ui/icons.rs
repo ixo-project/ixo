@@ -73,6 +73,10 @@ pub const ICON_READER: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width=
 
 pub const ICON_SCRATCHPAD: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#a1a1aa" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>"##;
 
+pub const ICON_SPARKLES: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a1a1aa" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/><path d="M4 17v2"/><path d="M5 18H3"/></svg>"##;
+
+pub const ICON_BELL: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a1a1aa" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>"##;
+
 pub const ICON_FILE_IMAGE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="3" fill="#22c55e"/><circle cx="8.5" cy="9" r="2" fill="#ffffff"/><path fill="#ffffff" d="M4.5 18l4.5-5.5 3.2 3.8 2.8-3.3 4.5 5H4.5z"/></svg>"##;
 pub const ICON_FILE_VIDEO: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="3" fill="#ef4444"/><polygon points="10 8 16.5 12 10 16" fill="#ffffff"/></svg>"##;
 pub const ICON_FILE_AUDIO: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="3" fill="#a855f7"/><path fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M10 16V8l6-1.5V14"/><circle cx="8.5" cy="16" r="1.8" fill="#ffffff"/><circle cx="14.5" cy="14.5" r="1.8" fill="#ffffff"/></svg>"##;
@@ -338,6 +342,7 @@ mod tests {
 
     #[test]
     fn test_svg_icons_are_valid() {
+        let opts = resvg::usvg::Options::default();
         for svg in [
             ICON_SIDEBAR,
             ICON_BACK,
@@ -350,9 +355,27 @@ mod tests {
             ICON_MOON,
             ICON_VOLUME,
             ICON_GLOBE,
+            ICON_SCRATCHPAD,
+            ICON_SPARKLES,
+            ICON_BELL,
         ] {
             assert!(svg.starts_with("<svg "));
             assert!(svg.ends_with("</svg>"));
+            let tree = resvg::usvg::Tree::from_str(svg, &opts)
+                .expect("SVG icon should parse cleanly with resvg");
+            let size = tree.size();
+            assert!(size.width() > 0.0 && size.height() > 0.0);
+            let mut pixmap = resvg::tiny_skia::Pixmap::new(32, 32).unwrap();
+            let scale = (32.0 / size.width()).min(32.0 / size.height());
+            resvg::render(
+                &tree,
+                resvg::tiny_skia::Transform::from_scale(scale, scale),
+                &mut pixmap.as_mut(),
+            );
+            assert!(
+                pixmap.data().chunks_exact(4).any(|px| px[3] > 0),
+                "SVG icon rendered blank"
+            );
         }
     }
 }

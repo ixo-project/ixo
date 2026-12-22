@@ -9,8 +9,7 @@ use crate::storage::{
 };
 use crate::ui::app::{
     check_is_default_browser, load_wallpaper_handle, make_custom_wallpaper_preview_for,
-    make_default_browser,
-    CachedIcons, Message, SettingsCategory, IxoApp,
+    make_default_browser, ActiveDrawer, CachedIcons, Message, SettingsCategory, IxoApp,
 };
 
 impl IxoApp {
@@ -152,6 +151,7 @@ impl IxoApp {
                             ));
                         }
                         Err(err) => {
+                            crate::browser::updater::clear_cached_ready_update();
                             self.update_status =
                                 crate::browser::updater::UpdateStatus::Error(err.clone());
                             self.settings_status_toast = Some(format!("Update failed: {err}"));
@@ -791,6 +791,22 @@ impl IxoApp {
                 let _ = self.config.save();
                 Task::none()
             }
+            Message::SettingShowAi(v) => {
+                self.config.sidebar.show_ai = v;
+                if !v && self.active_drawer == ActiveDrawer::Ai {
+                    self.set_drawer(ActiveDrawer::None);
+                }
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::SettingShowReminders(v) => {
+                self.config.sidebar.show_reminders = v;
+                if !v && self.active_drawer == ActiveDrawer::Reminders {
+                    self.set_drawer(ActiveDrawer::None);
+                }
+                let _ = self.config.save();
+                Task::none()
+            }
             Message::SettingMinFontSize(sz) => {
                 let clamped = sz.clamp(8, 28);
                 self.config.appearance.min_font_size = clamped;
@@ -996,6 +1012,7 @@ impl IxoApp {
                     if !tab.is_sleeping()
                         && Some(tab.id) != active_id
                         && Some(tab.id) != split_id
+                        && !tab.keep_awake_session
                         && !(tab.is_audio_playing && keep_audio)
                         && !(tab.is_pinned && keep_pinned)
                         && !is_protected
@@ -1092,6 +1109,116 @@ impl IxoApp {
                 self.config.keybindings.toggle_sidebar = self.settings_kb_sidebar.trim().to_string();
                 let _ = self.config.save();
                 self.settings_status_toast = Some("Custom keybindings saved.".to_string());
+                Task::none()
+            }
+            Message::SettingAiEnabled(v) => {
+                self.config.ai.enabled = v;
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::AiOpenSetupUrl(url) => {
+                let trimmed = url.trim();
+                if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+                    self.open_tab_with_url(trimmed);
+                }
+                Task::none()
+            }
+            Message::SettingAiProvider(p) => {
+                self.config.ai.provider = p;
+                self.config.ai.endpoint.clear();
+                self.config.ai.model.clear();
+                self.ai_endpoint_input.clear();
+                self.ai_model_input.clear();
+                self.ai_error = None;
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::SettingAiApiKeyChanged(v) => {
+                self.ai_api_key_input = v;
+                Task::none()
+            }
+            Message::SettingAiSaveApiKey => {
+                let raw = std::mem::take(&mut self.ai_api_key_input);
+                match crate::storage::vault::save_ai_api_key(&raw) {
+                    Ok(()) => {
+                        self.ai_key_saved = crate::storage::vault::has_ai_api_key();
+                        self.config.ai.enabled = true;
+                        let _ = self.config.save();
+                        self.settings_status_toast = Some(if self.ai_key_saved {
+                            "AI API key encrypted and saved in vault.".to_string()
+                        } else {
+                            "AI API key cleared.".to_string()
+                        });
+                    }
+                    Err(e) => {
+                        self.settings_status_toast = Some(format!("Failed to save AI key: {e}"));
+                    }
+                }
+                Task::none()
+            }
+            Message::SettingAiClearApiKey => {
+                crate::storage::vault::clear_ai_api_key();
+                self.ai_key_saved = false;
+                self.ai_api_key_input.clear();
+                self.settings_status_toast = Some("AI API key removed from vault.".to_string());
+                Task::none()
+            }
+            Message::SettingAiModelChanged(v) => {
+                self.ai_model_input = v.clone();
+                self.config.ai.model = v.trim().to_string();
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::SettingAiEndpointChanged(v) => {
+                self.ai_endpoint_input = v.clone();
+                self.config.ai.endpoint = v.trim().to_string();
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::SettingAiIncludePage(v) => {
+                self.config.ai.include_page_context = v;
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::SettingAiNtfyTopicChanged(v) => {
+                self.ai_ntfy_input = v.clone();
+                self.config.ai.ntfy_topic = v.trim().to_string();
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::SettingGcalClientIdChanged(v) => {
+                self.gcal_client_id_input = v;
+                self.gcal_status = None;
+                Task::none()
+            }
+            Message::SettingGcalClientSecretChanged(v) => {
+                self.gcal_client_secret_input = v;
+                self.gcal_status = None;
+                Task::none()
+            }
+            Message::SettingGcalConnect => {
+                match crate::browser::gcal::start_oauth_flow(
+                    self.gcal_client_id_input.clone(),
+                    self.gcal_client_secret_input.clone(),
+                    self.gcal_tx.clone(),
+                ) {
+                    Ok(auth_url) => {
+                        self.gcal_status = Some(
+                            "Opened Google sign-in tab — complete authorization to finish connecting."
+                                .to_string(),
+                        );
+                        self.open_tab_with_url(&auth_url);
+                    }
+                    Err(err) => {
+                        self.gcal_status = Some(err);
+                    }
+                }
+                Task::none()
+            }
+            Message::SettingGcalDisconnect => {
+                crate::browser::gcal::GcalAuthState::disconnect();
+                self.gcal_connected = false;
+                self.gcal_status = Some("Disconnected from Google Calendar.".to_string());
                 Task::none()
             }
             other => return Err(other),

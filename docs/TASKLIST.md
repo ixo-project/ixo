@@ -382,3 +382,59 @@
 - [x] **27.4 — Private / Incognito Window (`src/main.rs`, `src/ipc.rs`, `src/engine/mod.rs`, `src/storage/`, `src/ui/`)**
   - [x] Support `--private` / `--incognito` CLI launch (`Ctrl+Shift+N`, Hamburger menu, Command Palette) bypassing single-instance IPC
   - [x] Use isolated temp `root_cache_path` (cleaned on exit) with in-memory `cache_path`, block writes to history/session/closed tabs/downloads/passwords, and render purple `Private` badge + Startpage banner
+
+---
+
+### Phase 28: `v1.6.1` Bugfixes & Polish Backlog
+> **Goal:** Track reported bugs and upcoming additions before starting the next patch batch.
+
+- [x] **28.1 — Stale Cached Update (`pending.json`) Skips Newer Releases (`src/browser/updater.rs`)**
+  - [x] Compare cached `pending.json` version against the latest GitHub release (or bypass cache on manual "Check for updates") so older cached downloads (e.g. `1.4.2`) never block jumping straight to the latest version (e.g. `1.6.0`), and ensure failed apply/restart prompts clear stale state cleanly on Windows
+- [x] **28.2 — Phantom Sidebar Tab Hover / Preview Stuck When Cursor Is Elsewhere (`src/ui/chrome.rs`, `src/ui/overlays.rs`, `src/ui/update_events.rs`)**
+  - [x] Reproduce and fix compact vertical sidebar tabs showing the hover ring/outline and preview tooltip (`New Tab` / `ixo://...`) when the cursor is not over that tab (and active tab indicator mismatch)
+- [x] **28.3 — External Link Launch (`Ixo could not start`) While Minimized / Fullscreen / Cold-Start on Windows (`src/ui/app.rs`, `src/main.rs`)**
+  - [x] Keep the 100ms tick timer active alongside `window::frames()` so `ipc_rx` always drains & ACKs forwarded URLs even when Windows pauses VSync frames (minimized or behind a fullscreen game), and retry single-instance IPC handoff briefly if `initialize_cef()` collides with a concurrent startup
+- [x] **28.4 — Preserve Saved Session Tabs When Launching via External Link (`src/ui/app.rs`)**
+  - [x] Always restore saved session tabs (sleeping, 0 MB) when `restore_session` is enabled even if Ixo was launched by clicking an external link, opening the clicked URL as the new active tab on top instead of wiping the previous session
+- [x] **28.5 — Web Copy Buttons (`navigator.clipboard.writeText` / `execCommand('copy')`) Not Reaching Linux OS Clipboard (`src/engine/mod.rs`)**
+  - [x] Inject idempotent `CLIPBOARD_WRITE_BRIDGE_JS` on Linux (main frame + subframes) hooking `Clipboard.prototype.writeText`, `Clipboard.prototype.write`, `DataTransfer.prototype.setData` during `copy`/`cut`, and `document.execCommand('copy'|'cut')` to mirror copied text via `__IXO_CLIP__:` to `wl-copy`/`xclip`
+
+---
+
+### Phase 29: Zero-Bloat Ixo AI Side Panel (BYOK / Local Ollama)
+> **Goal:** Deliver Dia-inspired page-aware AI assistance in pure Rust (`ureq` + `serde_json`, 0 new crates, 0 MB idle RAM / 0% CPU when closed, strictly opt-in with zero telemetry).
+
+- [x] **29.1 — Provider Config & Encrypted API Key Storage**
+  - [x] Support OpenAI-compatible endpoints (Gemini API free tier, Groq, OpenRouter, OpenAI, DeepSeek, or local Ollama / LM Studio on `localhost:11434`)
+  - [x] Store API keys securely inside Ixo's existing AES-256-GCM vault (disabled by default until configured)
+- [x] **29.2 — Native Iced AI Side Panel & Page Context**
+  - [x] Extract active tab visible text or selection on demand via CEF JS (`document.body.innerText` / `window.getSelection()`) for instant summarize, explain, translate, and Q&A
+  - [x] Optional multi-tab context selector to compare or summarize 2–3 open tabs together
+- [x] **29.3 — Quick Skills, Context Menu & Command Palette**
+  - [x] Built-in and user-editable quick prompt skills (`/tldr`, `/explain`, `/email`, `/translate`) inside the side panel and `Ctrl+K` Command Palette
+  - [x] Webpage right-click selection actions (*"Ask Ixo AI"*, *"Summarize"*, *"Rewrite"*)
+- [x] **29.4 — Local Reminders, Missed Reminders & Phone Push (0-Server)**
+  - [x] Store reminders in local SQLite (`ixo.db`: title, due time, repeat, done, optional tab URL) with a lightweight timer firing OS desktop notifications (`notify-send` / Windows Toast / macOS)
+  - [x] Show **"Missed reminders"** notification / banner on startup when reminders passed while Ixo was closed
+  - [x] Optional 1-time **`ntfy.sh`** topic integration (HTTP POST with scheduled `At:` timestamp) so reminders ring on Android/iOS even when the laptop is off — zero Ixo server required
+  - [x] Optional `.ics` calendar export for one-click manual import into Google/Apple/Outlook Calendar
+  - [x] Optional Google Calendar API sync (OAuth 2.0 PKCE loopback + encrypted vault token refresh + 1-click `GCal` web fallback for zero-setup users)
+
+---
+
+### Phase 30: AI & Reminders UI Polish, Provider Guides & Smart Hibernation
+> **Goal:** Fix sidebar/drawer UI rough edges, separate Reminders into its own drawer, add beginner-friendly API key setup guides, and introduce zero-bloat Smart Hibernation so active work tabs aren't wiped while keeping total RAM identical.
+
+- [x] **30.1 — Sidebar Icons, Separate Reminders Drawer & Sidebar Toggles**
+  - [x] Fix stretched sidebar `AI` button and replace plain text with crisp 16px SVG **Sparkles** icon (`src/ui/icons.rs`, `src/ui/chrome.rs`)
+  - [x] Separate **Reminders** into its own `ActiveDrawer::Reminders` with a crisp 16px SVG **Bell** icon in the sidebar (`src/ui/app.rs`, `src/ui/chrome.rs`, `src/ui/panels.rs`)
+  - [x] Add `show_ai` and `show_reminders` toggles to `SidebarConfig`, `Settings -> Sidebar`, and the Customize Sidebar drawer (`src/config.rs`, `src/ui/settings_view.rs`, `src/ui/panels.rs`)
+- [x] **30.2 — AI & Reminders UI Polish + Beginner Provider Setup Guides**
+  - [x] Style checkboxes and toggles in AI/Reminders/Settings to match Ixo's accent theme instead of Iced's default blue, fix wrapped `"Use Local Ollama"` button, and declutter drawer headers (`src/ui/panels.rs`, `src/ui/settings_view.rs`)
+  - [x] Add a dynamic 3-step **Quick Setup Guide** + 1-click direct link button per AI provider (Google AI Studio, Groq Console, OpenRouter, OpenAI, DeepSeek, Ollama) in `Settings -> AI Assistant` (`src/browser/ai.rs`, `src/ui/settings_view.rs`)
+- [x] **30.3 — Smart Hibernation, `Keep Awake` & Fading Star (`★`) Indicator (Zero Bloat)**
+  - [x] Add zero-leak `keep_awake_session: bool`, `typing_chars: u8`, and `active_work_at: Option<Instant>` on `TabItem` (`src/tab/tab_item.rs`, `src/tab/manager.rs`): auto-mark a tab as active work after `>= 5` typed characters (max 2 auto-protected tabs, 30-min grace, auto-cleared on URL navigation), prioritizing static/reading tabs for LRU eviction while preserving `max_active_tabs = 3`
+  - [x] Add tab right-click menu actions: **`Keep Awake (Until Closed)`** (session-only, auto-clears on tab close) and **`Never Hibernate <domain>`** (adds directly to permanent whitelist) (`src/ui/overlays.rs`, `src/ui/update_tabs.rs`)
+  - [x] Render a subtle corner star (`★`) on protected/important tabs that gradually fades toward gray as its idle time nears hibernation, plus live countdown text in the tab hover tooltip (`★ Active work · sleeps in 24m` / `★ Kept awake` / `Sleeps in 7m`) (`src/ui/chrome.rs`, `src/ui/overlays.rs`)
+- [x] **30.4 — Zero-Popup Windows In-App Auto-Update (`src/browser/updater.rs`)**
+  - [x] Switch Inno Setup auto-update args from `/SILENT` to `/VERYSILENT` + `/SUPPRESSMSGBOXES` so in-app updates apply invisibly without showing the Setup progress window (while fresh manual installs still display the full Setup wizard; Linux `.deb`/`.rpm` keeps standard `pkexec` prompt)

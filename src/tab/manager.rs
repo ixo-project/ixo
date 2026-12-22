@@ -1,6 +1,19 @@
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
-use super::tab_item::{default_workspace_id, default_workspaces, Tab, Workspace};
+use super::tab_item::{default_workspace_id, default_workspaces, Tab, TabState, Workspace};
+
+pub const ACTIVE_WORK_GRACE_SECS: u64 = 30 * 60;
+pub const MAX_AUTO_ACTIVE_WORK_TABS: usize = 2;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TabWakeStatus {
+    Active,
+    Sleeping,
+    Permanent { label: &'static str },
+    ActiveWork { remaining_secs: u64, brightness: f32 },
+    NormalLive { remaining_secs: u64 },
+}
 
 #[derive(Debug)]
 pub struct TabManager {
@@ -144,6 +157,7 @@ impl TabManager {
             if tab.workspace_id != ws_id
                 && !tab.is_sleeping()
                 && !is_protected
+                && !tab.keep_awake_session
                 && !(tab.is_audio_playing && keep_audio)
                 && !(tab.is_pinned && keep_pinned)
             {
@@ -538,6 +552,119 @@ impl TabManager {
         }
     }
 
+    pub fn toggle_keep_awake(&mut self, tab_id: u64) -> bool {
+        if let Some(tab) = self.get_tab_mut(tab_id) {
+            tab.keep_awake_session = !tab.keep_awake_session;
+            tab.keep_awake_session
+        } else {
+            false
+        }
+    }
+
+    pub fn note_tab_typed_char(&mut self, tab_id: u64) {
+        let Some(tab) = self.get_tab_mut(tab_id) else {
+            return;
+        };
+        tab.note_typed_char();
+        if tab.active_work_at.is_none() {
+            return;
+        }
+
+        let mut active_work_tabs: Vec<(u64, Instant)> = self
+            .tabs
+            .iter()
+            .filter_map(|t| t.active_work_at.map(|at| (t.id, at)))
+            .collect();
+
+        if active_work_tabs.len() > MAX_AUTO_ACTIVE_WORK_TABS {
+            active_work_tabs.sort_by_key(|&(id, at)| (at, id == tab_id, id));
+            let excess = active_work_tabs.len() - MAX_AUTO_ACTIVE_WORK_TABS;
+            for (old_id, _) in active_work_tabs.into_iter().take(excess) {
+                if let Some(old_tab) = self.get_tab_mut(old_id) {
+                    old_tab.clear_active_work();
+                }
+            }
+        }
+    }
+
+    pub fn clear_tab_active_work(&mut self, tab_id: u64) {
+        if let Some(tab) = self.get_tab_mut(tab_id) {
+            tab.clear_active_work();
+        }
+    }
+
+    pub fn tab_wake_status(
+        &self,
+        tab_id: u64,
+        idle_timeout_mins: u64,
+        keep_audio: bool,
+        keep_pinned: bool,
+    ) -> TabWakeStatus {
+        self.tab_wake_status_at(tab_id, idle_timeout_mins, keep_audio, keep_pinned, Instant::now())
+    }
+
+    fn tab_wake_status_at(
+        &self,
+        tab_id: u64,
+        idle_timeout_mins: u64,
+        keep_audio: bool,
+        keep_pinned: bool,
+        now: Instant,
+    ) -> TabWakeStatus {
+        let Some(tab) = self.get_tab(tab_id) else {
+            return TabWakeStatus::Sleeping;
+        };
+        if tab.state == TabState::Sleeping {
+            return TabWakeStatus::Sleeping;
+        }
+        if Some(tab.id) == self.active_tab_id {
+            return TabWakeStatus::Active;
+        }
+        if tab.keep_awake_session {
+            return TabWakeStatus::Permanent {
+                label: "Kept awake (until closed)",
+            };
+        }
+        if self.is_url_protected_from_hibernation(&tab.url) {
+            return TabWakeStatus::Permanent {
+                label: "Never hibernate",
+            };
+        }
+        if keep_audio && tab.is_audio_playing {
+            return TabWakeStatus::Permanent {
+                label: "Playing audio",
+            };
+        }
+        if keep_pinned && tab.is_pinned {
+            return TabWakeStatus::Permanent {
+                label: "Pinned tab",
+            };
+        }
+
+        if let Some(work_at) = tab.active_work_at {
+            if tab.has_active_work_grace(now, ACTIVE_WORK_GRACE_SECS) {
+                let anchor = work_at.max(tab.last_accessed);
+                let elapsed = now.saturating_duration_since(anchor).as_secs();
+                let remaining = ACTIVE_WORK_GRACE_SECS.saturating_sub(elapsed);
+                if remaining > 0 {
+                    let brightness =
+                        (remaining as f32 / ACTIVE_WORK_GRACE_SECS as f32).clamp(0.15, 1.0);
+                    return TabWakeStatus::ActiveWork {
+                        remaining_secs: remaining,
+                        brightness,
+                    };
+                }
+            }
+        }
+
+        let timeout = idle_timeout_mins.saturating_mul(60);
+        let elapsed = now.saturating_duration_since(tab.last_accessed).as_secs();
+        let remaining = timeout.saturating_sub(elapsed);
+        TabWakeStatus::NormalLive {
+            remaining_secs: remaining,
+        }
+    }
+
     /// Enforces max_active_tabs ceiling using LRU. Returns list of IDs put to sleep.
     pub fn enforce_hibernation_limit(&mut self) -> Vec<u64> {
         let loaded_count = self.tabs.iter().filter(|t| !t.is_sleeping()).count();
@@ -546,22 +673,35 @@ impl TabManager {
         }
 
         let excess = loaded_count - self.max_active_tabs;
+        let now = Instant::now();
 
-        // Candidate tabs ordered by least recent access (LRU)
-        let mut candidates: Vec<(u64, std::time::Instant)> = self
+        // Candidate tabs: evict static/reading tabs (false) BEFORE active-work tabs (true),
+        // breaking ties by least recent access (LRU).
+        let mut candidates: Vec<(u64, bool, Instant)> = self
             .tabs
             .iter()
             .filter(|t| {
                 !t.is_sleeping()
                     && t.can_hibernate()
+                    && !t.keep_awake_session
                     && !self.is_url_protected_from_hibernation(&t.url)
             })
-            .map(|t| (t.id, t.last_accessed))
+            .map(|t| {
+                (
+                    t.id,
+                    t.has_active_work_grace(now, ACTIVE_WORK_GRACE_SECS),
+                    t.last_accessed,
+                )
+            })
             .collect();
 
-        candidates.sort_by_key(|&(_, accessed)| accessed);
+        candidates.sort_by_key(|&(_, has_work, accessed)| (has_work, accessed));
 
-        let to_hibernate: Vec<u64> = candidates.into_iter().take(excess).map(|(id, _)| id).collect();
+        let to_hibernate: Vec<u64> = candidates
+            .into_iter()
+            .take(excess)
+            .map(|(id, _, _)| id)
+            .collect();
 
         for id in &to_hibernate {
             if let Some(tab) = self.get_tab_mut(*id) {
@@ -633,10 +773,22 @@ impl TabManager {
         keep_audio: bool,
         keep_pinned: bool,
     ) -> Vec<u64> {
+        self.hibernate_idle_older_than_at(minutes, split_tab_id, keep_audio, keep_pinned, Instant::now())
+    }
+
+    fn hibernate_idle_older_than_at(
+        &mut self,
+        minutes: u64,
+        split_tab_id: Option<u64>,
+        keep_audio: bool,
+        keep_pinned: bool,
+        now: Instant,
+    ) -> Vec<u64> {
         if minutes == 0 {
             return Vec::new();
         }
-        let cutoff = std::time::Duration::from_secs(minutes * 60);
+        let normal_cutoff = Duration::from_secs(minutes.saturating_mul(60));
+        let active_work_cutoff = Duration::from_secs(ACTIVE_WORK_GRACE_SECS);
         let active_id = self.active_tab_id;
         let protected: Vec<bool> = self
             .tabs
@@ -645,14 +797,37 @@ impl TabManager {
             .collect();
         let mut hibernated = Vec::new();
         for (tab, is_protected) in self.tabs.iter_mut().zip(protected) {
-            if !tab.is_sleeping()
-                && Some(tab.id) != active_id
-                && Some(tab.id) != split_tab_id
-                && !(tab.is_audio_playing && keep_audio)
-                && !(tab.is_pinned && keep_pinned)
-                && !is_protected
-                && tab.last_accessed.elapsed() >= cutoff
+            if tab.active_work_at.is_some()
+                && !tab.has_active_work_grace(now, ACTIVE_WORK_GRACE_SECS)
             {
+                tab.clear_active_work();
+            }
+
+            if tab.is_sleeping()
+                || Some(tab.id) == active_id
+                || Some(tab.id) == split_tab_id
+                || tab.keep_awake_session
+                || (tab.is_audio_playing && keep_audio)
+                || (tab.is_pinned && keep_pinned)
+                || is_protected
+            {
+                continue;
+            }
+
+            let elapsed = now.saturating_duration_since(tab.last_accessed);
+            if let Some(work_at) = tab.active_work_at {
+                if tab.has_active_work_grace(now, ACTIVE_WORK_GRACE_SECS) {
+                    let work_elapsed =
+                        now.saturating_duration_since(work_at.max(tab.last_accessed));
+                    if work_elapsed < active_work_cutoff {
+                        continue;
+                    }
+                    tab.clear_active_work();
+                }
+            }
+
+            if elapsed >= normal_cutoff {
+                tab.clear_active_work();
                 tab.detach_webview();
                 hibernated.push(tab.id);
             }
@@ -1098,5 +1273,330 @@ mod tests {
             .map(|t| t.id)
             .collect();
         assert_eq!(reg_ids, vec![t3, t2]);
+    }
+
+    #[test]
+    fn test_keep_awake_session_immunity_and_toggle() {
+        let mut manager = TabManager::new(2);
+        let (t1, _) = manager.create_tab("https://docs.example/");
+        let (t2, _) = manager.create_tab("https://news.example/");
+
+        // Toggle keep_awake_session on t1
+        assert!(manager.toggle_keep_awake(t1));
+        assert!(manager.get_tab(t1).unwrap().keep_awake_session);
+        assert!(!manager.toggle_keep_awake(999));
+
+        // Opening t3 must evict t2 instead of keep-awake t1
+        let (t3, hibernated) = manager.create_tab("https://mail.example/");
+        assert_eq!(hibernated, vec![t2]);
+        assert!(!manager.get_tab(t1).unwrap().is_sleeping());
+        assert!(manager.get_tab(t2).unwrap().is_sleeping());
+        assert_eq!(manager.active_tab_id, Some(t3));
+
+        // Idle timeout also skips keep_awake_session tabs even when long idle
+        let two_hours_later = Instant::now() + Duration::from_secs(7200);
+        let idle_hib = manager.hibernate_idle_older_than_at(5, None, true, true, two_hours_later);
+        assert!(!idle_hib.contains(&t1));
+        assert!(!manager.get_tab(t1).unwrap().is_sleeping());
+
+        // Switching workspaces skips keep_awake_session tabs too
+        let (_target, ws_hib) = manager.switch_workspace("work", true, true);
+        assert!(!ws_hib.contains(&t1));
+        assert!(!manager.get_tab(t1).unwrap().is_sleeping());
+
+        // Toggling off restores normal hibernation eligibility
+        assert!(!manager.toggle_keep_awake(t1));
+        assert!(!manager.get_tab(t1).unwrap().keep_awake_session);
+        let after_toggle_hib =
+            manager.hibernate_idle_older_than_at(5, None, true, true, two_hours_later);
+        assert!(after_toggle_hib.contains(&t1));
+        assert!(manager.get_tab(t1).unwrap().is_sleeping());
+    }
+
+    #[test]
+    fn test_active_work_typing_threshold_and_max_two_cap() {
+        let mut manager = TabManager::new(5);
+        let (t1, _) = manager.create_tab("https://form1.example/");
+        let (t2, _) = manager.create_tab("https://form2.example/");
+        let (t3, _) = manager.create_tab("https://form3.example/");
+
+        // 4 chars is below threshold -> no active work grace yet
+        for _ in 0..4 {
+            manager.note_tab_typed_char(t1);
+        }
+        assert_eq!(manager.get_tab(t1).unwrap().typing_chars, 4);
+        assert!(manager.get_tab(t1).unwrap().active_work_at.is_none());
+
+        // 5th char triggers active work protection
+        manager.note_tab_typed_char(t1);
+        assert_eq!(manager.get_tab(t1).unwrap().typing_chars, 5);
+        assert!(manager.get_tab(t1).unwrap().active_work_at.is_some());
+
+        // Ensure strict ordering t1 < t2 < t3 without depending on large system uptime
+        let now = Instant::now();
+        if let Some(older) = now.checked_sub(Duration::from_millis(20)) {
+            manager.get_tab_mut(t1).unwrap().active_work_at = Some(older);
+        }
+        for _ in 0..5 {
+            manager.note_tab_typed_char(t2);
+        }
+        assert!(manager.get_tab(t1).unwrap().active_work_at.is_some());
+        assert!(manager.get_tab(t2).unwrap().active_work_at.is_some());
+
+        // Trigger active work on t3 -> cap of MAX_AUTO_ACTIVE_WORK_TABS (2) evicts oldest (t1)
+        if let Some(mid) = now.checked_sub(Duration::from_millis(10)) {
+            manager.get_tab_mut(t2).unwrap().active_work_at = Some(mid);
+        }
+        for _ in 0..5 {
+            manager.note_tab_typed_char(t3);
+        }
+        assert!(manager.get_tab(t1).unwrap().active_work_at.is_none());
+        assert_eq!(manager.get_tab(t1).unwrap().typing_chars, 0);
+        assert!(manager.get_tab(t2).unwrap().active_work_at.is_some());
+        assert!(manager.get_tab(t3).unwrap().active_work_at.is_some());
+
+        // Manual clear resets both fields
+        manager.clear_tab_active_work(t2);
+        assert!(manager.get_tab(t2).unwrap().active_work_at.is_none());
+        assert_eq!(manager.get_tab(t2).unwrap().typing_chars, 0);
+    }
+
+    #[test]
+    fn test_lru_prefers_evicting_static_tabs_over_active_work_while_obeying_cap() {
+        let mut manager = TabManager::new(2);
+        let (t_work, _) = manager.create_tab("https://compose.example/");
+        let (t_static, _) = manager.create_tab("https://article.example/");
+
+        // Mark t_work as having active typed work, then set last_accessed so t_work is
+        // strictly OLDER than t_static by last_accessed (proving static tabs evict first).
+        for _ in 0..5 {
+            manager.note_tab_typed_char(t_work);
+        }
+        let base = Instant::now();
+        manager.get_tab_mut(t_work).unwrap().last_accessed = base;
+        manager.get_tab_mut(t_static).unwrap().last_accessed = base + Duration::from_secs(1);
+
+        // Opening t3 exceeds max_active_tabs (2): static tab MUST be evicted before active-work tab
+        let (t3, hibernated) = manager.create_tab("https://search.example/");
+        assert_eq!(hibernated, vec![t_static]);
+        assert!(!manager.get_tab(t_work).unwrap().is_sleeping());
+        assert!(manager.get_tab(t_static).unwrap().is_sleeping());
+        assert_eq!(manager.active_memory_count(), 2);
+
+        // Now mark t3 with active work too and open t4: max_active_tabs (2) MUST still be obeyed,
+        // evicting the oldest active-work tab (t_work)
+        for _ in 0..5 {
+            manager.note_tab_typed_char(t3);
+        }
+        manager.get_tab_mut(t3).unwrap().last_accessed = base + Duration::from_secs(2);
+        let (_t4, hibernated2) = manager.create_tab("https://fourth.example/");
+        assert_eq!(hibernated2, vec![t_work]);
+        assert!(manager.get_tab(t_work).unwrap().is_sleeping());
+        assert!(manager.get_tab(t_work).unwrap().active_work_at.is_none());
+        assert_eq!(manager.active_memory_count(), 2);
+    }
+
+    #[test]
+    fn test_idle_hibernation_respects_active_work_grace_window() {
+        let mut manager = TabManager::new(5);
+        let (t_work, _) = manager.create_tab("https://editor.example/");
+        let (t_static, _) = manager.create_tab("https://blog.example/");
+        let (_t_active, _) = manager.create_tab("https://active.example/");
+
+        for _ in 0..5 {
+            manager.note_tab_typed_char(t_work);
+        }
+        let base = Instant::now();
+        manager.get_tab_mut(t_work).unwrap().last_accessed = base;
+        manager.get_tab_mut(t_work).unwrap().active_work_at = Some(base);
+        manager.get_tab_mut(t_static).unwrap().last_accessed = base;
+
+        // 15 minutes later (idle_timeout = 10 min, active-work grace = 30 min):
+        // static tab hibernates, active-work tab stays alive
+        let plus_15m = base + Duration::from_secs(15 * 60);
+        let hib1 = manager.hibernate_idle_older_than_at(10, None, true, true, plus_15m);
+        assert_eq!(hib1, vec![t_static]);
+        assert!(!manager.get_tab(t_work).unwrap().is_sleeping());
+        assert!(manager.get_tab(t_work).unwrap().active_work_at.is_some());
+
+        // 31 minutes later (past ACTIVE_WORK_GRACE_SECS): t_work hibernates & clears active work
+        let plus_31m = base + Duration::from_secs(ACTIVE_WORK_GRACE_SECS + 60);
+        let hib2 = manager.hibernate_idle_older_than_at(10, None, true, true, plus_31m);
+        assert_eq!(hib2, vec![t_work]);
+        assert!(manager.get_tab(t_work).unwrap().is_sleeping());
+        assert!(manager.get_tab(t_work).unwrap().active_work_at.is_none());
+        assert_eq!(manager.get_tab(t_work).unwrap().typing_chars, 0);
+    }
+
+    #[test]
+    fn test_active_work_protects_when_last_accessed_older_than_grace() {
+        let mut manager = TabManager::new(5);
+        let (t_work, _) = manager.create_tab("https://longform.example/");
+        let (_t_active, _) = manager.create_tab("https://other.example/");
+
+        // First verify note_typed_char refreshes last_accessed
+        let before_type = Instant::now()
+            .checked_sub(Duration::from_millis(50))
+            .unwrap_or_else(Instant::now);
+        manager.get_tab_mut(t_work).unwrap().last_accessed = before_type;
+        for _ in 0..5 {
+            manager.note_tab_typed_char(t_work);
+        }
+        assert!(manager.get_tab(t_work).unwrap().last_accessed >= before_type);
+
+        // Simulate a tab whose last_accessed is >30m OLDER than active_work_at
+        let base = Instant::now();
+        let typed_at = base + Duration::from_secs(ACTIVE_WORK_GRACE_SECS + 600);
+        manager.get_tab_mut(t_work).unwrap().last_accessed = base;
+        manager.get_tab_mut(t_work).unwrap().active_work_at = Some(typed_at);
+
+        // 5 minutes after typing (45 minutes after last_accessed):
+        // must still be ActiveWork with 25m remaining and NOT hibernated!
+        let five_min_after_typing = typed_at + Duration::from_secs(5 * 60);
+        match manager.tab_wake_status_at(t_work, 10, true, true, five_min_after_typing) {
+            TabWakeStatus::ActiveWork {
+                remaining_secs,
+                brightness,
+            } => {
+                assert_eq!(remaining_secs, 25 * 60);
+                assert!((brightness - (25.0 / 30.0)).abs() < 0.01);
+            }
+            other => panic!("expected ActiveWork with 25m left, got {other:?}"),
+        }
+        let hib_early =
+            manager.hibernate_idle_older_than_at(10, None, true, true, five_min_after_typing);
+        assert!(hib_early.is_empty());
+        assert!(!manager.get_tab(t_work).unwrap().is_sleeping());
+
+        // 31 minutes after typing: grace expired -> NormalLive and hibernates cleanly
+        let expired = typed_at + Duration::from_secs(ACTIVE_WORK_GRACE_SECS + 60);
+        assert_eq!(
+            manager.tab_wake_status_at(t_work, 10, true, true, expired),
+            TabWakeStatus::NormalLive { remaining_secs: 0 }
+        );
+        let hib_late = manager.hibernate_idle_older_than_at(10, None, true, true, expired);
+        assert_eq!(hib_late, vec![t_work]);
+        assert!(manager.get_tab(t_work).unwrap().is_sleeping());
+        assert!(manager.get_tab(t_work).unwrap().active_work_at.is_none());
+    }
+
+    #[test]
+    fn test_tab_wake_status_priority_and_brightness_decay() {
+        let mut manager = TabManager::new(10);
+        manager.never_hibernate_hosts = vec!["mail.example".to_string()];
+
+        let (t_work, _) = manager.create_tab("https://draft.example/");
+        let (t_keep, _) = manager.create_tab("https://keep.example/");
+        let (t_wl, _) = manager.create_tab("https://mail.example/");
+        let (t_audio, _) = manager.create_tab("https://music.example/");
+        let (t_pin, _) = manager.create_tab("https://pin.example/");
+        let (t_normal, _) = manager.create_tab("https://read.example/");
+        let t_sleep = manager.add_sleeping_tab("https://sleep.example/", "Sleep", false);
+        let (t_active, _) = manager.create_tab("https://active.example/");
+
+        manager.toggle_keep_awake(t_keep);
+        manager.get_tab_mut(t_audio).unwrap().is_audio_playing = true;
+        manager.get_tab_mut(t_pin).unwrap().is_pinned = true;
+
+        assert_eq!(manager.tab_wake_status(999, 10, true, true), TabWakeStatus::Sleeping);
+        assert_eq!(manager.tab_wake_status(t_sleep, 10, true, true), TabWakeStatus::Sleeping);
+        assert_eq!(manager.tab_wake_status(t_active, 10, true, true), TabWakeStatus::Active);
+        assert_eq!(
+            manager.tab_wake_status(t_keep, 10, true, true),
+            TabWakeStatus::Permanent {
+                label: "Kept awake (until closed)"
+            }
+        );
+        assert_eq!(
+            manager.tab_wake_status(t_wl, 10, true, true),
+            TabWakeStatus::Permanent {
+                label: "Never hibernate"
+            }
+        );
+        assert_eq!(
+            manager.tab_wake_status(t_audio, 10, true, true),
+            TabWakeStatus::Permanent {
+                label: "Playing audio"
+            }
+        );
+        assert_eq!(
+            manager.tab_wake_status(t_pin, 10, true, true),
+            TabWakeStatus::Permanent {
+                label: "Pinned tab"
+            }
+        );
+
+        let base = Instant::now();
+        manager.get_tab_mut(t_normal).unwrap().last_accessed = base;
+        assert_eq!(
+            manager.tab_wake_status_at(t_normal, 10, true, true, base + Duration::from_secs(120)),
+            TabWakeStatus::NormalLive {
+                remaining_secs: 480
+            }
+        );
+
+        // ActiveWork brightness decay: fresh -> 1.0, halfway -> 0.5, near-expiry -> clamped to 0.15
+        for _ in 0..5 {
+            manager.note_tab_typed_char(t_work);
+        }
+        manager.get_tab_mut(t_work).unwrap().last_accessed = base;
+        manager.get_tab_mut(t_work).unwrap().active_work_at = Some(base);
+
+        // Direct public API check on fresh active-work tab
+        match manager.tab_wake_status(t_work, 10, true, true) {
+            TabWakeStatus::ActiveWork {
+                remaining_secs,
+                brightness,
+            } => {
+                assert!(remaining_secs <= ACTIVE_WORK_GRACE_SECS);
+                assert!(brightness >= 0.99 && brightness <= 1.0);
+            }
+            other => panic!("expected ActiveWork (live), got {other:?}"),
+        }
+
+        // Exact deterministic decay checks
+        assert_eq!(
+            manager.tab_wake_status_at(t_work, 10, true, true, base),
+            TabWakeStatus::ActiveWork {
+                remaining_secs: ACTIVE_WORK_GRACE_SECS,
+                brightness: 1.0,
+            }
+        );
+        assert_eq!(
+            manager.tab_wake_status_at(
+                t_work,
+                10,
+                true,
+                true,
+                base + Duration::from_secs(ACTIVE_WORK_GRACE_SECS / 2)
+            ),
+            TabWakeStatus::ActiveWork {
+                remaining_secs: ACTIVE_WORK_GRACE_SECS / 2,
+                brightness: 0.5,
+            }
+        );
+        assert_eq!(
+            manager.tab_wake_status_at(
+                t_work,
+                10,
+                true,
+                true,
+                base + Duration::from_secs(ACTIVE_WORK_GRACE_SECS - 60)
+            ),
+            TabWakeStatus::ActiveWork {
+                remaining_secs: 60,
+                brightness: 0.15,
+            }
+        );
+        assert_eq!(
+            manager.tab_wake_status_at(
+                t_work,
+                10,
+                true,
+                true,
+                base + Duration::from_secs(ACTIVE_WORK_GRACE_SECS + 10)
+            ),
+            TabWakeStatus::NormalLive { remaining_secs: 0 }
+        );
     }
 }

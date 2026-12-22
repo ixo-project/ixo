@@ -18,6 +18,7 @@ const CATEGORIES: &[(SettingsCategory, &str)] = &[
     (SettingsCategory::Downloads, "Downloads"),
     (SettingsCategory::TabsBrowsing, "Tabs & Browsing"),
     (SettingsCategory::Shortcuts, "Shortcuts"),
+    (SettingsCategory::AiAssistant, "AI Assistant"),
 ];
 
 const ACCENT_PALETTE: &[(&str, &str)] = &[
@@ -207,6 +208,7 @@ impl IxoApp {
                 SettingsCategory::Downloads => self.view_settings_downloads(),
                 SettingsCategory::TabsBrowsing => self.view_settings_tabs(),
                 SettingsCategory::Shortcuts => self.view_settings_shortcuts(),
+                SettingsCategory::AiAssistant => self.view_settings_ai(),
             }
         };
 
@@ -437,8 +439,8 @@ impl IxoApp {
                 SettingsCategory::PasswordsAutofill,
             ),
             (
-                "Appearance — Theme, Accent Color, Density, Default Zoom, Minimum Font Size",
-                "theme light dark system website appearance accent color ember crimson cyan emerald violet density zoom font size",
+                "Appearance — Theme, Accent Color, Density, Default Zoom, Minimum Font Size, Sidebar Tools",
+                "theme light dark system website appearance accent color ember crimson cyan emerald violet density zoom font size sidebar tools ai assistant reminders",
                 SettingsCategory::Appearance,
             ),
             (
@@ -455,6 +457,11 @@ impl IxoApp {
                 "Shortcuts — Customizable Keybindings & Full Keyboard Reference",
                 "keyboard shortcuts keybindings command palette ctrl+k ctrl+t ctrl+w ctrl+b f12 devtools responsive",
                 SettingsCategory::Shortcuts,
+            ),
+            (
+                "AI Assistant — BYOK Provider, Local Ollama, Vault API Key & Reminders Push",
+                "ai assistant gemini ollama groq openrouter openai deepseek api key vault summarize tldr skills ntfy reminders",
+                SettingsCategory::AiAssistant,
             ),
         ];
 
@@ -485,6 +492,7 @@ impl IxoApp {
                     SettingsCategory::Downloads => self.view_settings_downloads(),
                     SettingsCategory::TabsBrowsing => self.view_settings_tabs(),
                     SettingsCategory::Shortcuts => self.view_settings_shortcuts(),
+                    SettingsCategory::AiAssistant => self.view_settings_ai(),
                 };
                 results = results.push(sec_view);
             }
@@ -2259,6 +2267,25 @@ impl IxoApp {
                 .spacing(12)
                 .into(),
             ),
+            self.settings_card(
+                "Sidebar Tools",
+                column![
+                    self.toggle_row(
+                        "Show AI Assistant",
+                        "Show the Sparkles AI assistant button in the sidebar footer",
+                        self.config.sidebar.show_ai,
+                        Message::SettingShowAi,
+                    ),
+                    self.toggle_row(
+                        "Show Reminders",
+                        "Show the Bell reminders button in the sidebar footer",
+                        self.config.sidebar.show_reminders,
+                        Message::SettingShowReminders,
+                    ),
+                ]
+                .spacing(12)
+                .into(),
+            ),
         ]
         .spacing(14)
         .into()
@@ -3218,6 +3245,371 @@ impl IxoApp {
                 .into(),
             ),
             self.settings_card("All Keyboard Shortcuts", ref_col.into()),
+        ]
+        .spacing(14)
+        .into()
+    }
+
+    fn view_settings_ai(&self) -> Element<'_, Message> {
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let preset = crate::browser::ai::preset_for(&self.config.ai.provider);
+
+        let mut provider_row_1 = row![].spacing(6);
+        let mut provider_row_2 = row![].spacing(6);
+        for (idx, pr) in crate::browser::ai::PROVIDER_PRESETS.iter().enumerate() {
+            let active = self.config.ai.provider.eq_ignore_ascii_case(pr.id);
+            let id = pr.id.to_string();
+            let btn = button(text(pr.label).size(12).color(if active {
+                Color::WHITE
+            } else {
+                p.text
+            }))
+            .on_press(Message::SettingAiProvider(id))
+            .padding([6, 11])
+            .style(move |_, st| button::Style {
+                background: Some(Background::Color(if active {
+                    accent
+                } else if matches!(st, button::Status::Hovered) {
+                    p.card_hover
+                } else {
+                    p.card
+                })),
+                border: Border {
+                    color: if active { accent } else { p.border },
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..button::Style::default()
+            });
+            if idx < 4 {
+                provider_row_1 = provider_row_1.push(btn);
+            } else {
+                provider_row_2 = provider_row_2.push(btn);
+            }
+        }
+
+        let key_status = if self.ai_key_saved {
+            "API key stored (AES-256-GCM encrypted in vault)"
+        } else if !preset.requires_api_key {
+            "No API key required for this provider"
+        } else {
+            "No API key saved yet"
+        };
+
+        let key_row = row![
+            text_input("Paste API key…", &self.ai_api_key_input)
+                .secure(true)
+                .on_input(Message::SettingAiApiKeyChanged)
+                .on_submit(Message::SettingAiSaveApiKey)
+                .padding([8, 10])
+                .size(12.5)
+                .width(Length::Fill)
+                .style(settings_input_style(p, accent)),
+            button(text("Save Key").size(12.5).color(Color::WHITE))
+                .on_press(Message::SettingAiSaveApiKey)
+                .padding([8, 14])
+                .style(move |_, st| button::Style {
+                    background: Some(Background::Color(if matches!(st, button::Status::Hovered) {
+                        Color::from_rgba(accent.r, accent.g, accent.b, 0.85)
+                    } else {
+                        accent
+                    })),
+                    border: Border {
+                        radius: 8.0.into(),
+                        ..Border::default()
+                    },
+                    ..button::Style::default()
+                }),
+            button(text("Clear").size(12.5).color(p.text_muted))
+                .on_press(Message::SettingAiClearApiKey)
+                .padding([8, 12])
+                .style(subtle_btn_style(p, 8.0)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let mut guide_steps = column![].spacing(6);
+        for (i, step) in preset.setup_steps.iter().enumerate() {
+            let num_badge = container(text(format!("{}", i + 1)).size(10.5).color(accent))
+                .width(Length::Fixed(18.0))
+                .height(Length::Fixed(18.0))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(
+                        accent.r, accent.g, accent.b, 0.14,
+                    ))),
+                    border: Border {
+                        color: Color::from_rgba(accent.r, accent.g, accent.b, 0.32),
+                        width: 1.0,
+                        radius: 99.0.into(),
+                    },
+                    ..container::Style::default()
+                });
+            guide_steps = guide_steps.push(
+                row![num_badge, text(*step).size(12).color(p.text)]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+            );
+        }
+
+        let mut guide_content = column![
+            row![
+                text(format!("Quick Setup Guide — {}", preset.label))
+                    .size(12.5)
+                    .color(p.text),
+                Space::new().width(Length::Fill),
+                text(if preset.requires_api_key {
+                    "API Key"
+                } else {
+                    "No Key Needed"
+                })
+                .size(10.5)
+                .color(accent),
+            ]
+            .align_y(Alignment::Center),
+            guide_steps,
+        ]
+        .spacing(8);
+
+        if !preset.setup_url.is_empty() {
+            let setup_url = preset.setup_url.to_string();
+            let cta = if preset.setup_cta.is_empty() {
+                "Open Provider Setup ↗"
+            } else {
+                preset.setup_cta
+            };
+            guide_content = guide_content.push(
+                button(text(cta).size(12).color(Color::WHITE))
+                    .on_press(Message::AiOpenSetupUrl(setup_url))
+                    .padding([7, 13])
+                    .style(move |_, st| button::Style {
+                        background: Some(Background::Color(
+                            if matches!(st, button::Status::Hovered) {
+                                Color::from_rgba(accent.r, accent.g, accent.b, 0.85)
+                            } else {
+                                accent
+                            },
+                        )),
+                        border: Border {
+                            radius: 8.0.into(),
+                            ..Border::default()
+                        },
+                        ..button::Style::default()
+                    }),
+            );
+        }
+
+        let setup_guide_box = container(guide_content)
+            .padding([12, 14])
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.card)),
+                border: Border {
+                    color: Color::from_rgba(accent.r, accent.g, accent.b, 0.28),
+                    width: 1.0,
+                    radius: 10.0.into(),
+                },
+                ..container::Style::default()
+            });
+
+        let model_ph = if preset.default_model.is_empty() {
+            "Model name (e.g. llama3.2)"
+        } else {
+            preset.default_model
+        };
+        let endpoint_ph = if preset.endpoint.is_empty() {
+            "https://…/v1/chat/completions"
+        } else {
+            preset.endpoint
+        };
+
+        column![
+            text("AI Assistant").size(22).color(p.text),
+            text("Optional, zero-bloat BYOK / Local Ollama assistant (0 MB idle RAM when closed).")
+                .size(12.5)
+                .color(p.text_muted),
+            self.settings_card(
+                "Provider & Access",
+                column![
+                    self.toggle_row(
+                        "Enable Ixo AI Side Panel",
+                        "Strictly opt-in. Page text is only read when you send a prompt.",
+                        self.config.ai.enabled,
+                        Message::SettingAiEnabled,
+                    ),
+                    column![
+                        text("Provider").size(12.5).color(p.text),
+                        provider_row_1,
+                        provider_row_2,
+                        text(preset.hint).size(11.5).color(p.text_muted),
+                    ]
+                    .spacing(6),
+                    setup_guide_box,
+                    column![
+                        text("API Key (Encrypted Vault)").size(12.5).color(p.text),
+                        key_row,
+                        text(key_status).size(11.5).color(p.text_muted),
+                    ]
+                    .spacing(6),
+                ]
+                .spacing(14)
+                .into(),
+            ),
+            self.settings_card(
+                "Model & Context",
+                column![
+                    column![
+                        text("Model override (leave blank for preset default)")
+                            .size(12.5)
+                            .color(p.text),
+                        text_input(model_ph, &self.ai_model_input)
+                            .on_input(Message::SettingAiModelChanged)
+                            .padding([8, 10])
+                            .size(12.5)
+                            .width(Length::Fill)
+                            .style(settings_input_style(p, accent)),
+                    ]
+                    .spacing(5),
+                    column![
+                        text("Endpoint URL override (OpenAI-compatible /chat/completions)")
+                            .size(12.5)
+                            .color(p.text),
+                        text_input(endpoint_ph, &self.ai_endpoint_input)
+                            .on_input(Message::SettingAiEndpointChanged)
+                            .padding([8, 10])
+                            .size(12.5)
+                            .width(Length::Fill)
+                            .style(settings_input_style(p, accent)),
+                    ]
+                    .spacing(5),
+                    self.toggle_row(
+                        "Include active page context by default",
+                        "Reads visible text and selection on demand when you ask a question.",
+                        self.config.ai.include_page_context,
+                        Message::SettingAiIncludePage,
+                    ),
+                ]
+                .spacing(12)
+                .into(),
+            ),
+            self.settings_card(
+                "Phone Reminders Push (ntfy.sh — Optional)",
+                column![
+                    text("Enter a secret ntfy.sh topic name to automatically schedule phone notifications when you create reminders in Ixo (0-server, free Android/iOS app).")
+                        .size(11.5)
+                        .color(p.text_muted),
+                    text_input("e.g. ixo-my-secret-topic-9482", &self.ai_ntfy_input)
+                        .on_input(Message::SettingAiNtfyTopicChanged)
+                        .padding([8, 10])
+                        .size(12.5)
+                        .width(Length::Fill)
+                        .style(settings_input_style(p, accent)),
+                ]
+                .spacing(8)
+                .into(),
+            ),
+            self.settings_card(
+                "Google Calendar Auto-Sync (Optional)",
+                {
+                    let has_bundled = crate::browser::gcal::has_bundled_client();
+                    let desc = if has_bundled {
+                        "Auto-sync new Ixo reminders directly to your Google Calendar (phone + desktop). Sign in once — no setup required."
+                    } else {
+                        "Auto-sync new Ixo reminders directly to your Google Calendar (phone + desktop). Paste your Desktop app OAuth credentials below and sign in once."
+                    };
+                    let mut gcal_col = column![
+                        text(desc)
+                            .size(11.5)
+                            .color(p.text_muted),
+                    ]
+                    .spacing(8);
+
+                    if self.gcal_connected {
+                        gcal_col = gcal_col.push(
+                            row![
+                                text("Connected to Google Calendar ✓")
+                                    .size(12.5)
+                                    .color(Color::from_rgb(0.32, 0.82, 0.54)),
+                                Space::new().width(Length::Fill),
+                                button(text("Disconnect").size(12).color(p.text_muted))
+                                    .on_press(Message::SettingGcalDisconnect)
+                                    .padding([6, 12])
+                                    .style(move |_, st| button::Style {
+                                        background: Some(Background::Color(
+                                            if matches!(st, button::Status::Hovered) {
+                                                p.card_hover
+                                            } else {
+                                                p.card
+                                            },
+                                        )),
+                                        border: Border {
+                                            color: p.border,
+                                            width: 1.0,
+                                            radius: 8.0.into(),
+                                        },
+                                        ..button::Style::default()
+                                    }),
+                            ]
+                            .align_y(Alignment::Center),
+                        );
+                    } else {
+                        if !has_bundled {
+                            gcal_col = gcal_col
+                                .push(
+                                    text_input(
+                                        "Google OAuth Client ID (xxxx.apps.googleusercontent.com)",
+                                        &self.gcal_client_id_input,
+                                    )
+                                    .on_input(Message::SettingGcalClientIdChanged)
+                                    .padding([8, 10])
+                                    .size(12.5)
+                                    .width(Length::Fill)
+                                    .style(settings_input_style(p, accent)),
+                                )
+                                .push(
+                                    text_input(
+                                        "Google OAuth Client Secret (GOCSPX-...)",
+                                        &self.gcal_client_secret_input,
+                                    )
+                                    .secure(true)
+                                    .on_input(Message::SettingGcalClientSecretChanged)
+                                    .on_submit(Message::SettingGcalConnect)
+                                    .padding([8, 10])
+                                    .size(12.5)
+                                    .width(Length::Fill)
+                                    .style(settings_input_style(p, accent)),
+                                );
+                        }
+                        gcal_col = gcal_col.push(
+                            button(text("Connect Google Calendar").size(12.5).color(Color::WHITE))
+                                .on_press(Message::SettingGcalConnect)
+                                .padding([8, 14])
+                                .style(move |_, st| button::Style {
+                                    background: Some(Background::Color(
+                                        if matches!(st, button::Status::Hovered) {
+                                            Color::from_rgba(accent.r, accent.g, accent.b, 0.85)
+                                        } else {
+                                            accent
+                                        },
+                                    )),
+                                    border: Border {
+                                        radius: 8.0.into(),
+                                        ..Border::default()
+                                    },
+                                    ..button::Style::default()
+                                }),
+                        );
+                    }
+
+                    if let Some(ref st) = self.gcal_status {
+                        gcal_col = gcal_col.push(text(st.clone()).size(11.5).color(p.text_muted));
+                    }
+
+                    gcal_col.into()
+                },
+            ),
         ]
         .spacing(14)
         .into()

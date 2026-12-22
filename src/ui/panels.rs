@@ -88,6 +88,8 @@ impl IxoApp {
             ActiveDrawer::Passwords => self.view_passwords_drawer_inner(),
             ActiveDrawer::Customize => self.view_customize_drawer_inner(),
             ActiveDrawer::Scratchpad => self.view_scratchpad_drawer_inner(),
+            ActiveDrawer::Ai => self.view_ai_drawer_inner(),
+            ActiveDrawer::Reminders => self.view_reminders_drawer_inner(),
             ActiveDrawer::WebPanel(idx) => self.view_web_panel_drawer_inner(idx),
             ActiveDrawer::AddWebPanel => self.view_add_web_panel_drawer_inner(),
             ActiveDrawer::None => Space::new().width(Length::Fill).height(Length::Fill).into(),
@@ -110,6 +112,836 @@ impl IxoApp {
                 })
                 .into(),
         )
+    }
+
+    fn view_ai_drawer_inner(&self) -> Element<'_, Message> {
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let preset = crate::browser::ai::preset_for(&self.config.ai.provider);
+        let model_name = crate::browser::ai::resolved_model(&self.config.ai);
+        let ready = self.config.ai.enabled && (!preset.requires_api_key || self.ai_key_saved);
+
+        let subtitle = if model_name.trim().is_empty() {
+            preset.label.to_string()
+        } else {
+            format!("{} · {}", preset.label, model_name)
+        };
+
+        let mut header_row = row![
+            image(self.icons.ai.clone())
+                .width(Length::Fixed(16.0))
+                .height(Length::Fixed(16.0)),
+            column![
+                text("Ixo AI").size(14.5).color(p.text),
+                text(subtitle).size(11).color(p.text_muted),
+            ]
+            .spacing(1),
+            Space::new().width(Length::Fill),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        if ready && !self.ai_messages.is_empty() {
+            header_row = header_row.push(
+                button(text("Clear").size(11.5).color(p.text_muted))
+                    .on_press(Message::AiClearChat)
+                    .padding([4, 8])
+                    .style(move |_, st| button::Style {
+                        background: Some(Background::Color(
+                            if matches!(st, button::Status::Hovered) {
+                                p.card_hover
+                            } else {
+                                Color::TRANSPARENT
+                            },
+                        )),
+                        border: Border {
+                            radius: 6.0.into(),
+                            ..Border::default()
+                        },
+                        ..button::Style::default()
+                    }),
+            );
+        }
+
+        header_row = header_row
+            .push(
+                button(text("Setup").size(11.5).color(accent))
+                    .on_press(Message::AiOpenSettings)
+                    .padding([4, 8])
+                    .style(move |_, st| button::Style {
+                        background: Some(Background::Color(
+                            if matches!(st, button::Status::Hovered) {
+                                Color::from_rgba(accent.r, accent.g, accent.b, 0.14)
+                            } else {
+                                Color::TRANSPARENT
+                            },
+                        )),
+                        border: Border {
+                            radius: 6.0.into(),
+                            ..Border::default()
+                        },
+                        ..button::Style::default()
+                    }),
+            )
+            .push(Self::svg_btn(
+                self.icons.close_tab.clone(),
+                13.0,
+                Message::ToggleAiDrawer,
+                true,
+            ));
+
+        if !ready {
+            let setup_body = column![
+                Space::new().height(12),
+                text("Bring your own AI — 0 MB idle RAM")
+                    .size(14.5)
+                    .color(p.text),
+                text("Connect Google Gemini (free tier), Groq, OpenRouter, OpenAI, DeepSeek, or local Ollama. API keys stay encrypted in your AES-256-GCM vault; nothing is sent until you ask.")
+                    .size(12)
+                    .color(p.text_muted),
+                Space::new().height(6),
+                button(
+                    container(text("Configure in Settings").size(12.5).color(Color::WHITE))
+                        .width(Length::Fill)
+                        .align_x(Alignment::Center),
+                )
+                .on_press(Message::AiOpenSettings)
+                .padding([9, 14])
+                .width(Length::Fill)
+                .style(move |_, st| button::Style {
+                    background: Some(Background::Color(if matches!(st, button::Status::Hovered) {
+                        Color::from_rgba(accent.r, accent.g, accent.b, 0.85)
+                    } else {
+                        accent
+                    })),
+                    border: Border {
+                        radius: 8.0.into(),
+                        ..Border::default()
+                    },
+                    ..button::Style::default()
+                }),
+                button(
+                    container(text("Use Local Ollama").size(12.5).color(p.text))
+                        .width(Length::Fill)
+                        .align_x(Alignment::Center),
+                )
+                .on_press(Message::AiQuickEnableOllama)
+                .padding([9, 14])
+                .width(Length::Fill)
+                .style(move |_, st| button::Style {
+                    background: Some(Background::Color(if matches!(st, button::Status::Hovered) {
+                        p.card_hover
+                    } else {
+                        p.card
+                    })),
+                    border: Border {
+                        color: p.border,
+                        width: 1.0,
+                        radius: 8.0.into(),
+                    },
+                    ..button::Style::default()
+                }),
+                Space::new().height(4),
+                container(
+                    column![
+                        text("New to AI keys? Google Gemini has a free tier (no credit card).")
+                            .size(11.5)
+                            .color(p.text_muted),
+                        button(text("Open Google AI Studio ↗").size(11.5).color(accent))
+                            .on_press(Message::AiOpenSetupUrl(
+                                "https://aistudio.google.com/apikey".to_string(),
+                            ))
+                            .padding([4, 0])
+                            .style(|_, _| button::Style::default()),
+                    ]
+                    .spacing(4),
+                )
+                .padding([10, 12])
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(p.card)),
+                    border: Border {
+                        color: p.border,
+                        width: 1.0,
+                        radius: 8.0.into(),
+                    },
+                    ..container::Style::default()
+                }),
+            ]
+            .spacing(8);
+
+            return container(
+                column![header_row, rule::horizontal(1), setup_body]
+                    .spacing(12)
+                    .height(Length::Fill),
+            )
+            .padding(14)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+        }
+
+        // Quick Skills strip (/tldr, /explain, /email, /translate)
+        let mut skill_row = row![].spacing(6).align_y(Alignment::Center);
+        for sk in crate::browser::ai::builtin_skills() {
+            let cmd = sk.command.clone();
+            skill_row = skill_row.push(
+                button(text(sk.label).size(11.5).color(p.text))
+                    .on_press(Message::AiRunSkill(cmd))
+                    .padding([4, 9])
+                    .style(move |_, st| button::Style {
+                        background: Some(Background::Color(if matches!(st, button::Status::Hovered) {
+                            Color::from_rgba(accent.r, accent.g, accent.b, 0.16)
+                        } else {
+                            p.card
+                        })),
+                        border: Border {
+                            color: p.border,
+                            width: 1.0,
+                            radius: 99.0.into(),
+                        },
+                        ..button::Style::default()
+                    }),
+            );
+        }
+
+        // Page context toggle + optional multi-tab pills (up to 2 extra live web tabs)
+        let include_row = row![
+            checkbox(self.config.ai.include_page_context)
+                .label("Include active page")
+                .on_toggle(Message::AiToggleIncludePage)
+                .size(14)
+                .text_size(11.5)
+                .style(Self::themed_checkbox_style(accent, p.is_light)),
+            Space::new().width(Length::Fill),
+            text(if self.ai_extra_tab_ids.is_empty() {
+                "1 tab".to_string()
+            } else {
+                format!("{} tabs", 1 + self.ai_extra_tab_ids.len())
+            })
+            .size(11)
+            .color(p.text_muted),
+        ]
+        .align_y(Alignment::Center);
+
+        let mut context_col = column![include_row].spacing(6);
+        if self.config.ai.include_page_context {
+            let active_id = self.tabs.active_tab_id;
+            let other_live: Vec<(u64, String)> = self
+                .tabs
+                .tabs
+                .iter()
+                .filter(|t| {
+                    Some(t.id) != active_id && t.webview.is_some() && !crate::ui::app::is_internal_page(&t.url)
+                })
+                .take(4)
+                .map(|t| {
+                    let short: String = t.title.chars().take(18).collect();
+                    (t.id, short)
+                })
+                .collect();
+            if !other_live.is_empty() {
+                let mut tabs_row = row![text("+ Compare:").size(10.5).color(p.text_muted)]
+                    .spacing(4)
+                    .align_y(Alignment::Center);
+                for (tid, label) in other_live {
+                    let selected = self.ai_extra_tab_ids.contains(&tid);
+                    tabs_row = tabs_row.push(
+                        button(text(label).size(10.5).color(if selected {
+                            Color::WHITE
+                        } else {
+                            p.text_muted
+                        }))
+                        .on_press(Message::AiToggleExtraTab(tid))
+                        .padding([2, 7])
+                        .style(move |_, _| button::Style {
+                            background: Some(Background::Color(if selected {
+                                accent
+                            } else {
+                                p.card
+                            })),
+                            border: Border {
+                                color: if selected { accent } else { p.border },
+                                width: 1.0,
+                                radius: 99.0.into(),
+                            },
+                            ..button::Style::default()
+                        }),
+                    );
+                }
+                context_col = context_col.push(tabs_row.wrap());
+            }
+        }
+
+        // Chat transcript
+        let mut msg_col = column![].spacing(10).width(Length::Fill);
+        if self.ai_messages.is_empty() && !self.ai_loading {
+            msg_col = msg_col.push(
+                container(
+                    text("Ask anything about the current page, or click Summarize / Explain / Draft Reply / Translate above.")
+                        .size(12)
+                        .color(p.text_muted),
+                )
+                .padding([12, 4]),
+            );
+        }
+        for msg in &self.ai_messages {
+            let is_user = msg.role == "user";
+            let bubble = container(
+                column![
+                    text(if is_user { "You" } else { "Ixo AI" })
+                        .size(10.5)
+                        .color(if is_user { accent } else { p.text_muted }),
+                    text(msg.content.clone()).size(12.5).color(p.text),
+                ]
+                .spacing(4),
+            )
+            .padding([9, 11])
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(if is_user {
+                    Color::from_rgba(accent.r, accent.g, accent.b, 0.11)
+                } else {
+                    p.card
+                })),
+                border: Border {
+                    color: if is_user {
+                        Color::from_rgba(accent.r, accent.g, accent.b, 0.25)
+                    } else {
+                        p.border
+                    },
+                    width: 1.0,
+                    radius: 10.0.into(),
+                },
+                ..container::Style::default()
+            });
+            msg_col = msg_col.push(bubble);
+        }
+        if self.ai_loading {
+            msg_col = msg_col.push(
+                container(text("Thinking…").size(12).color(p.text_muted)).padding([6, 4]),
+            );
+        }
+        if let Some(ref err) = self.ai_error {
+            msg_col = msg_col.push(
+                container(text(err.clone()).size(12).color(Color::from_rgb(0.95, 0.45, 0.45)))
+                    .padding([8, 10])
+                    .width(Length::Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba(0.95, 0.28, 0.28, 0.10))),
+                        border: Border {
+                            color: Color::from_rgba(0.95, 0.28, 0.28, 0.35),
+                            width: 1.0,
+                            radius: 8.0.into(),
+                        },
+                        ..container::Style::default()
+                    }),
+            );
+        }
+
+        let chat_scroll = crate::ui::viewport::boost_scrollable(
+            scrollable(msg_col).height(Length::Fill).width(Length::Fill),
+        );
+
+        let input_row = row![
+            text_input("Ask about this page or type /tldr…", &self.ai_input)
+                .on_input(Message::AiInputChanged)
+                .on_submit(Message::AiSendPrompt)
+                .padding([8, 10])
+                .size(12.5)
+                .width(Length::Fill)
+                .style(move |_, status| text_input::Style {
+                    background: Background::Color(p.input_bg),
+                    border: Border {
+                        color: if matches!(status, text_input::Status::Focused { .. }) {
+                            accent
+                        } else {
+                            p.border
+                        },
+                        width: 1.0,
+                        radius: 8.0.into(),
+                    },
+                    icon: p.text_muted,
+                    placeholder: p.text_muted,
+                    value: p.text,
+                    selection: Color::from_rgba(accent.r, accent.g, accent.b, 0.25),
+                }),
+            button(text(if self.ai_loading { "…" } else { "Send" }).size(12.5).color(Color::WHITE))
+                .on_press(Message::AiSendPrompt)
+                .padding([8, 12])
+                .style(move |_, st| button::Style {
+                    background: Some(Background::Color(if matches!(st, button::Status::Hovered) {
+                        Color::from_rgba(accent.r, accent.g, accent.b, 0.85)
+                    } else {
+                        accent
+                    })),
+                    border: Border {
+                        radius: 8.0.into(),
+                        ..Border::default()
+                    },
+                    ..button::Style::default()
+                }),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let mut main_col = column![header_row, rule::horizontal(1)]
+            .spacing(10)
+            .height(Length::Fill);
+
+        if !self.missed_reminders.is_empty() {
+            let count = self.missed_reminders.len();
+            main_col = main_col.push(
+                container(
+                    row![
+                        text(format!("Missed {count} reminder(s)"))
+                            .size(11.5)
+                            .color(accent),
+                        Space::new().width(Length::Fill),
+                        button(text("View").size(11).color(accent))
+                            .on_press(Message::OpenRemindersDrawer)
+                            .padding([2, 7])
+                            .style(move |_, _| button::Style {
+                                background: Some(Background::Color(Color::from_rgba(
+                                    accent.r, accent.g, accent.b, 0.14,
+                                ))),
+                                border: Border {
+                                    radius: 6.0.into(),
+                                    ..Border::default()
+                                },
+                                ..button::Style::default()
+                            }),
+                        button(text("×").size(11.5).color(p.text_muted))
+                            .on_press(Message::ReminderDismissMissed)
+                            .padding([2, 6])
+                            .style(|_, _| button::Style::default()),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .padding([6, 10])
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(
+                        accent.r, accent.g, accent.b, 0.08,
+                    ))),
+                    border: Border {
+                        color: Color::from_rgba(accent.r, accent.g, accent.b, 0.25),
+                        width: 1.0,
+                        radius: 8.0.into(),
+                    },
+                    ..container::Style::default()
+                }),
+            );
+        }
+
+        main_col = main_col
+            .push(skill_row.wrap())
+            .push(context_col)
+            .push(chat_scroll)
+            .push(input_row);
+
+        container(main_col)
+            .padding(14)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    fn view_reminders_drawer_inner(&self) -> Element<'_, Message> {
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let now_local = chrono::Local::now();
+        let pending = self.reminders.pending_count();
+        let subtitle = if pending == 0 {
+            "All caught up".to_string()
+        } else if pending == 1 {
+            "1 pending".to_string()
+        } else {
+            format!("{pending} pending")
+        };
+
+        let header = row![
+            image(self.icons.reminders.clone())
+                .width(Length::Fixed(16.0))
+                .height(Length::Fixed(16.0)),
+            column![
+                text("Reminders").size(14.5).color(p.text),
+                text(subtitle).size(11).color(p.text_muted),
+            ]
+            .spacing(1),
+            Space::new().width(Length::Fill),
+            Self::svg_btn(
+                self.icons.close_tab.clone(),
+                13.0,
+                Message::ToggleRemindersDrawer,
+                true,
+            ),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let mut root = column![header, rule::horizontal(1)]
+            .spacing(10)
+            .height(Length::Fill)
+            .width(Length::Fill);
+
+        // Missed reminders banner (from startup when Ixo was closed)
+        if !self.missed_reminders.is_empty() {
+            let mut missed_list = column![
+                row![
+                    text(format!("Missed while Ixo was closed ({})", self.missed_reminders.len()))
+                        .size(11.5)
+                        .color(accent),
+                    Space::new().width(Length::Fill),
+                    button(text("Dismiss").size(11).color(p.text_muted))
+                        .on_press(Message::ReminderDismissMissed)
+                        .padding([2, 6])
+                        .style(|_, _| button::Style::default()),
+                ]
+                .align_y(Alignment::Center)
+            ]
+            .spacing(4);
+            for m in &self.missed_reminders {
+                missed_list = missed_list.push(
+                    text(format!(
+                        "• {} ({})",
+                        m.title,
+                        crate::storage::reminders::format_due_label(m.due_at, now_local)
+                    ))
+                    .size(11.5)
+                    .color(p.text),
+                );
+            }
+            root = root.push(
+                container(missed_list)
+                    .padding([8, 10])
+                    .width(Length::Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba(
+                            accent.r, accent.g, accent.b, 0.10,
+                        ))),
+                        border: Border {
+                            color: Color::from_rgba(accent.r, accent.g, accent.b, 0.30),
+                            width: 1.0,
+                            radius: 8.0.into(),
+                        },
+                        ..container::Style::default()
+                    }),
+            );
+        }
+
+        // Repeat selector pills
+        let mut repeat_row = row![text("Repeat:").size(11).color(p.text_muted)]
+            .spacing(5)
+            .align_y(Alignment::Center);
+        for (val, label) in [("none", "Once"), ("daily", "Daily"), ("weekly", "Weekly")] {
+            let active = self.reminder_repeat == val;
+            let val_s = val.to_string();
+            repeat_row = repeat_row.push(
+                button(
+                    text(label)
+                        .size(11)
+                        .color(if active { Color::WHITE } else { p.text_muted }),
+                )
+                .on_press(Message::ReminderRepeatChanged(val_s))
+                .padding([3, 8])
+                .style(move |_, _| button::Style {
+                    background: Some(Background::Color(if active { accent } else { p.card })),
+                    border: Border {
+                        color: if active { accent } else { p.border },
+                        width: 1.0,
+                        radius: 99.0.into(),
+                    },
+                    ..button::Style::default()
+                }),
+            );
+        }
+
+        let ntfy_active = !crate::storage::reminders::sanitize_ntfy_topic(&self.config.ai.ntfy_topic)
+            .is_empty();
+        let sync_hint = match (self.gcal_connected, ntfy_active) {
+            (true, true) => "Google Calendar + ntfy.sh auto-sync active",
+            (true, false) => "Google Calendar auto-sync active",
+            (false, true) => "Phone push: ntfy.sh active · Connect GCal in Settings",
+            (false, false) => "Local SQLite · Set GCal or ntfy.sh in AI Settings for phone sync",
+        };
+
+        let input_style = move |_: &iced::Theme, status: text_input::Status| text_input::Style {
+            background: Background::Color(p.input_bg),
+            border: Border {
+                color: if matches!(status, text_input::Status::Focused { .. }) {
+                    accent
+                } else {
+                    p.border
+                },
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            icon: p.text_muted,
+            placeholder: p.text_muted,
+            value: p.text,
+            selection: Color::from_rgba(accent.r, accent.g, accent.b, 0.25),
+        };
+
+        let add_form = container(
+            column![
+                text_input("Remind me to…", &self.reminder_title_input)
+                    .on_input(Message::ReminderTitleChanged)
+                    .on_submit(Message::ReminderAdd)
+                    .padding([7, 9])
+                    .size(12.5)
+                    .style(input_style),
+                row![
+                    text_input("15m, 18:30, or YYYY-MM-DD HH:MM", &self.reminder_when_input)
+                        .on_input(Message::ReminderWhenChanged)
+                        .on_submit(Message::ReminderAdd)
+                        .padding([7, 9])
+                        .size(12)
+                        .width(Length::Fill)
+                        .style(input_style),
+                    button(text("Add").size(12).color(Color::WHITE))
+                        .on_press(Message::ReminderAdd)
+                        .padding([7, 13])
+                        .style(move |_, st| button::Style {
+                            background: Some(Background::Color(
+                                if matches!(st, button::Status::Hovered) {
+                                    Color::from_rgba(accent.r, accent.g, accent.b, 0.85)
+                                } else {
+                                    accent
+                                },
+                            )),
+                            border: Border {
+                                radius: 8.0.into(),
+                                ..Border::default()
+                            },
+                            ..button::Style::default()
+                        }),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                repeat_row,
+                checkbox(self.reminder_attach_tab)
+                    .label("Attach current tab link")
+                    .on_toggle(Message::ReminderToggleAttachTab)
+                    .size(14)
+                    .text_size(11.5)
+                    .style(Self::themed_checkbox_style(accent, p.is_light)),
+                if self.gcal_connected {
+                    text(sync_hint)
+                        .size(10.5)
+                        .color(Color::from_rgb(0.32, 0.82, 0.54))
+                        .into()
+                } else {
+                    Element::from(
+                        button(
+                            row![
+                                text("Phone sync not set · Connect Google Calendar")
+                                    .size(10.5)
+                                    .color(accent),
+                                Space::new().width(Length::Fill),
+                                text("→").size(11).color(accent),
+                            ]
+                            .align_y(Alignment::Center),
+                        )
+                        .on_press(Message::AiOpenSettings)
+                        .padding([5, 8])
+                        .width(Length::Fill)
+                        .style(move |_, st| button::Style {
+                            background: Some(Background::Color(
+                                if matches!(st, button::Status::Hovered) {
+                                    Color::from_rgba(accent.r, accent.g, accent.b, 0.16)
+                                } else {
+                                    Color::from_rgba(accent.r, accent.g, accent.b, 0.08)
+                                },
+                            )),
+                            border: Border {
+                                color: Color::from_rgba(accent.r, accent.g, accent.b, 0.28),
+                                width: 1.0,
+                                radius: 7.0.into(),
+                            },
+                            ..button::Style::default()
+                        }),
+                    )
+                },
+            ]
+            .spacing(7),
+        )
+        .padding(10)
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.card)),
+            border: Border {
+                color: p.border,
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+        root = root.push(add_form);
+
+        if let Some(ref st) = self.reminder_status {
+            root = root.push(text(st.clone()).size(11.5).color(accent));
+        }
+
+        // Reminders list
+        let mut list_col = column![].spacing(8).width(Length::Fill);
+        if self.reminders.entries.is_empty() {
+            list_col = list_col.push(
+                container(
+                    text("No reminders yet. Add one above — fires as a native desktop notification with zero background server.")
+                        .size(12)
+                        .color(p.text_muted),
+                )
+                .padding([10, 4]),
+            );
+        }
+
+        for entry in &self.reminders.entries {
+            let due_str = crate::storage::reminders::format_due_label(entry.due_at, now_local);
+            let meta = if entry.repeat != "none" {
+                format!("{due_str} · {}", entry.repeat)
+            } else {
+                due_str
+            };
+            let id = entry.id;
+            let done = entry.done;
+
+            let mut action_row = row![].spacing(6).align_y(Alignment::Center);
+            if !entry.tab_url.is_empty() {
+                let url = entry.tab_url.clone();
+                let host_label = crate::filter::extract_host_lower(&url)
+                    .map(|h| {
+                        let short: String = h.chars().take(18).collect();
+                        format!("Open {short} ↗")
+                    })
+                    .unwrap_or_else(|| "Open attached link ↗".to_string());
+                action_row = action_row.push(
+                    button(text(host_label).size(10.5).color(accent))
+                        .on_press(Message::ReminderOpenUrl(url))
+                        .padding([3, 7])
+                        .style(move |_, st| button::Style {
+                            background: Some(Background::Color(
+                                if matches!(st, button::Status::Hovered) {
+                                    Color::from_rgba(accent.r, accent.g, accent.b, 0.16)
+                                } else {
+                                    Color::from_rgba(accent.r, accent.g, accent.b, 0.08)
+                                },
+                            )),
+                            border: Border {
+                                radius: 6.0.into(),
+                                ..Border::default()
+                            },
+                            ..button::Style::default()
+                        }),
+                );
+            }
+            if !self.gcal_connected {
+                action_row = action_row.push(
+                    button(text("Add to Google Calendar").size(10.5).color(p.text_muted))
+                        .on_press(Message::ReminderOpenGcal(id))
+                        .padding([3, 7])
+                        .style(move |_, st| button::Style {
+                            background: Some(Background::Color(
+                                if matches!(st, button::Status::Hovered) {
+                                    p.card_hover
+                                } else {
+                                    Color::TRANSPARENT
+                                },
+                            )),
+                            border: Border {
+                                color: p.border,
+                                width: 1.0,
+                                radius: 6.0.into(),
+                            },
+                            ..button::Style::default()
+                        }),
+                );
+            }
+            action_row = action_row.push(
+                button(text("Export (.ics)").size(10.5).color(p.text_muted))
+                    .on_press(Message::ReminderExportIcs(id))
+                    .padding([3, 7])
+                    .style(move |_, st| button::Style {
+                        background: Some(Background::Color(
+                            if matches!(st, button::Status::Hovered) {
+                                p.card_hover
+                            } else {
+                                Color::TRANSPARENT
+                            },
+                        )),
+                        border: Border {
+                            color: p.border,
+                            width: 1.0,
+                            radius: 6.0.into(),
+                        },
+                        ..button::Style::default()
+                    }),
+            );
+
+            let top_row = row![
+                checkbox(done)
+                    .on_toggle(move |_| Message::ReminderToggleDone(id))
+                    .size(15)
+                    .style(Self::themed_checkbox_style(accent, p.is_light)),
+                column![
+                    text(entry.title.clone())
+                        .size(12.5)
+                        .color(if done { p.text_muted } else { p.text }),
+                    text(meta).size(10.5).color(p.text_muted),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                button(text("×").size(12).color(p.text_muted))
+                    .on_press(Message::ReminderDelete(id))
+                    .padding([2, 6])
+                    .style(move |_, st| button::Style {
+                        background: Some(Background::Color(
+                            if matches!(st, button::Status::Hovered) {
+                                p.card_hover
+                            } else {
+                                Color::TRANSPARENT
+                            },
+                        )),
+                        border: Border {
+                            radius: 5.0.into(),
+                            ..Border::default()
+                        },
+                        ..button::Style::default()
+                    }),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+
+            let card = container(
+                column![top_row, action_row.wrap()].spacing(6),
+            )
+            .padding([8, 10])
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.card)),
+                border: Border {
+                    color: p.border,
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..container::Style::default()
+            });
+
+            list_col = list_col.push(card);
+        }
+
+        let scroll = crate::ui::viewport::boost_scrollable(
+            scrollable(list_col).height(Length::Fill).width(Length::Fill),
+        );
+        root = root.push(scroll);
+
+        container(root)
+            .padding(14)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     }
 
     fn view_customize_drawer_inner(&self) -> Element<'_, Message> {
@@ -217,6 +1049,18 @@ impl IxoApp {
                 "Scratchpad",
                 self.config.sidebar.show_scratchpad,
                 Message::SettingSidebarToolScratchpad,
+            ),
+            tool_row(
+                self.icons.ai.clone(),
+                "AI Assistant",
+                self.config.sidebar.show_ai,
+                Message::SettingShowAi,
+            ),
+            tool_row(
+                self.icons.reminders.clone(),
+                "Reminders",
+                self.config.sidebar.show_reminders,
+                Message::SettingShowReminders,
             ),
             Space::new().height(Length::Fill),
             container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(move |_| container::Style {
@@ -1545,11 +2389,24 @@ impl IxoApp {
                 .push(divider());
         }
         if !ctx.selection.is_empty() {
+            let sel = ctx.selection.clone();
             col = col
-                .push(item("Copy", Message::CopyText(ctx.selection.clone())))
+                .push(item("Copy", Message::CopyText(sel.clone())))
                 .push(item(
                     "Save Selection to Scratchpad",
-                    Message::ScratchpadClipSelection(ctx.selection.clone()),
+                    Message::ScratchpadClipSelection(sel.clone()),
+                ))
+                .push(item(
+                    "Ask Ixo AI about Selection",
+                    Message::AiRunSkill(format!("Explain this selected text clearly:\n\n{sel}")),
+                ))
+                .push(item(
+                    "Summarize Selection (AI)",
+                    Message::AiRunSkill(format!("/tldr\n\n{sel}")),
+                ))
+                .push(item(
+                    "Rewrite Selection (AI)",
+                    Message::AiRunSkill(format!("Rewrite this text clearly and concisely:\n\n{sel}")),
                 ))
                 .push(divider());
         }

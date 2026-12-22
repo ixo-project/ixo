@@ -42,6 +42,7 @@ pub enum SettingsCategory {
     Downloads,
     TabsBrowsing,
     Shortcuts,
+    AiAssistant,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +53,8 @@ pub(super) enum ActiveDrawer {
     Passwords,
     Customize,
     Scratchpad,
+    Ai,
+    Reminders,
     WebPanel(usize),
     AddWebPanel,
 }
@@ -295,6 +298,42 @@ pub enum Message {
     ToggleHistoryDrawer,
     TogglePasswordsDrawer,
     ToggleScratchpadDrawer,
+    ToggleAiDrawer,
+    ToggleRemindersDrawer,
+    OpenRemindersDrawer,
+    AiInputChanged(String),
+    AiSendPrompt,
+    AiRunSkill(String),
+    AiClearChat,
+    AiToggleIncludePage(bool),
+    AiToggleExtraTab(u64),
+    AiOpenSettings,
+    AiOpenSetupUrl(String),
+    AiQuickEnableOllama,
+    ReminderTitleChanged(String),
+    ReminderWhenChanged(String),
+    ReminderRepeatChanged(String),
+    ReminderToggleAttachTab(bool),
+    ReminderAdd,
+    ReminderToggleDone(i64),
+    ReminderDelete(i64),
+    ReminderExportIcs(i64),
+    ReminderOpenGcal(i64),
+    ReminderOpenUrl(String),
+    ReminderDismissMissed,
+    SettingGcalClientIdChanged(String),
+    SettingGcalClientSecretChanged(String),
+    SettingGcalConnect,
+    SettingGcalDisconnect,
+    SettingAiEnabled(bool),
+    SettingAiProvider(String),
+    SettingAiApiKeyChanged(String),
+    SettingAiSaveApiKey,
+    SettingAiClearApiKey,
+    SettingAiModelChanged(String),
+    SettingAiEndpointChanged(String),
+    SettingAiIncludePage(bool),
+    SettingAiNtfyTopicChanged(String),
     ToggleReaderMode,
     ToggleEcoPopover,
     FreeRamNow,
@@ -512,6 +551,8 @@ pub enum Message {
     SettingSidebarToolDownloads(bool),
     SettingSidebarToolWebPanels(bool),
     SettingSidebarToolScratchpad(bool),
+    SettingShowAi(bool),
+    SettingShowReminders(bool),
     SettingMinFontSize(i32),
     SettingPickDownloadsDir,
     SettingAskWhereToSave(bool),
@@ -575,6 +616,8 @@ pub enum Message {
     TogglePinTab(u64),
     ToggleMuteTab(u64),
     SleepTab(u64),
+    TabToggleKeepAwake(u64),
+    TabNeverHibernateHost(u64),
     MoveTabUp(u64),
     MoveTabDown(u64),
     MoveTabToWorkspace(u64, String),
@@ -596,6 +639,7 @@ pub enum Message {
     DeleteWorkspace(String),
     OpenTabMenu(u64),
     HoverTab(Option<u64>),
+    HoverTabExit(u64),
     CloseOverlays,
     ToggleSidebar,
     ToggleTabLayout,
@@ -672,6 +716,8 @@ pub(super) struct CachedIcons {
     pub(super) web_panels: image::Handle,
     pub(super) reader: image::Handle,
     pub(super) scratchpad: image::Handle,
+    pub(super) ai: image::Handle,
+    pub(super) reminders: image::Handle,
     pub(super) eng_google: image::Handle,
     pub(super) eng_ddg: image::Handle,
     pub(super) eng_bing: image::Handle,
@@ -745,6 +791,8 @@ impl CachedIcons {
             web_panels: icons::icon_handle_colored(icons::ICON_WEB_PANELS, accent_hex, 16),
             reader: icons::icon_handle_colored(icons::ICON_READER, accent_hex, 16),
             scratchpad: icons::icon_handle_colored(icons::ICON_SCRATCHPAD, accent_hex, 16),
+            ai: icons::icon_handle_colored(icons::ICON_SPARKLES, accent_hex, 16),
+            reminders: icons::icon_handle_colored(icons::ICON_BELL, accent_hex, 16),
             eng_google: icons::icon_handle(icons::ENGINE_GOOGLE, 20),
             eng_ddg: icons::icon_handle(icons::ENGINE_DUCKDUCKGO, 20),
             eng_bing: icons::icon_handle(icons::ENGINE_BING, 20),
@@ -789,6 +837,35 @@ pub struct IxoApp {
     pub(super) suggest_rx: mpsc::Receiver<(String, Vec<String>)>,
     pub(super) updater_tx: mpsc::Sender<crate::browser::updater::UpdaterEvent>,
     pub(super) updater_rx: mpsc::Receiver<crate::browser::updater::UpdaterEvent>,
+    pub(super) ai_tx: mpsc::Sender<Result<String, String>>,
+    pub(super) ai_rx: mpsc::Receiver<Result<String, String>>,
+    pub(super) ai_messages: Vec<crate::browser::ai::ChatMessage>,
+    pub(super) ai_input: String,
+    pub(super) ai_loading: bool,
+    pub(super) ai_error: Option<String>,
+    pub(super) ai_extra_tab_ids: HashSet<u64>,
+    pub(super) ai_collected_contexts: Vec<crate::browser::ai::PageContext>,
+    pub(super) ai_expected_contexts: usize,
+    pub(super) ai_context_deadline: Option<Instant>,
+    pub(super) ai_api_key_input: String,
+    pub(super) ai_key_saved: bool,
+    pub(super) ai_endpoint_input: String,
+    pub(super) ai_model_input: String,
+    pub(super) ai_ntfy_input: String,
+    pub(super) reminders: crate::storage::ReminderStore,
+    pub(super) missed_reminders: Vec<crate::storage::ReminderEntry>,
+    pub(super) reminder_title_input: String,
+    pub(super) reminder_when_input: String,
+    pub(super) reminder_repeat: String,
+    pub(super) reminder_attach_tab: bool,
+    pub(super) reminder_status: Option<String>,
+    pub(super) last_reminder_check: Instant,
+    pub(super) gcal_tx: mpsc::Sender<crate::browser::gcal::GcalEvent>,
+    pub(super) gcal_rx: mpsc::Receiver<crate::browser::gcal::GcalEvent>,
+    pub(super) gcal_client_id_input: String,
+    pub(super) gcal_client_secret_input: String,
+    pub(super) gcal_connected: bool,
+    pub(super) gcal_status: Option<String>,
     pub(super) update_status: crate::browser::updater::UpdateStatus,
     pub(super) suggest_gen: Arc<AtomicU64>,
     pub(super) suggest_web: Vec<String>,
@@ -924,6 +1001,7 @@ pub struct IxoApp {
     pub(super) wallpaper_handle: Option<image::Handle>,
     pub(super) hovered_tab: Option<u64>,
     pub(super) hovered_tab_since: Option<Instant>,
+    pub(super) hovered_tab_anchor: Option<(f32, f32)>,
     pub(super) hovered_tab_thumb: Option<(u64, image::Handle)>,
     pub(super) hover_thumbs: HashMap<u64, image::Handle>,
     pub(super) icons: CachedIcons,
@@ -1558,7 +1636,7 @@ impl IxoApp {
             }
         }
 
-        if !is_private && !had_cli_url && config.general.restore_session {
+        if !is_private && config.general.restore_session {
             if let Some(sess) = SessionState::load() {
                 for (i, st) in sess.tabs.iter().enumerate() {
                     let (id, _) = tabs.create_tab(&st.url);
@@ -1601,10 +1679,22 @@ impl IxoApp {
             }
         }
 
-        let start_url = if tabs.tab_count() == 0 || tabs.active_tab_id.is_none() {
-            let u = initial_cli_url
-                .filter(|u| !u.trim().is_empty())
-                .unwrap_or_else(|| config.general.homepage.clone());
+        let start_url = if let Some(u) = initial_cli_url.filter(|u| !u.trim().is_empty()) {
+            // Launching Ixo by clicking an external link (Discord, terminal, etc.) keeps all
+            // restored session tabs sleeping (0 MB) and opens the clicked URL as the active tab.
+            let (cli_id, _) = tabs.create_tab(&u);
+            if let Some(t) = tabs.get_tab_mut(cli_id) {
+                t.title = if u == "ixo://start" {
+                    "New Tab".to_string()
+                } else {
+                    u.clone()
+                };
+            }
+            let _ = tabs.switch_to_tab(cli_id);
+            restored_active_id = Some(cli_id);
+            u
+        } else if tabs.tab_count() == 0 || tabs.active_tab_id.is_none() {
+            let u = config.general.homepage.clone();
             let (first_id, _) = tabs.create_tab(&u);
             if let Some(t) = tabs.get_tab_mut(first_id) {
                 t.title = if u == "ixo://start" {
@@ -1695,6 +1785,30 @@ impl IxoApp {
             config.privacy.enable_drm,
         );
         let (updater_tx, updater_rx) = mpsc::channel();
+        let (ai_tx, ai_rx) = mpsc::channel();
+        let (gcal_tx, gcal_rx) = mpsc::channel();
+        let gcal_connected = crate::browser::gcal::GcalAuthState::is_connected();
+        let ai_key_saved = crate::storage::vault::has_ai_api_key();
+        let ai_endpoint_input = config.ai.endpoint.clone();
+        let ai_model_input = config.ai.model.clone();
+        let ai_ntfy_input = config.ai.ntfy_topic.clone();
+        let mut reminders = crate::storage::ReminderStore::load();
+        let missed_reminders = reminders.take_due_reminders(chrono::Utc::now().timestamp());
+        if !missed_reminders.is_empty() {
+            let summary = if missed_reminders.len() == 1 {
+                missed_reminders[0].title.clone()
+            } else {
+                format!(
+                    "{} (+{} more)",
+                    missed_reminders[0].title,
+                    missed_reminders.len() - 1
+                )
+            };
+            crate::engine::send_os_notification(
+                &format!("Missed {} reminder(s)", missed_reminders.len()),
+                &summary,
+            );
+        }
         let (task_mgr_tx, task_mgr_rx) = mpsc::channel();
         let mut task_mgr_expanded = HashSet::new();
         task_mgr_expanded.insert("group:os".to_string());
@@ -1703,15 +1817,17 @@ impl IxoApp {
         {
             crate::browser::updater::UpdateStatus::Ready(ready)
         } else {
-            if config.general.auto_check_updates {
-                crate::browser::updater::spawn_check_thread(
-                    config.general.auto_download_updates,
-                    std::time::Duration::from_secs(4),
-                    updater_tx.clone(),
-                );
-            }
             crate::browser::updater::UpdateStatus::Idle
         };
+        // Always check for newer releases on startup when enabled, even if an older update
+        // was previously cached on disk, so stale pending.json entries can be superseded.
+        if config.general.auto_check_updates {
+            crate::browser::updater::spawn_check_thread(
+                config.general.auto_download_updates,
+                std::time::Duration::from_secs(4),
+                updater_tx.clone(),
+            );
+        }
         let init_zoom = config.appearance.default_zoom;
         let mut app = Self {
             config,
@@ -1732,6 +1848,35 @@ impl IxoApp {
             suggest_rx,
             updater_tx,
             updater_rx,
+            ai_tx,
+            ai_rx,
+            ai_messages: Vec::new(),
+            ai_input: String::new(),
+            ai_loading: false,
+            ai_error: None,
+            ai_extra_tab_ids: HashSet::new(),
+            ai_collected_contexts: Vec::new(),
+            ai_expected_contexts: 0,
+            ai_context_deadline: None,
+            ai_api_key_input: String::new(),
+            ai_key_saved,
+            ai_endpoint_input,
+            ai_model_input,
+            ai_ntfy_input,
+            reminders,
+            missed_reminders,
+            reminder_title_input: String::new(),
+            reminder_when_input: "30m".to_string(),
+            reminder_repeat: "none".to_string(),
+            reminder_attach_tab: false,
+            reminder_status: None,
+            last_reminder_check: Instant::now(),
+            gcal_tx,
+            gcal_rx,
+            gcal_client_id_input: String::new(),
+            gcal_client_secret_input: String::new(),
+            gcal_connected,
+            gcal_status: None,
             update_status: initial_update_status,
             suggest_gen: Arc::new(AtomicU64::new(0)),
             suggest_web: Vec::new(),
@@ -1864,6 +2009,7 @@ impl IxoApp {
             wallpaper_handle,
             hovered_tab: None,
             hovered_tab_since: None,
+            hovered_tab_anchor: None,
             hovered_tab_thumb: None,
             hover_thumbs: HashMap::new(),
             icons: init_icons,
@@ -2069,7 +2215,13 @@ impl IxoApp {
         );
         let high_rate = self.is_high_rate_needed();
         let tick_sub = if high_rate {
-            window::frames().map(|_| Message::Tick)
+            // Keep the 100ms fallback timer alongside window::frames() so IPC URL forwarding
+            // (e.g. clicking links in Discord while Ixo is minimized or behind a fullscreen game
+            // on Windows) still drains and ACKs within 100ms even when VSync frames pause.
+            Subscription::batch([
+                window::frames().map(|_| Message::Tick),
+                iced::time::every(std::time::Duration::from_millis(100)).map(|_| Message::Tick),
+            ])
         } else {
             Subscription::batch([
                 iced::time::every(std::time::Duration::from_millis(100)).map(|_| Message::Tick),
@@ -2553,6 +2705,114 @@ impl IxoApp {
             opened_at: Instant::now(),
             closing_at: None,
         });
+    }
+
+    pub(super) fn live_cursor_pos(&self) -> (f32, f32) {
+        let lx = f32::from_bits(LAST_CURSOR_X.load(Ordering::Relaxed));
+        let ly = f32::from_bits(LAST_CURSOR_Y.load(Ordering::Relaxed));
+        if lx != 0.0 || ly != 0.0 {
+            (lx, ly)
+        } else {
+            self.cursor_pos
+        }
+    }
+
+    pub(super) fn clear_tab_hover(&mut self) {
+        self.hovered_tab = None;
+        self.hovered_tab_since = None;
+        self.hovered_tab_anchor = None;
+        self.hovered_tab_thumb = None;
+    }
+
+    pub(super) fn is_pos_in_tab_strip(&self, x: f32, y: f32) -> bool {
+        if self.config.tabs.tab_layout == TabLayout::Horizontal {
+            return y >= 0.0 && y <= 40.0;
+        }
+        if self.sidebar_width < 1.0 {
+            return false;
+        }
+        let in_x = if self.config.sidebar.position_right {
+            x >= (self.window_width - self.sidebar_width - 4.0) && x <= self.window_width
+        } else {
+            x >= 0.0 && x <= (self.sidebar_width + 4.0)
+        };
+        let top_y = 36.0;
+        let bottom_y = (self.window_height - 150.0).max(top_y + 44.0);
+        in_x && y >= top_y && y <= bottom_y
+    }
+
+    pub(super) fn start_ai_request(&mut self, raw_prompt: String) {
+        if self.ai_loading {
+            return;
+        }
+        let expanded = crate::browser::ai::expand_skill_prompt(&raw_prompt, &self.config.ai.custom_skills);
+        if expanded.is_empty() {
+            return;
+        }
+        self.ai_error = None;
+        self.ai_messages.push(crate::browser::ai::ChatMessage {
+            role: "user".to_string(),
+            content: expanded,
+        });
+        if self.ai_messages.len() > 32 {
+            let drain = self.ai_messages.len() - 32;
+            self.ai_messages.drain(0..drain);
+        }
+        self.ai_loading = true;
+        self.ai_collected_contexts.clear();
+        self.ai_expected_contexts = 0;
+        self.ai_context_deadline = None;
+
+        if self.config.ai.include_page_context {
+            let mut target_ids: Vec<u64> = Vec::new();
+            if let Some(active) = self.tabs.active_tab() {
+                if active.webview.is_some() && !is_internal_page(&active.url) {
+                    target_ids.push(active.id);
+                }
+            }
+            for &extra_id in &self.ai_extra_tab_ids {
+                if !target_ids.contains(&extra_id) && target_ids.len() < 3 {
+                    if let Some(t) = self.tabs.get_tab(extra_id) {
+                        if t.webview.is_some() && !is_internal_page(&t.url) {
+                            target_ids.push(extra_id);
+                        }
+                    }
+                }
+            }
+            for tid in &target_ids {
+                if let Some(wv) = self.tabs.get_tab(*tid).and_then(|t| t.webview.as_ref()) {
+                    wv.extract_ai_page_context();
+                    self.ai_expected_contexts += 1;
+                }
+            }
+            if self.ai_expected_contexts > 0 {
+                self.ai_context_deadline = Some(Instant::now() + std::time::Duration::from_millis(650));
+                return;
+            }
+        }
+        self.dispatch_ai_completion();
+    }
+
+    pub(super) fn dispatch_ai_completion(&mut self) {
+        self.ai_expected_contexts = 0;
+        self.ai_context_deadline = None;
+        let cfg = self.config.ai.clone();
+        let history = self.ai_messages.clone();
+        let contexts = std::mem::take(&mut self.ai_collected_contexts);
+        let tx = self.ai_tx.clone();
+        std::thread::Builder::new()
+            .name("ixo-ai-req".into())
+            .spawn(move || {
+                let key = crate::storage::vault::load_ai_api_key();
+                let res = crate::browser::ai::send_chat_completion(
+                    &cfg,
+                    key.as_deref().map(|s| s.as_str()),
+                    &history,
+                    &contexts,
+                );
+                let _ = tx.send(res);
+            })
+            .ok();
     }
 
     pub(super) fn close_glance(&mut self) {
@@ -3071,6 +3331,11 @@ impl IxoApp {
         };
 
         if let Some(tab) = self.tabs.get_tab_mut(active_id) {
+            let prev_base = tab.url.split('#').next().unwrap_or("");
+            let next_base = resolved.split('#').next().unwrap_or("");
+            if prev_base != next_base || is_internal_page(&resolved) {
+                tab.clear_active_work();
+            }
             tab.url = resolved.clone();
             if is_internal_page(&resolved) {
                 tab.title = match resolved.as_str() {
@@ -3578,6 +3843,29 @@ impl IxoApp {
     }
 
     pub(super) fn drain_engine_events(&mut self) {
+        let typed = crate::engine::take_direct_typed_chars();
+        if typed > 0
+            && (self.viewport_focused || self.split_focused)
+            && !self.web_panel_focused
+            && self.glance.is_none()
+        {
+            let target_tid = if self.split_focused {
+                self.split_tab_id
+            } else {
+                self.tabs.active_tab_id
+            };
+            if let Some(tid) = target_tid {
+                let is_web_tab = self
+                    .tabs
+                    .get_tab(tid)
+                    .is_some_and(|t| !is_internal_page(&t.url));
+                if is_web_tab {
+                    for _ in 0..typed.min(8) {
+                        self.tabs.note_tab_typed_char(tid);
+                    }
+                }
+            }
+        }
         if crate::engine::is_zero_copy_gpu_enabled()
             && crate::engine::cef_frame_generation() == 0
             && !self.window_minimized
@@ -3622,6 +3910,20 @@ impl IxoApp {
         if let Some((_reason, needs_recreate)) = crate::engine::take_zero_copy_fallback_pending() {
             self.apply_zero_copy_fallback(needs_recreate);
         }
+        if self.hovered_tab.is_some() {
+            let (cx, cy) = self.live_cursor_pos();
+            let in_strip = self.is_pos_in_tab_strip(cx, cy);
+            let moved_off_tab = self.hovered_tab_anchor.is_some_and(|(ax, ay)| {
+                if self.config.tabs.tab_layout == TabLayout::Horizontal {
+                    (cx - ax).abs() > 260.0
+                } else {
+                    (cy - ay).abs() > 46.0
+                }
+            });
+            if !in_strip || moved_off_tab {
+                self.clear_tab_hover();
+            }
+        }
         let mut forwarded_items = Vec::new();
         if let Some(ref rx) = self.ipc_rx {
             while let Ok(fwd) = rx.try_recv() {
@@ -3665,6 +3967,53 @@ impl IxoApp {
         while let Ok((q, items)) = self.suggest_rx.try_recv() {
             if q == self.url_input.trim() && self.suggest_open {
                 self.suggest_web = items;
+            }
+        }
+        if self.last_reminder_check.elapsed() >= std::time::Duration::from_secs(30) {
+            self.last_reminder_check = Instant::now();
+            let due = self.reminders.take_due_reminders(chrono::Utc::now().timestamp());
+            for r in due {
+                crate::engine::send_os_notification("Ixo Reminder", &r.title);
+            }
+        }
+        if let Some(deadline) = self.ai_context_deadline {
+            if Instant::now() >= deadline {
+                self.dispatch_ai_completion();
+            }
+        }
+        while let Ok(ev) = self.gcal_rx.try_recv() {
+            match ev {
+                crate::browser::gcal::GcalEvent::Connected => {
+                    self.gcal_connected = true;
+                    self.gcal_status = Some("Connected to Google Calendar.".to_string());
+                    self.gcal_client_secret_input.clear();
+                }
+                crate::browser::gcal::GcalEvent::Synced(title) => {
+                    self.reminder_status = Some(format!("Synced \"{title}\" to Google Calendar."));
+                }
+                crate::browser::gcal::GcalEvent::Error(err) => {
+                    self.gcal_status = Some(err.clone());
+                    self.reminder_status = Some(err);
+                }
+            }
+        }
+        while let Ok(res) = self.ai_rx.try_recv() {
+            self.ai_loading = false;
+            match res {
+                Ok(reply) => {
+                    self.ai_error = None;
+                    self.ai_messages.push(crate::browser::ai::ChatMessage {
+                        role: "assistant".to_string(),
+                        content: reply,
+                    });
+                    if self.ai_messages.len() > 32 {
+                        let drain = self.ai_messages.len() - 32;
+                        self.ai_messages.drain(0..drain);
+                    }
+                }
+                Err(err) => {
+                    self.ai_error = Some(err);
+                }
             }
         }
         while let Ok(ev) = self.updater_rx.try_recv() {
@@ -3774,12 +4123,19 @@ impl IxoApp {
                     }
                     let mut title = url.clone();
                     let mut url_changed = false;
+                    let mut nav_changed = false;
                     if let Some(tab) = self.tabs.get_tab_mut(tab_id) {
                         if tab.url != url {
+                            let prev_base = tab.url.split('#').next().unwrap_or("");
+                            let next_base = url.split('#').next().unwrap_or("");
+                            nav_changed = prev_base != next_base;
                             tab.url = url.clone();
                             title = tab.title.clone();
                             url_changed = true;
                         }
+                    }
+                    if nav_changed {
+                        self.tabs.clear_tab_active_work(tab_id);
                     }
                     self.favicons.get_or_fetch(&url);
                     if url_changed {
@@ -3878,6 +4234,29 @@ impl IxoApp {
                         self.start_store_install(store_id, false);
                     }
                     self.open_tab_with_url("ixo://extensions");
+                }
+                EngineEvent::AiPageContextExtracted {
+                    tab_id: _,
+                    title,
+                    url,
+                    text,
+                    selection,
+                } => {
+                    if self.ai_loading && self.ai_expected_contexts > 0 {
+                        self.ai_collected_contexts.push(crate::browser::ai::PageContext {
+                            title,
+                            url,
+                            text,
+                            selection: if selection.is_empty() {
+                                None
+                            } else {
+                                Some(selection)
+                            },
+                        });
+                        if self.ai_collected_contexts.len() >= self.ai_expected_contexts {
+                            self.dispatch_ai_completion();
+                        }
+                    }
                 }
                 EngineEvent::UserscriptInstalled(res) => {
                     self.extensions_list = crate::browser::extensions::ExtensionStore::snapshot();

@@ -126,6 +126,14 @@ pub enum EngineEvent {
     OpenInGlance(String),
     /// The Chrome Web Store page's own install button was pressed for this extension id.
     WebStoreInstall(String),
+    /// On-demand visible text and selection extracted from a webpage for the opt-in AI panel.
+    AiPageContextExtracted {
+        tab_id: u64,
+        title: String,
+        url: String,
+        text: String,
+        selection: String,
+    },
     UserscriptInstalled(Result<String, String>),
     ChromeExtensionInstalled(Result<String, String>),
     WidevineInstalled(Result<widevine::WidevineStatus, String>),
@@ -414,6 +422,10 @@ impl FrameBuffer {
     }
 }
 
+pub fn send_os_notification(title: &str, body: &str) {
+    show_desktop_notification(title, body, "ixo.local");
+}
+
 fn show_desktop_notification(title: &str, body: &str, host: &str) {
     let title_s = title.trim().to_string();
     let body_s = body.trim().to_string();
@@ -546,6 +558,96 @@ pub fn read_os_clipboard_text() -> Option<String> {
         None
     }
 }
+
+#[cfg(target_os = "linux")]
+const CLIPBOARD_WRITE_BRIDGE_JS: &str = r#"(function(){
+    if (window.__ixoClipBridge) return;
+    window.__ixoClipBridge = true;
+    const sendClip = (val) => {
+        try {
+            const s = typeof val === 'string' ? val : String(val == null ? '' : val);
+            if (!s) return;
+            const log = window.__ixoLog || console.log.bind(console);
+            log('__IXO_CLIP__:' + JSON.stringify(s));
+        } catch (_) {}
+    };
+    const readSelectionText = () => {
+        try {
+            const el = document.activeElement;
+            if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && typeof el.selectionStart === 'number') {
+                const slice = el.value.slice(el.selectionStart, el.selectionEnd);
+                if (slice) return slice;
+            }
+            if (window.getSelection) {
+                const s = String(window.getSelection() || '');
+                if (s) return s;
+            }
+        } catch (_) {}
+        return '';
+    };
+    try {
+        if (typeof Clipboard !== 'undefined' && Clipboard.prototype) {
+            const origWriteText = Clipboard.prototype.writeText;
+            if (typeof origWriteText === 'function') {
+                Clipboard.prototype.writeText = function(text) {
+                    const s = typeof text === 'string' ? text : String(text == null ? '' : text);
+                    sendClip(s);
+                    try {
+                        const p = origWriteText.call(this, s);
+                        return p && typeof p.catch === 'function' ? p.catch(() => undefined) : Promise.resolve();
+                    } catch (_) {
+                        return Promise.resolve();
+                    }
+                };
+            }
+            const origWrite = Clipboard.prototype.write;
+            if (typeof origWrite === 'function') {
+                Clipboard.prototype.write = function(items) {
+                    try {
+                        if (items && typeof items[Symbol.iterator] === 'function') {
+                            for (const item of items) {
+                                if (item && Array.isArray(item.types) && item.types.includes('text/plain') && typeof item.getType === 'function') {
+                                    item.getType('text/plain').then(b => b && b.text ? b.text() : '').then(sendClip).catch(() => {});
+                                }
+                            }
+                        }
+                    } catch (_) {}
+                    try {
+                        const p = origWrite.call(this, items);
+                        return p && typeof p.catch === 'function' ? p.catch(() => undefined) : Promise.resolve();
+                    } catch (_) {
+                        return Promise.resolve();
+                    }
+                };
+            }
+        }
+    } catch (_) {}
+    try {
+        const origSetData = typeof DataTransfer !== 'undefined' && DataTransfer.prototype && DataTransfer.prototype.setData;
+        let inCopyEvent = false;
+        if (typeof origSetData === 'function') {
+            DataTransfer.prototype.setData = function(format, data) {
+                if (inCopyEvent && typeof format === 'string' && format.toLowerCase().startsWith('text/plain')) {
+                    sendClip(data);
+                }
+                return origSetData.apply(this, arguments);
+            };
+        }
+        document.addEventListener('copy', () => { inCopyEvent = true; queueMicrotask(() => { inCopyEvent = false; }); }, true);
+        document.addEventListener('cut', () => { inCopyEvent = true; queueMicrotask(() => { inCopyEvent = false; }); }, true);
+        const origExec = document.execCommand;
+        if (typeof origExec === 'function') {
+            document.execCommand = function(cmd) {
+                const c = typeof cmd === 'string' ? cmd.toLowerCase() : '';
+                if (c === 'copy' || c === 'cut') {
+                    const sel = readSelectionText();
+                    if (sel) sendClip(sel);
+                }
+                return origExec.apply(this, arguments);
+            };
+        }
+    } catch (_) {}
+})();"#;
 
 pub fn write_os_clipboard_text(text: &str) {
     #[cfg(target_os = "linux")]
@@ -2099,6 +2201,29 @@ wrap_display_handler! {
                 }
                 return 1;
             }
+            if let Some(ai_payload) = text.strip_prefix("__IXO_AI_CTX__:") {
+                #[derive(serde::Deserialize)]
+                struct AiCtxPayload {
+                    #[serde(default)]
+                    title: String,
+                    #[serde(default)]
+                    url: String,
+                    #[serde(default)]
+                    text: String,
+                    #[serde(default)]
+                    selection: String,
+                }
+                if let Ok(p) = serde_json::from_str::<AiCtxPayload>(ai_payload) {
+                    let _ = self.tx.send(EngineEvent::AiPageContextExtracted {
+                        tab_id: self.tab_id,
+                        title: p.title,
+                        url: p.url,
+                        text: p.text,
+                        selection: p.selection,
+                    });
+                }
+                return 1;
+            }
             if let Some(pw_payload) = text.strip_prefix("__IXO_PW__:") {
                 #[derive(serde::Deserialize)]
                 struct CapturedCred {
@@ -3422,6 +3547,11 @@ wrap_load_handler! {
                         "if(!window.__ixoLog&&typeof console!=='undefined'&&typeof console.log==='function'){window.__ixoLog=console.log.bind(console);}",
                     );
                     f.execute_java_script(Some(&cap_js), Some(&empty), 0);
+                    #[cfg(target_os = "linux")]
+                    {
+                        let clip_js = CefString::from(CLIPBOARD_WRITE_BRIDGE_JS);
+                        f.execute_java_script(Some(&clip_js), Some(&empty), 0);
+                    }
                     let url = CefString::from(&f.url()).to_string();
                     if let Some(host) = crate::filter::extract_host_lower(&url) {
                         let js_str = build_notification_bridge_js(&host);
@@ -3467,6 +3597,12 @@ wrap_load_handler! {
             _http_status_code: c_int,
         ) {
             let Some(f) = frame else { return; };
+            #[cfg(target_os = "linux")]
+            {
+                let empty = CefString::from("");
+                let clip_js = CefString::from(CLIPBOARD_WRITE_BRIDGE_JS);
+                f.execute_java_script(Some(&clip_js), Some(&empty), 0);
+            }
             if f.is_main() == 0 {
                 return;
             }
@@ -4469,9 +4605,14 @@ fn build_notification_bridge_js(host: &str) -> String {
 /// sees; the next tick counts it as user activity so idle housekeeping (memory reclaim,
 /// cache flushes) does not run in the middle of typing.
 static DIRECT_INPUT_SEEN: AtomicBool = AtomicBool::new(false);
+static DIRECT_TYPED_CHARS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 pub fn take_direct_input_seen() -> bool {
     DIRECT_INPUT_SEEN.swap(false, Ordering::Relaxed)
+}
+
+pub fn take_direct_typed_chars() -> u32 {
+    DIRECT_TYPED_CHARS.swap(0, Ordering::Relaxed)
 }
 
 /// Lightweight cloneable handle for forwarding high-frequency mouse/wheel input directly
@@ -4528,7 +4669,11 @@ impl DirectInputHandle {
     /// Typing goes straight to the page like the mouse does, without a round trip through
     /// the window's update and a rebuild of the whole browser UI for every key.
     pub fn send_key_event(&self, kind: u8, vk: i32, ch: u16, native: i32, modifiers: u32) {
+        const SHORTCUT_MOD_MASK: u32 = (1 << 2) | (1 << 3) | (1 << 7); // Ctrl | Alt | Super
         DIRECT_INPUT_SEEN.store(true, Ordering::Relaxed);
+        if kind == 2 && ch >= 0x20 && (modifiers & SHORTCUT_MOD_MASK) == 0 {
+            DIRECT_TYPED_CHARS.fetch_add(1, Ordering::Relaxed);
+        }
         if let Ok(guard) = self.browser.lock() {
             if let Some(ref sb) = *guard {
                 if let Some(host) = sb.0.host() {
@@ -4927,8 +5072,28 @@ impl CefTabHandle {
                         txt = String(window.getSelection() || '');
                     }
                     if (txt) {
-                        console.log('__IXO_CLIP__:' + JSON.stringify(txt));
+                        const log = window.__ixoLog || console.log.bind(console);
+                        log('__IXO_CLIP__:' + JSON.stringify(txt));
                     }
+                } catch (_) {}
+            })();"#,
+        );
+    }
+
+    /// On-demand extraction of visible webpage text and selection for the opt-in AI panel.
+    pub fn extract_ai_page_context(&self) {
+        self.execute_js(
+            r#"(function(){
+                try {
+                    const log = window.__ixoLog || console.log.bind(console);
+                    const sel = window.getSelection ? String(window.getSelection() || '').trim().slice(0, 3000) : '';
+                    const body = document.body ? String(document.body.innerText || '').trim().slice(0, 12000) : '';
+                    log('__IXO_AI_CTX__:' + JSON.stringify({
+                        title: document.title || '',
+                        url: location.href || '',
+                        text: body,
+                        selection: sel
+                    }));
                 } catch (_) {}
             })();"#,
         );
