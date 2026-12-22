@@ -451,6 +451,29 @@ fn is_recent(path: &Path, max_age_secs: u64) -> bool {
         .is_some_and(|age| age.as_secs() <= max_age_secs)
 }
 
+/// Remove cached `pending.json` metadata and its staged download artifacts so a newer
+/// release (or a clean retry after a failed apply) is fetched fresh.
+pub fn clear_cached_ready_update() {
+    if let Ok(raw) = fs::read_to_string(pending_meta_path()) {
+        if let Ok(pending) = serde_json::from_str::<PendingUpdate>(&raw) {
+            let _ = fs::remove_file(&pending.file_path);
+            if let Some(stage) = pending.delta_stage {
+                let _ = fs::remove_dir_all(stage);
+            }
+        }
+    }
+    let _ = fs::remove_file(pending_meta_path());
+}
+
+/// Returns `true` when `cached_version` is at least as new as `latest_version`, meaning the
+/// already-downloaded update can be reused instead of being superseded by a newer release.
+fn cached_update_is_current(cached_version: &str, latest_version: &str) -> bool {
+    match (SemVer::parse(cached_version), SemVer::parse(latest_version)) {
+        (Some(cached), Some(latest)) => cached >= latest,
+        _ => cached_version.trim_start_matches('v') == latest_version.trim_start_matches('v'),
+    }
+}
+
 /// Load a previously downloaded & SHA-256 verified update if it is still newer than
 /// `CURRENT_VERSION` and still present on disk.
 pub fn load_cached_ready_update() -> Option<PendingUpdate> {
@@ -1185,17 +1208,26 @@ pub fn spawn_check_thread(
             }
             cleanup_old_updates();
 
-            if let Some(ready) = load_cached_ready_update() {
-                let _ = tx.send(UpdaterEvent::Ready(ready));
-                return;
-            }
+            let cached = load_cached_ready_update();
 
             match check_for_update() {
                 Ok(None) => {
+                    if cached.is_some() {
+                        clear_cached_ready_update();
+                    }
                     let checked_at = chrono::Local::now().format("%H:%M").to_string();
                     let _ = tx.send(UpdaterEvent::UpToDate { checked_at });
                 }
                 Ok(Some(info)) => {
+                    if let Some(ready) = cached {
+                        if cached_update_is_current(&ready.version, &info.version) {
+                            let _ = tx.send(UpdaterEvent::Ready(ready));
+                            return;
+                        }
+                        // A newer release is out (e.g. cached 1.4.2 vs latest 1.6.0):
+                        // purge stale pending.json so the browser jumps straight to latest.
+                        clear_cached_ready_update();
+                    }
                     if auto_download && !info.install_kind.is_package_managed() {
                         let _ = tx.send(UpdaterEvent::Available(info.clone()));
                         match download_and_verify_update(&info, &tx) {
@@ -1213,7 +1245,13 @@ pub fn spawn_check_thread(
                     }
                 }
                 Err(err) => {
-                    let _ = tx.send(UpdaterEvent::Error(err));
+                    // Offline or transient network error: keep a previously verified cached
+                    // update usable instead of hiding it behind a network error.
+                    if let Some(ready) = cached {
+                        let _ = tx.send(UpdaterEvent::Ready(ready));
+                    } else {
+                        let _ = tx.send(UpdaterEvent::Error(err));
+                    }
                 }
             }
         })
@@ -1290,6 +1328,15 @@ pub fn background_check_interval_secs(consecutive_failures: u32) -> u64 {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
+const WINDOWS_INSTALLER_UPDATE_ARGS: &[&str] = &[
+    "/VERYSILENT",
+    "/SUPPRESSMSGBOXES",
+    "/CLOSEAPPLICATIONS",
+    "/NORESTART",
+    "/relaunch=1",
+];
+
 #[cfg(target_os = "windows")]
 fn apply_windows_update(pending: &PendingUpdate) -> Result<bool, String> {
     use std::os::windows::process::CommandExt;
@@ -1298,15 +1345,11 @@ fn apply_windows_update(pending: &PendingUpdate) -> Result<bool, String> {
 
     match pending.install_kind {
         InstallKind::WindowsInstaller => {
-            // Inno Setup closes Ixo cleanly, updates all binaries/CEF files, and relaunches
-            // via ShouldRelaunchSilent when /relaunch=1 is passed.
+            // Inno Setup runs headless (/VERYSILENT /SUPPRESSMSGBOXES) for in-app auto-updates,
+            // closes Ixo cleanly, updates all binaries/CEF files, and relaunches via
+            // ShouldRelaunchSilent when /relaunch=1 is passed.
             Command::new(&pending.file_path)
-                .args([
-                    "/SILENT",
-                    "/CLOSEAPPLICATIONS",
-                    "/NORESTART",
-                    "/relaunch=1",
-                ])
+                .args(WINDOWS_INSTALLER_UPDATE_ARGS)
                 .creation_flags(DETACHED_PROCESS)
                 .spawn()
                 .map_err(|e| format!("Failed to launch Windows installer: {e}"))?;
@@ -2497,5 +2540,28 @@ mod tests {
         assert!(!notes.tagline.is_empty());
         assert!(!notes.new.is_empty());
         assert!(!notes.fixes.is_empty());
+    }
+
+    #[test]
+    fn test_cached_update_is_superseded_by_newer_release() {
+        assert!(!cached_update_is_current("1.4.2", "1.6.0"));
+        assert!(!cached_update_is_current("1.4.2", "1.4.3"));
+        assert!(cached_update_is_current("1.6.0", "1.6.0"));
+        assert!(cached_update_is_current("v1.6.0", "1.6.0"));
+        assert!(cached_update_is_current("1.6.1", "1.6.0"));
+    }
+
+    #[test]
+    fn test_windows_auto_update_uses_verysilent_inno_args() {
+        assert_eq!(
+            WINDOWS_INSTALLER_UPDATE_ARGS,
+            &[
+                "/VERYSILENT",
+                "/SUPPRESSMSGBOXES",
+                "/CLOSEAPPLICATIONS",
+                "/NORESTART",
+                "/relaunch=1",
+            ]
+        );
     }
 }

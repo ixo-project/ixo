@@ -66,10 +66,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let slide_x = u.edge_rgb.w;
     let p = vec2<f32>(in.uv.x * u.vp_size.x - slide_x, in.uv.y * u.vp_size.y);
     let pixel_uv = p / max(u.tex_size, vec2<f32>(1.0, 1.0));
-    if (pixel_uv.x < 0.0 || pixel_uv.x > 1.0 || pixel_uv.y < 0.0 || pixel_uv.y > 1.0) {
-        return vec4<f32>(u.edge_rgb.rgb, 1.0);
+    if (abs(slide_x) > 0.5 && (pixel_uv.x < 0.0 || pixel_uv.x > 1.0 || pixel_uv.y < 0.0 || pixel_uv.y > 1.0)) {
+        return vec4<f32>(0.055, 0.067, 0.09, 1.0);
     }
-    let c = textureSample(cef_tex, cef_sampler, pixel_uv);
+    let clamped_uv = clamp(pixel_uv, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
+    let c = textureSample(cef_tex, cef_sampler, clamped_uv);
     let fade = 1.0 - clamp(abs(slide_x) / 260.0, 0.0, 0.28);
     return vec4<f32>(c.rgb * fade, 1.0);
 }

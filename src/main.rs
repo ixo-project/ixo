@@ -254,6 +254,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     diag::note("Starting Chromium");
     if let Err(err) = engine::initialize_cef() {
+        // Another Ixo instance may have been mid-startup when external links (e.g. Discord)
+        // launched us simultaneously; retry single-instance IPC handoff briefly before failing.
+        if ipc::should_use_single_instance_ipc(is_private) {
+            for _ in 0..4 {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                let handed_off = if let Some(ref url) = cli_url {
+                    ipc::try_forward_url_to_running_instance(url)
+                } else {
+                    ipc::try_focus_running_instance()
+                };
+                if handed_off {
+                    return Ok(());
+                }
+            }
+        }
         diag::note(&format!("Chromium failed to start: {err}"));
         log_startup_error(&format!("initialize_cef failed: {err}"));
         if let Some(code) = engine::cdp_pipe::relaunch_with_port_after_failure() {
