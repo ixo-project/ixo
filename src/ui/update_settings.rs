@@ -956,11 +956,13 @@ impl IxoApp {
             }
             Message::SettingKeepAudioAwake(v) => {
                 self.config.performance.keep_audio_awake = v;
+                self.tabs.keep_audio_awake = v;
                 let _ = self.config.save();
                 Task::none()
             }
             Message::SettingKeepPinnedAwake(v) => {
                 self.config.performance.keep_pinned_awake = v;
+                self.tabs.keep_pinned_awake = v;
                 let _ = self.config.save();
                 Task::none()
             }

@@ -22,6 +22,12 @@ pub struct TabManager {
     next_id: u64,
     pub max_active_tabs: usize,
     pub never_hibernate_hosts: Vec<String>,
+    /// Settings mirrored from the config: audio-playing and pinned tabs stay awake and do not
+    /// count toward `max_active_tabs`, for the tab limit just as for the idle timer.
+    pub keep_audio_awake: bool,
+    pub keep_pinned_awake: bool,
+    /// The tab shown in the second split-view pane; the tab limit never puts it to sleep.
+    pub split_tab_id: Option<u64>,
     pub workspaces: Vec<Workspace>,
     pub active_workspace_id: String,
     workspace_last_active_tab: HashMap<String, u64>,
@@ -35,6 +41,9 @@ impl TabManager {
             next_id: 1,
             max_active_tabs: max_active_tabs.max(1),
             never_hibernate_hosts: Vec::new(),
+            keep_audio_awake: true,
+            keep_pinned_awake: true,
+            split_tab_id: None,
             workspaces: default_workspaces(),
             active_workspace_id: default_workspace_id(),
             workspace_last_active_tab: HashMap::new(),
@@ -360,6 +369,16 @@ impl TabManager {
         })
     }
 
+    /// Tabs that stay awake on their own (kept awake, on the never-hibernate list, playing
+    /// audio or pinned, as the settings say). They are never put to sleep by the tab limit and
+    /// do not use up its slots, so adding a site to the list does not shrink the limit.
+    fn is_exempt_from_limit(&self, tab: &Tab) -> bool {
+        tab.keep_awake_session
+            || (self.keep_audio_awake && tab.is_audio_playing)
+            || (self.keep_pinned_awake && tab.is_pinned)
+            || self.is_url_protected_from_hibernation(&tab.url)
+    }
+
     pub fn reserve_tab_id(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
@@ -665,26 +684,30 @@ impl TabManager {
         }
     }
 
-    /// Enforces max_active_tabs ceiling using LRU. Returns list of IDs put to sleep.
+    /// Keeps at most `max_active_tabs` ordinary tabs awake, putting the least recently used to
+    /// sleep first. Tabs that stay awake on their own do not count; the active tab and the split
+    /// pane are never put to sleep. Returns the IDs put to sleep.
     pub fn enforce_hibernation_limit(&mut self) -> Vec<u64> {
-        let loaded_count = self.tabs.iter().filter(|t| !t.is_sleeping()).count();
-        if loaded_count <= self.max_active_tabs {
+        let counted: Vec<&Tab> = self
+            .tabs
+            .iter()
+            .filter(|t| !t.is_sleeping() && !self.is_exempt_from_limit(t))
+            .collect();
+        if counted.len() <= self.max_active_tabs {
             return Vec::new();
         }
 
-        let excess = loaded_count - self.max_active_tabs;
+        let excess = counted.len() - self.max_active_tabs;
         let now = Instant::now();
 
-        // Candidate tabs: evict static/reading tabs (false) BEFORE active-work tabs (true),
-        // breaking ties by least recent access (LRU).
-        let mut candidates: Vec<(u64, bool, Instant)> = self
-            .tabs
+        // Evict static/reading tabs (false) BEFORE active-work tabs (true), breaking ties by
+        // least recent use (LRU).
+        let mut candidates: Vec<(u64, bool, Instant)> = counted
             .iter()
             .filter(|t| {
-                !t.is_sleeping()
-                    && t.can_hibernate()
-                    && !t.keep_awake_session
-                    && !self.is_url_protected_from_hibernation(&t.url)
+                t.state != TabState::Active
+                    && Some(t.id) != self.active_tab_id
+                    && Some(t.id) != self.split_tab_id
             })
             .map(|t| {
                 (
@@ -1057,6 +1080,86 @@ mod tests {
     }
 
     #[test]
+    fn test_tab_just_left_is_not_slept_first() {
+        // You read tab A for half an hour, then open a sleeping tab D. The limit must put the
+        // background tab you have not looked at for longest (B) to sleep, not A.
+        let mut manager = TabManager::new(3);
+        let (a, _) = manager.create_tab("https://a.example/");
+        let (b, _) = manager.create_tab_with_options("https://b.example/", false, false);
+        let (c, _) = manager.create_tab_with_options("https://c.example/", false, false);
+        let d = manager.add_sleeping_tab("https://d.example/", "D", false);
+        let now = Instant::now();
+        manager.get_tab_mut(a).unwrap().last_accessed = now - Duration::from_secs(1800);
+        manager.get_tab_mut(b).unwrap().last_accessed = now - Duration::from_secs(600);
+        manager.get_tab_mut(c).unwrap().last_accessed = now - Duration::from_secs(300);
+
+        let (ok, hibernated) = manager.switch_to_tab(d);
+        assert!(ok);
+        assert_eq!(hibernated, vec![b]);
+        assert!(!manager.get_tab(a).unwrap().is_sleeping());
+        assert!(!manager.get_tab(c).unwrap().is_sleeping());
+    }
+
+    #[test]
+    fn test_idle_timer_starts_when_tab_is_left() {
+        // A tab you were reading for 30 minutes must not fall asleep right after you leave it
+        // with a 10 minute timer.
+        let mut manager = TabManager::new(10);
+        let (a, _) = manager.create_tab("https://a.example/");
+        manager.get_tab_mut(a).unwrap().last_accessed = Instant::now() - Duration::from_secs(1800);
+        let (_b, _) = manager.create_tab("https://b.example/");
+        let slept = manager.hibernate_idle_older_than_at(10, None, true, true, Instant::now());
+        assert!(slept.is_empty());
+        let later = Instant::now() + Duration::from_secs(601);
+        let slept = manager.hibernate_idle_older_than_at(10, None, true, true, later);
+        assert_eq!(slept, vec![a]);
+    }
+
+    #[test]
+    fn test_never_hibernate_tabs_do_not_use_up_the_limit() {
+        // With a limit of 2 and WhatsApp on the never-hibernate list, two ordinary tabs still
+        // stay awake next to WhatsApp.
+        let mut manager = TabManager::new(2);
+        manager.never_hibernate_hosts = vec!["web.whatsapp.com".to_string()];
+        let (wa, _) = manager.create_tab("https://web.whatsapp.com/");
+        let (a, _) = manager.create_tab("https://a.example/");
+        let (b, hibernated) = manager.create_tab("https://b.example/");
+        assert!(hibernated.is_empty());
+        for id in [wa, a, b] {
+            assert!(!manager.get_tab(id).unwrap().is_sleeping());
+        }
+        let (_c, hibernated) = manager.create_tab("https://c.example/");
+        assert_eq!(hibernated, vec![a]);
+        assert!(!manager.get_tab(wa).unwrap().is_sleeping());
+    }
+
+    #[test]
+    fn test_limit_follows_keep_pinned_setting() {
+        let mut manager = TabManager::new(1);
+        let (p, _) = manager.create_tab("https://pinned.example/");
+        manager.get_tab_mut(p).unwrap().is_pinned = true;
+        let (_a, hibernated) = manager.create_tab("https://a.example/");
+        assert!(hibernated.is_empty(), "pinned tab is kept awake while the setting is on");
+
+        manager.keep_pinned_awake = false;
+        let (_b, hibernated) = manager.create_tab("https://b.example/");
+        assert!(hibernated.contains(&p), "with the setting off the pinned tab counts and sleeps");
+    }
+
+    #[test]
+    fn test_limit_never_sleeps_split_pane() {
+        let mut manager = TabManager::new(2);
+        let (left, _) = manager.create_tab("https://left.example/");
+        let (right, _) = manager.create_tab("https://right.example/");
+        manager.get_tab_mut(left).unwrap().last_accessed = Instant::now() - Duration::from_secs(900);
+        manager.switch_to_tab(right);
+        manager.split_tab_id = Some(left);
+        let (_c, hibernated) = manager.create_tab("https://c.example/");
+        assert!(!hibernated.contains(&left));
+        assert!(!manager.get_tab(left).unwrap().is_sleeping());
+    }
+
+    #[test]
     fn test_audio_guard_prevents_hibernation() {
         let mut manager = TabManager::new(1);
         let (tab1, _) = manager.create_tab("https://youtube.com");
@@ -1277,14 +1380,17 @@ mod tests {
 
     #[test]
     fn test_keep_awake_session_immunity_and_toggle() {
-        let mut manager = TabManager::new(2);
+        // Kept-awake tabs do not use up the limit, so a limit of 1 leaves room for one more.
+        let mut manager = TabManager::new(1);
         let (t1, _) = manager.create_tab("https://docs.example/");
-        let (t2, _) = manager.create_tab("https://news.example/");
 
         // Toggle keep_awake_session on t1
         assert!(manager.toggle_keep_awake(t1));
         assert!(manager.get_tab(t1).unwrap().keep_awake_session);
         assert!(!manager.toggle_keep_awake(999));
+
+        let (t2, hibernated) = manager.create_tab("https://news.example/");
+        assert!(hibernated.is_empty());
 
         // Opening t3 must evict t2 instead of keep-awake t1
         let (t3, hibernated) = manager.create_tab("https://mail.example/");
