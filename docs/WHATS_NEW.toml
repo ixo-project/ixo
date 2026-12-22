@@ -2,24 +2,20 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Zero-bloat Ixo AI side panel, local Reminders with Google Calendar auto-sync, Smart Hibernation that protects active forms, and silent Windows updates."
+tagline = "Reliable Ixo Turbo Downloader by default with browser cookies, universal Pause/Resume & instant Cancel, concurrent download stability, and clean Linux notifications."
 
 [[new]]
-title = "Ixo AI Side Panel (BYOK / Local Ollama)"
-summary = "Strictly opt-in AI assistant (0 MB idle RAM) supporting Google Gemini free tier, Local Ollama, Groq, OpenRouter, OpenAI, and DeepSeek with AES-256-GCM encrypted keys, multi-tab context, quick skills (/tldr, /explain, /email, /translate), and 3-step setup guides."
-
-[[new]]
-title = "Local Reminders & Google Calendar Sync"
-summary = "Dedicated Bell drawer backed by local SQLite with OS notifications, startup Missed Reminders banner, optional 1-click Google Calendar auto-sync, ntfy.sh phone push, and .ics export."
-
-[[new]]
-title = "Smart Hibernation & Fading Star Indicator"
-summary = "Automatically protects active typing/form tabs (30m grace, max 2 auto-tabs) without raising RAM, adds right-click Keep Awake & Never Hibernate, and shows a fading star plus live sleep countdown on hover."
+title = "Universal Pause / Resume & Instant Cancel"
+summary = "Every active download (Ixo Turbo, native CEF, and Retry) now supports true Pause (||) / Resume (▶) and instant Cancel even while stalled or paused."
 
 [[fixes]]
-title = "Zero-Popup Windows Auto-Updates & External Link Reliability"
-summary = "In-app Windows updates now apply silently without a Setup popup, stale update caches are cleared automatically, and external links work cleanly while minimized or behind fullscreen apps while keeping saved session tabs intact."
+title = "Ixo Turbo Downloader Active by Default"
+summary = "Forwards real browser session cookies (including HttpOnly) into Turbo probes and workers, lowers the Turbo threshold to 512 KB, and adds HEAD / Accept-Ranges fallback probing."
 
 [[fixes]]
-title = "Linux Web Copy Buttons & UI Polish"
-summary = "Web Copy buttons (WhatsApp Web, Google Cloud Console, GitHub) now write reliably to Wayland/X11 clipboards, phantom sidebar tab hover rings are fixed, and drawer resize edge bleed is eliminated."
+title = "Concurrent Multi-File Download Stability"
+summary = "Fixes progress stalls when downloading multiple files simultaneously via session-unique download IDs, CEF UI-thread handoff, and automatic concurrent segment capping."
+
+[[fixes]]
+title = "Clean Linux Taskbar Notifications"
+summary = "Marks Linux desktop notifications transient so KDE Plasma and GNOME no longer leave a stuck unread badge (1) on Ixo's taskbar icon after you read a message."

@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.7.0</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
+  <strong>Status:</strong> <code>v1.7.1</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
 </p>
 
 <p align="center">
@@ -28,6 +28,12 @@
 </p>
 
 ---
+
+## What's New in v1.7.1
+
+- **Reliable Ixo Turbo Downloader by Default:** Forwards real browser cookies (including `HttpOnly`) into Turbo probes & workers, lowers the Turbo threshold to `512 KB`, and adds `Accept-Ranges` + `HEAD` fallback probing.
+- **Concurrent Downloads & Universal Pause/Cancel:** Eliminates 2-file download stalls (session-unique IDs, `TID_UI` callback dispatch, concurrent segment throttling), adds Pause (`||`) / Resume (`▶`) to all downloads (Turbo + native CEF + Retry), and fixes Cancel on stalled/paused downloads.
+- **Linux Taskbar Badge Fix:** Marks `notify-send` toasts transient so KDE Plasma / GNOME no longer leave a stuck `1` badge on the taskbar icon after reading messages.
 
 ## What's New in v1.7.0
 

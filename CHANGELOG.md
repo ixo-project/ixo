@@ -7,6 +7,23 @@ same pull request that changes the version in `Cargo.toml`.
 Versions follow `major.minor.patch`: new features raise the minor number, fixes only raise the
 patch number.
 
+## [1.7.1] - 2026-12-22
+
+Reliable Ixo Turbo Downloader by default (including authenticated sites via real browser cookies),
+universal Pause / Resume and instant Cancel for all downloads, zero stalls when downloading
+multiple files simultaneously, and cleaner Linux taskbar notifications.
+
+### Fixes & Improvements
+
+- **Ixo Turbo Downloader by Default (with Real Browser Cookies):** Forwards browser session cookies (including `HttpOnly` cookies via CEF `CookieManager`) into the Turbo probe and segment workers so logged-in downloads (Google Drive, MediaFire, Discord, GitHub, forums) use Turbo Downloader cleanly. Lowered the minimum Turbo threshold from `2 MB` to `512 KB`, raised probe timeouts (`8s` connect / `12s` read), added `200` + `Accept-Ranges: bytes` and `HEAD` fallback probing, and rejected `text/html` redirects so login pages never corrupt downloads.
+- **Concurrent Multi-File Download Stability:** Fixed progress stalls when downloading two or more files simultaneously by allocating session-unique download IDs (eliminating collisions with `downloads.json`), dispatching CEF `BeforeDownloadCallback::cont()` on CEF's `TID_UI` thread, capping concurrent Turbo jobs to 4 segments per job to avoid server per-IP throttling, and shortening segment read timeout to `15s` for faster automatic retries.
+- **Universal Pause / Resume & Instant Cancel:** Added Pause (`||`) and Resume (`▶`) buttons to **all** active downloads (both Turbo and native CEF downloads via stored `DownloadItemCallback` handles dispatched on `TID_UI`, plus single-stream Retry downloads), and fixed Cancel on stalled/paused CEF downloads, paused Turbo downloads, and in-flight probes.
+- **Linux Taskbar Unread Badge Fix:** Marked Linux `notify-send` notifications with `-h boolean:transient:true` so KDE Plasma / GNOME show desktop toasts normally without leaving a stuck unread badge (`1`) on Ixo's taskbar icon after reading messages in WhatsApp Web or other web apps.
+
+### Contributors
+
+- [@ryhndastra](https://github.com/ryhndastra)
+
 ## [1.7.0] - 2026-12-22
 
 Zero-bloat Ixo AI Side Panel (BYOK & Local Ollama), dedicated Local SQLite Reminders with optional
