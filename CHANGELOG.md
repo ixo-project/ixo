@@ -7,6 +7,33 @@ same pull request that changes the version in `Cargo.toml`.
 Versions follow `major.minor.patch`: new features raise the minor number, fixes only raise the
 patch number.
 
+## [1.7.0] - 2026-12-22
+
+Zero-bloat Ixo AI Side Panel (BYOK & Local Ollama), dedicated Local SQLite Reminders with optional
+1-click Google Calendar Auto-Sync and `ntfy.sh` phone push, Smart Hibernation with a fading star
+indicator that protects active forms without increasing RAM, silent Windows in-app auto-updates,
+and fixes for Linux web copy buttons, Windows external-link launches, and sidebar hover polish —
+all with zero new dependencies and zero extra background RAM.
+
+### New
+
+- **Ixo AI Side Panel (BYOK / Local Ollama):** Strictly opt-in native AI sidebar (`Sparkles` icon, 0 MB idle RAM when closed) supporting OpenAI-compatible providers (**Google Gemini free tier, Local Ollama, Groq, OpenRouter, OpenAI, DeepSeek, Custom**) with API keys encrypted in your AES-256-GCM vault. Includes on-demand active page & multi-tab comparison context, quick slash skills (`/tldr`, `/explain`, `/email`, `/translate`), webpage right-click selection actions, `Ctrl+K` Command Palette entries, and beginner-friendly 3-step Quick Setup Guides with direct API key links in `Settings → AI Assistant`.
+- **Local Reminders Drawer & Phone Sync:** Dedicated `Bell` sidebar drawer backed by local SQLite (`ixo.db`) with human-friendly time inputs (`15m`, `2h`, `18:30`, `YYYY-MM-DD HH:MM`), daily/weekly repeats, optional attached tab links, native OS desktop notifications, and a startup **Missed Reminders** banner. Supports optional 1-click **Google Calendar Auto-Sync** (OAuth 2.0 PKCE with encrypted vault tokens), optional **`ntfy.sh`** scheduled phone push, manual **"Add to Google Calendar"**, and **`.ics`** calendar export.
+- **Smart Hibernation & Fading Star (`★`) Indicator:** Automatically protects tabs where you are actively typing (`>= 5` chars, capped at 2 auto-protected tabs with a 30-minute grace window, auto-cleared on navigation) by prioritizing static/reading tabs for eviction while keeping `max_active_tabs = 3` and memory usage identical. Adds tab right-click **`Keep Awake (Until Closed)`** and **`Never Hibernate <domain>`**, a subtle corner `★` that fades toward gray as hibernation approaches, and live sleep countdowns in the tab hover tooltip.
+- **Sidebar Visibility Toggles:** Show or hide the AI Assistant and Reminders icons anytime from Customize Sidebar or `Settings → Appearance`.
+
+### Fixes & Improvements
+
+- **Zero-Popup Windows In-App Auto-Updates:** Switched in-app Windows Inno Setup updates to `/VERYSILENT` + `/SUPPRESSMSGBOXES` so updates apply invisibly without showing the Setup progress window (while fresh manual installs keep the full Setup wizard).
+- **Stale Cached Updater Fix:** Checks GitHub even when an older `pending.json` cache exists on disk, purging superseded staged updates cleanly so older installs jump straight to the latest release.
+- **Windows External-Link Launch & Session Restore Fix:** Keeps the 100ms IPC drain active alongside `window::frames()` so external links (e.g. from Discord) are always handled when Windows pauses VSync frames while minimized or behind fullscreen games, adds a cold-start IPC handoff retry, and preserves saved session tabs (sleeping, 0 MB) when launching Ixo via an external link.
+- **Linux Wayland/X11 Web Copy Buttons Fix:** Bridges `navigator.clipboard.writeText`, `navigator.clipboard.write`, `DataTransfer.setData` during `copy`/`cut`, and `document.execCommand('copy')` directly to `wl-copy`/`xclip` so web Copy icons (WhatsApp Web, Google Cloud Console, GitHub, etc.) work reliably in CEF OSR.
+- **Phantom Sidebar Tab Hover & Drawer Resize Edge Fix:** Uses live atomic cursor coordinates with race-free `HoverTabExit` checks to eliminate stuck compact-tab hover rings/tooltips, and clamps `WGSL_SHADER` UVs during drawer open/close so edge pixels never bleed into resize gaps.
+
+### Contributors
+
+- [@ryhndastra](https://github.com/ryhndastra)
+
 ## [1.6.0] - 2026-12-21
 
 Private / Incognito windows with a dedicated wallpaper, 1-click bookmark import from Chrome,

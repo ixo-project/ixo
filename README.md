@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.6.0</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
+  <strong>Status:</strong> <code>v1.7.0</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
 </p>
 
 <p align="center">
@@ -28,6 +28,13 @@
 </p>
 
 ---
+
+## What's New in v1.7.0
+
+- **Ixo AI Side Panel (BYOK / Local Ollama):** Strictly opt-in native AI sidebar (0 MB idle RAM) supporting Gemini free tier, Local Ollama, Groq, OpenRouter, OpenAI, and DeepSeek with encrypted vault keys, multi-tab context, quick skills (`/tldr`, `/explain`, `/email`, `/translate`), right-click selection actions, and beginner 3-step setup guides.
+- **Local Reminders Drawer & Phone Sync:** Dedicated `Bell` drawer backed by SQLite with OS desktop notifications, startup Missed Reminders, optional 1-click Google Calendar Auto-Sync (OAuth 2.0 PKCE), `ntfy.sh` phone push, and `.ics` export.
+- **Smart Hibernation & Fading Star (`★`):** Protects active form/typing tabs (30-min grace, max 2 auto-tabs) while keeping `max_active_tabs = 3` and RAM identical, plus right-click `Keep Awake (Until Closed)`, `Never Hibernate <domain>`, and live hover sleep countdowns.
+- **Silent Windows Auto-Updates & Polish:** Zero-popup `/VERYSILENT` Windows in-app updates, stale updater cache recovery, reliable Windows external-link IPC & session restore, Linux Wayland/X11 web Copy button bridge, and phantom tab hover / resize edge fixes.
 
 ## What's New in v1.6.0
 

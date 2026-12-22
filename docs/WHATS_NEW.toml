@@ -2,28 +2,24 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Private / Incognito windows, 1-click bookmark import, per-site zoom memory, scroll speed tuning, and smooth Wayland trackpad scrolling."
+tagline = "Zero-bloat Ixo AI side panel, local Reminders with Google Calendar auto-sync, Smart Hibernation that protects active forms, and silent Windows updates."
 
 [[new]]
-title = "Private / Incognito Window (Ctrl+Shift+N)"
-summary = "Open an isolated Private window with an in-memory profile, zero writes to history/session/passwords, a subtle Private badge, and a clean dedicated Incognito Startpage."
+title = "Ixo AI Side Panel (BYOK / Local Ollama)"
+summary = "Strictly opt-in AI assistant (0 MB idle RAM) supporting Google Gemini free tier, Local Ollama, Groq, OpenRouter, OpenAI, and DeepSeek with AES-256-GCM encrypted keys, multi-tab context, quick skills (/tldr, /explain, /email, /translate), and 3-step setup guides."
 
 [[new]]
-title = "1-Click Bookmark Import"
-summary = "Import bookmarks in one click from Chrome, Chromium, Brave, Edge, Vivaldi, Firefox, Zen, LibreWolf, or any Netscape HTML file in Settings → Home & Startup, with automatic deduplication."
+title = "Local Reminders & Google Calendar Sync"
+summary = "Dedicated Bell drawer backed by local SQLite with OS notifications, startup Missed Reminders banner, optional 1-click Google Calendar auto-sync, ntfy.sh phone push, and .ics export."
 
 [[new]]
-title = "Per-Site Zoom Memory"
-summary = "Ixo now remembers your zoom level per website and restores it automatically when switching tabs or navigating."
-
-[[new]]
-title = "Scroll & Trackpad Speed Slider (0.5×–2.0×)"
-summary = "Fine-tune trackpad and mouse wheel sensitivity live in Settings → Tabs & Browsing with a one-click Reset to 1.0×."
+title = "Smart Hibernation & Fading Star Indicator"
+summary = "Automatically protects active typing/form tabs (30m grace, max 2 auto-tabs) without raising RAM, adds right-click Keep Awake & Never Hibernate, and shows a fading star plus live sleep countdown on hover."
 
 [[fixes]]
-title = "Smooth Linux Wayland Trackpad Scrolling"
-summary = "Raised the Linux Wayland trackpad 1.0× baseline and boosted scrolling across both webpages and native pages like Settings, History, Bookmarks, and Downloads."
+title = "Zero-Popup Windows Auto-Updates & External Link Reliability"
+summary = "In-app Windows updates now apply silently without a Setup popup, stale update caches are cleared automatically, and external links work cleanly while minimized or behind fullscreen apps while keeping saved session tabs intact."
 
 [[fixes]]
-title = "Includes all v1.5.3, v1.5.2, v1.5.1 and v1.5.0 Improvements"
-summary = "Reliable maximized window startup on Windows, snappy Linux zram behavior, small .rpm and Program Files updates, YouTube ad-slot backfill, download launch animation, and Chrome Web Store install."
+title = "Linux Web Copy Buttons & UI Polish"
+summary = "Web Copy buttons (WhatsApp Web, Google Cloud Console, GitHub) now write reliably to Wayland/X11 clipboards, phantom sidebar tab hover rings are fixed, and drawer resize edge bleed is eliminated."
