@@ -2,20 +2,12 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Reliable Ixo Turbo Downloader by default with browser cookies, universal Pause/Resume & instant Cancel, concurrent download stability, and clean Linux notifications."
+tagline = "Native Linux Wayland 144Hz monitor detection (Hyprland, wlroots, KDE Plasma) and clearer Settings error toast styling."
 
 [[new]]
-title = "Universal Pause / Resume & Instant Cancel"
-summary = "Every active download (Ixo Turbo, native CEF, and Retry) now supports true Pause (||) / Resume (▶) and instant Cancel even while stalled or paused."
+title = "Native Linux Wayland High-Refresh Detection (120–144Hz)"
+summary = "Detects display refresh rates via hyprctl, wlr-randr, and kscreen-doctor before falling back to xrandr, enabling native 120–144Hz on Hyprland and pure Wayland sessions."
 
 [[fixes]]
-title = "Ixo Turbo Downloader Active by Default"
-summary = "Forwards real browser session cookies (including HttpOnly) into Turbo probes and workers, lowers the Turbo threshold to 512 KB, and adds HEAD / Accept-Ranges fallback probing."
-
-[[fixes]]
-title = "Concurrent Multi-File Download Stability"
-summary = "Fixes progress stalls when downloading multiple files simultaneously via session-unique download IDs, CEF UI-thread handoff, and automatic concurrent segment capping."
-
-[[fixes]]
-title = "Clean Linux Taskbar Notifications"
-summary = "Marks Linux desktop notifications transient so KDE Plasma and GNOME no longer leave a stuck unread badge (1) on Ixo's taskbar icon after you read a message."
+title = "Settings Error Toast Styling"
+summary = "Error messages in Settings (such as failed update checks) now display in danger red with clean rounded corners when wrapped instead of inheriting the theme accent pill."

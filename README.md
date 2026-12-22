@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.7.1</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
+  <strong>Status:</strong> <code>v1.7.2</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
 </p>
 
 <p align="center">
@@ -28,6 +28,11 @@
 </p>
 
 ---
+
+## What's New in v1.7.2
+
+- **Native Wayland High-Refresh Detection (120–144Hz):** Queries `hyprctl`, `wlr-randr`, and `kscreen-doctor` before falling back to `xrandr` so pure Wayland setups (Hyprland, Sway, KDE Wayland) run at native 144Hz instead of 60Hz.
+- **Clearer Settings Error Toasts:** Error notifications in `ixo://settings` now use danger red styling with clean multi-line corners instead of inheriting the theme accent color.
 
 ## What's New in v1.7.1
 

@@ -7,6 +7,20 @@ same pull request that changes the version in `Cargo.toml`.
 Versions follow `major.minor.patch`: new features raise the minor number, fixes only raise the
 patch number.
 
+## [1.7.2] - 2026-12-22
+
+Native Linux Wayland high-refresh-rate display detection (Hyprland, wlroots, and KDE Plasma)
+and clearer error styling for Settings status toasts.
+
+### Fixes & Improvements
+
+- **Native Linux Wayland Refresh Rate Detection:** Queries `hyprctl monitors -j`, `wlr-randr`, and `kscreen-doctor -o` before falling back to `xrandr --current` so Wayland compositors without XWayland (such as Hyprland on Arch Linux) accurately detect 120–144Hz monitors instead of defaulting to 60Hz.
+- **Settings Error Toast Styling:** Renders error toasts in `ixo://settings` (such as failed update checks or import errors) in danger red (`#f87171` dark / `#dc2626` light) with clean `12px` rounded corners when wrapped across multiple lines, instead of inheriting the theme's accent pill color.
+
+### Contributors
+
+- [@ryhndastra](https://github.com/ryhndastra)
+
 ## [1.7.1] - 2026-12-22
 
 Reliable Ixo Turbo Downloader by default (including authenticated sites via real browser cookies),
