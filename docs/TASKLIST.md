@@ -438,3 +438,11 @@
   - [x] Render a subtle corner star (`★`) on protected/important tabs that gradually fades toward gray as its idle time nears hibernation, plus live countdown text in the tab hover tooltip (`★ Active work · sleeps in 24m` / `★ Kept awake` / `Sleeps in 7m`) (`src/ui/chrome.rs`, `src/ui/overlays.rs`)
 - [x] **30.4 — Zero-Popup Windows In-App Auto-Update (`src/browser/updater.rs`)**
   - [x] Switch Inno Setup auto-update args from `/SILENT` to `/VERYSILENT` + `/SUPPRESSMSGBOXES` so in-app updates apply invisibly without showing the Setup progress window (while fresh manual installs still display the full Setup wizard; Linux `.deb`/`.rpm` keeps standard `pkexec` prompt)
+
+---
+
+### Phase 31: Wayland & Post-Release Polish
+- [x] **31.1 — Native Linux Wayland Refresh Rate Detection (`src/engine/mod.rs`)**
+  - [x] Detect display refresh rate via `hyprctl monitors -j`, `wlr-randr`, and `kscreen-doctor -o` before falling back to `xrandr --current` so Hyprland/Wayland sessions without XWayland report 144Hz instead of 60Hz
+- [x] **31.2 — Settings Error Toast Styling (`src/ui/settings_view.rs`)**
+  - [x] Render error toasts (`Update error:`, `Failed...`, etc.) in red danger tone with clean rounded corners (`12px` when wrapped) instead of the theme accent pill

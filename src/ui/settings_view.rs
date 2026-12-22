@@ -179,17 +179,36 @@ impl IxoApp {
 
         let mut top_bar = row![search_bar].spacing(14).align_y(Alignment::Center);
         if let Some(ref toast) = self.settings_status_toast {
+            let toast_lower = toast.to_ascii_lowercase();
+            let is_err = toast_lower.starts_with("update error:")
+                || toast_lower.starts_with("error")
+                || toast_lower.starts_with("failed")
+                || toast_lower.starts_with("could not")
+                || toast_lower.starts_with("cannot")
+                || toast_lower.starts_with("unable")
+                || toast_lower.starts_with("invalid")
+                || toast_lower.contains("failed:");
+            let tone = if is_err {
+                if p.is_light {
+                    Color::from_rgb8(0xdc, 0x26, 0x26)
+                } else {
+                    Color::from_rgb8(0xf8, 0x71, 0x71)
+                }
+            } else {
+                accent
+            };
+            let radius = if toast.len() > 60 { 12.0 } else { 999.0 };
             top_bar = top_bar.push(
-                container(text(toast).size(12).color(accent))
+                container(text(toast).size(12).color(tone))
                     .padding([6, 12])
                     .style(move |_| container::Style {
                         background: Some(Background::Color(Color::from_rgba(
-                            accent.r, accent.g, accent.b, 0.14,
+                            tone.r, tone.g, tone.b, 0.14,
                         ))),
                         border: Border {
-                            color: Color::from_rgba(accent.r, accent.g, accent.b, 0.4),
+                            color: Color::from_rgba(tone.r, tone.g, tone.b, 0.45),
                             width: 1.0,
-                            radius: 999.0.into(),
+                            radius: radius.into(),
                         },
                         ..container::Style::default()
                     }),

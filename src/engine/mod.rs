@@ -1186,28 +1186,8 @@ pub fn detect_display_refresh_rate() -> i32 {
         }
         #[cfg(target_os = "linux")]
         {
-            if let Ok(out) = std::process::Command::new("xrandr")
-                .arg("--current")
-                .output()
-            {
-                let text = String::from_utf8_lossy(&out.stdout);
-                let mut best = 0i32;
-                for line in text.lines() {
-                    for tok in line.split_whitespace() {
-                        if tok.contains('*') {
-                            let clean: String = tok
-                                .chars()
-                                .take_while(|c| c.is_ascii_digit() || *c == '.')
-                                .collect();
-                            if let Ok(hz) = clean.parse::<f32>() {
-                                best = best.max((hz.round() as i32).clamp(60, 144));
-                            }
-                        }
-                    }
-                }
-                if best >= 60 {
-                    return best;
-                }
+            if let Some(hz) = detect_linux_refresh_rate() {
+                return hz;
             }
         }
         #[cfg(target_os = "windows")]
@@ -1225,6 +1205,182 @@ pub fn detect_display_refresh_rate() -> i32 {
         }
         60
     })
+}
+
+#[cfg(target_os = "linux")]
+fn detect_linux_refresh_rate() -> Option<i32> {
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
+        if let Ok(out) = std::process::Command::new("hyprctl")
+            .args(["monitors", "-j"])
+            .output()
+        {
+            if out.status.success() {
+                if let Some(hz) = parse_hyprctl_refresh_rate(&out.stdout) {
+                    return Some(hz);
+                }
+            }
+        }
+    }
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        if let Ok(out) = std::process::Command::new("wlr-randr").output() {
+            if out.status.success() {
+                if let Some(hz) = parse_wlr_randr_refresh_rate(&String::from_utf8_lossy(&out.stdout)) {
+                    return Some(hz);
+                }
+            }
+        }
+        if let Ok(out) = std::process::Command::new("kscreen-doctor")
+            .arg("-o")
+            .output()
+        {
+            if out.status.success() {
+                if let Some(hz) = parse_kscreen_refresh_rate(&String::from_utf8_lossy(&out.stdout)) {
+                    return Some(hz);
+                }
+            }
+        }
+    }
+    if let Ok(out) = std::process::Command::new("xrandr")
+        .arg("--current")
+        .output()
+    {
+        if out.status.success() {
+            return parse_xrandr_refresh_rate(&String::from_utf8_lossy(&out.stdout));
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn clamp_detected_hz(hz: f64) -> Option<i32> {
+    if hz.is_finite() && hz >= 50.0 {
+        Some((hz.round() as i32).clamp(60, 144))
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn parse_hyprctl_refresh_rate(stdout: &[u8]) -> Option<i32> {
+    let val: serde_json::Value = serde_json::from_slice(stdout).ok()?;
+    let mut best = 0i32;
+    for mon in val.as_array()? {
+        if let Some(hz) = mon.get("refreshRate").and_then(|v| v.as_f64()).and_then(clamp_detected_hz) {
+            best = best.max(hz);
+        }
+    }
+    (best >= 60).then_some(best)
+}
+
+#[cfg(target_os = "linux")]
+fn parse_wlr_randr_refresh_rate(text: &str) -> Option<i32> {
+    let mut best = 0i32;
+    for line in text.lines() {
+        if !line.contains("current") {
+            continue;
+        }
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        for pair in tokens.windows(2) {
+            if pair[1].starts_with("Hz") {
+                if let Ok(hz) = pair[0].parse::<f64>() {
+                    if let Some(clamped) = clamp_detected_hz(hz) {
+                        best = best.max(clamped);
+                    }
+                }
+            }
+        }
+    }
+    (best >= 60).then_some(best)
+}
+
+#[cfg(target_os = "linux")]
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            for esc in chars.by_ref() {
+                if esc.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn parse_kscreen_refresh_rate(text: &str) -> Option<i32> {
+    let clean = strip_ansi(text);
+    let mut best = 0i32;
+    for tok in clean.split_whitespace() {
+        if tok.contains('*') && tok.contains('@') {
+            if let Some(after_at) = tok.rsplit('@').next() {
+                let num: String = after_at
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || *c == '.')
+                    .collect();
+                if let Ok(hz) = num.parse::<f64>() {
+                    if let Some(clamped) = clamp_detected_hz(hz) {
+                        best = best.max(clamped);
+                    }
+                }
+            }
+        }
+    }
+    (best >= 60).then_some(best)
+}
+
+#[cfg(target_os = "linux")]
+fn parse_xrandr_refresh_rate(text: &str) -> Option<i32> {
+    let mut best = 0i32;
+    for line in text.lines() {
+        for tok in line.split_whitespace() {
+            if tok.contains('*') {
+                let clean: String = tok
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || *c == '.')
+                    .collect();
+                if let Ok(hz) = clean.parse::<f64>() {
+                    if let Some(clamped) = clamp_detected_hz(hz) {
+                        best = best.max(clamped);
+                    }
+                }
+            }
+        }
+    }
+    (best >= 60).then_some(best)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod refresh_rate_tests {
+    use super::*;
+
+    #[test]
+    fn parses_hyprctl_monitors_json() {
+        let sample = br#"[{"name":"eDP-1","refreshRate":144.003},{"name":"HDMI-A-1","refreshRate":60.0}]"#;
+        assert_eq!(parse_hyprctl_refresh_rate(sample), Some(144));
+    }
+
+    #[test]
+    fn parses_wlr_randr_current_mode() {
+        let sample = "  1920x1080 px, 144.003006 Hz (preferred, current)\n  1920x1080 px, 60.000000 Hz\n";
+        assert_eq!(parse_wlr_randr_refresh_rate(sample), Some(144));
+    }
+
+    #[test]
+    fn parses_kscreen_doctor_active_mode() {
+        let sample = "Modes:  \x1b[01;32m1:1920x1080@144*\x1b[0m!  2:1920x1080@60";
+        assert_eq!(parse_kscreen_refresh_rate(sample), Some(144));
+    }
+
+    #[test]
+    fn parses_xrandr_current_mode() {
+        let sample = "   1920x1080     60.00   144.00*+";
+        assert_eq!(parse_xrandr_refresh_rate(sample), Some(144));
+    }
 }
 
 pub fn is_on_battery_power() -> bool {
