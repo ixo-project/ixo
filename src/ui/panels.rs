@@ -1824,33 +1824,31 @@ impl IxoApp {
         let action_btn: Element<'_, Message> = match dl.status {
             DownloadStatus::InProgress => {
                 let mut btns = row![].spacing(4).align_y(Alignment::Center);
-                if dl.is_turbo {
-                    btns = btns.push(
-                        button(
-                            container(text("||").size(10.5).color(p.text))
-                                .width(Length::Fill)
-                                .height(Length::Fill)
-                                .center_x(Length::Fill)
-                                .center_y(Length::Fill),
-                        )
-                        .on_press(Message::PauseDownload(dl_id))
-                        .padding(0)
-                        .width(Length::Fixed(28.0))
-                        .height(Length::Fixed(28.0))
-                        .style(move |_, status| button::Style {
-                            background: if matches!(status, button::Status::Hovered) {
-                                Some(Background::Color(p.card_hover))
-                            } else {
-                                None
-                            },
-                            border: Border {
-                                radius: 7.0.into(),
-                                ..Border::default()
-                            },
-                            ..button::Style::default()
-                        }),
-                    );
-                }
+                btns = btns.push(
+                    button(
+                        container(text("||").size(10.5).color(p.text))
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .center_x(Length::Fill)
+                            .center_y(Length::Fill),
+                    )
+                    .on_press(Message::PauseDownload(dl_id))
+                    .padding(0)
+                    .width(Length::Fixed(28.0))
+                    .height(Length::Fixed(28.0))
+                    .style(move |_, status| button::Style {
+                        background: if matches!(status, button::Status::Hovered) {
+                            Some(Background::Color(p.card_hover))
+                        } else {
+                            None
+                        },
+                        border: Border {
+                            radius: 7.0.into(),
+                            ..Border::default()
+                        },
+                        ..button::Style::default()
+                    }),
+                );
                 btns = btns.push(Self::svg_btn(
                     self.icons.close.clone(),
                     12.0,

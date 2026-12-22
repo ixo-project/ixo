@@ -1754,16 +1754,18 @@ impl IxoApp {
                 Task::none()
             }
             Message::CancelDownload(id) => {
-                crate::engine::cancel_download(id);
+                crate::engine::cancel_download(id, Some(self.engine_tx.clone()));
                 self.downloads.mark_canceled(id);
                 Task::none()
             }
             Message::PauseDownload(id) => {
-                crate::browser::turbo_download::pause_turbo_download(id);
+                crate::engine::pause_download(id);
+                self.downloads.mark_paused(id);
                 Task::none()
             }
             Message::ResumeDownload(id) => {
-                crate::browser::turbo_download::resume_turbo_download(id, self.engine_tx.clone());
+                crate::engine::resume_download(id, self.engine_tx.clone());
+                self.downloads.mark_resumed(id);
                 Task::none()
             }
             Message::RetryDownload(url) => {

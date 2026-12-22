@@ -169,6 +169,25 @@ impl DownloadStore {
         }
     }
 
+    pub fn mark_paused(&mut self, id: u64) {
+        if let Some(existing) = self.entries.iter_mut().find(|e| e.id == id) {
+            if existing.status == DownloadStatus::InProgress {
+                existing.status = DownloadStatus::Paused;
+                existing.speed_bytes_per_sec = 0;
+                self.save();
+            }
+        }
+    }
+
+    pub fn mark_resumed(&mut self, id: u64) {
+        if let Some(existing) = self.entries.iter_mut().find(|e| e.id == id) {
+            if existing.status == DownloadStatus::Paused {
+                existing.status = DownloadStatus::InProgress;
+                self.save();
+            }
+        }
+    }
+
     pub fn remove_entry(&mut self, id: u64) {
         self.entries.retain(|e| e.id != id);
         self.save();

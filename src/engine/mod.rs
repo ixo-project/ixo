@@ -44,14 +44,14 @@ use cef::{
     rc::Rc as _, wrap_string_visitor, CefStringVisitor, ImplCefStringVisitor, WrapCefStringVisitor,
     wrap_dev_tools_message_observer, BrowserHost, DevToolsMessageObserver,
     ImplDevToolsMessageObserver, Registration, WrapDevToolsMessageObserver,
-    wrap_app, wrap_client, wrap_context_menu_handler, wrap_display_handler, wrap_download_handler,
+    wrap_app, wrap_client, wrap_context_menu_handler, wrap_cookie_visitor, wrap_display_handler, wrap_download_handler,
     wrap_dialog_handler, wrap_life_span_handler, wrap_load_handler, wrap_permission_handler, wrap_render_handler,
     wrap_request_handler, wrap_resource_request_handler, wrap_task, AcceleratedPaintInfo, AlphaType, App,
     BeforeDownloadCallback, Browser,
     BrowserSettings, Callback, CefString, CefStringList, Client, ColorType, CommandLine, ContextMenuHandler,
-    ContextMenuParams, CursorInfo, CursorType, DialogHandler, DisplayHandler, DragData, DragOperationsMask, DownloadHandler, DownloadItem, DownloadItemCallback, Frame,
+    ContextMenuParams, Cookie, CookieVisitor, CursorInfo, CursorType, DialogHandler, DisplayHandler, DragData, DragOperationsMask, DownloadHandler, DownloadItem, DownloadItemCallback, Frame,
     FileDialogCallback, FileDialogMode, ImplApp, ImplBeforeDownloadCallback, ImplBinaryValue, ImplBrowser, ImplBrowserHost, ImplClient, ImplCommandLine,
-    ImplContextMenuHandler, ImplContextMenuParams, ImplCookieManager, ImplDialogHandler,
+    ImplContextMenuHandler, ImplContextMenuParams, ImplCookieManager, ImplCookieVisitor, ImplDialogHandler,
     ImplDisplayHandler, ImplDragData, ImplFileDialogCallback,
     ImplDownloadHandler, ImplDownloadItem, ImplDownloadItemCallback, ImplFrame, ImplImage,
     ImplLifeSpanHandler, ImplLoadHandler, ImplMediaAccessCallback, ImplPermissionHandler,
@@ -63,7 +63,7 @@ use cef::{
     Request, RequestHandler, ResourceRequestHandler, ResourceType, ReturnValue,
     RunContextMenuCallback, ScreenInfo,
     Settings, Task, ThreadId, WindowInfo, WindowOpenDisposition, WrapApp, WrapClient, WrapContextMenuHandler,
-    WrapDialogHandler,
+    WrapCookieVisitor, WrapDialogHandler,
     WrapDisplayHandler, WrapDownloadHandler, WrapLifeSpanHandler, WrapLoadHandler,
     WrapPermissionHandler, WrapRenderHandler, WrapRequestHandler, WrapResourceRequestHandler, WrapTask,
 };
@@ -442,7 +442,21 @@ fn show_desktop_notification(title: &str, body: &str, host: &str) {
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "ixo".to_string());
             let mut cmd = std::process::Command::new("notify-send");
-            cmd.args(["-a", "Ixo", "-u", "normal", "-i", &icon_arg, "--", &title_s]);
+            // Mark Linux desktop notifications transient so KDE Plasma / GNOME do not leave
+            // a permanent unread badge ("1") stuck on the taskbar icon after the user reads
+            // the message inside the webpage.
+            cmd.args([
+                "-a",
+                "Ixo",
+                "-u",
+                "normal",
+                "-h",
+                "boolean:transient:true",
+                "-i",
+                &icon_arg,
+                "--",
+                &title_s,
+            ]);
             if !body_s.is_empty() {
                 cmd.arg(&body_s);
             }
@@ -1970,53 +1984,238 @@ pub fn shutdown_cef() {
 
 static CANCEL_DOWNLOAD_IDS: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();
 static TURBO_HANDOFF_IDS: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();
+static CEF_PAUSED_IDS: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();
+static CEF_TO_UI_DL_ID: OnceLock<Mutex<HashMap<u64, u64>>> = OnceLock::new();
+static NEXT_DL_UI_ID: AtomicU64 = AtomicU64::new(0);
 static FORCE_SAVE_DIALOG: AtomicBool = AtomicBool::new(false);
 
-fn mark_turbo_handoff(id: u64) {
+struct SendBeforeDownloadCallback(BeforeDownloadCallback);
+unsafe impl Send for SendBeforeDownloadCallback {}
+
+struct SendDownloadItemCallback(DownloadItemCallback);
+unsafe impl Send for SendDownloadItemCallback {}
+
+fn cef_dl_callbacks() -> &'static Mutex<HashMap<u64, SendDownloadItemCallback>> {
+    static MAP: OnceLock<Mutex<HashMap<u64, SendDownloadItemCallback>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn allocate_download_ui_id(cef_id: u64) -> u64 {
+    let cur = NEXT_DL_UI_ID.load(Ordering::Relaxed);
+    if cur == 0 {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(500_000)
+            .saturating_mul(100)
+            + 50;
+        let _ = NEXT_DL_UI_ID.compare_exchange(0, seed, Ordering::SeqCst, Ordering::Relaxed);
+    }
+    let ui_id = NEXT_DL_UI_ID.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut map) = CEF_TO_UI_DL_ID
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        map.insert(cef_id, ui_id);
+    }
+    ui_id
+}
+
+fn lookup_download_ui_id(cef_id: u64) -> u64 {
+    CEF_TO_UI_DL_ID
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&cef_id).copied())
+        .unwrap_or(cef_id)
+}
+
+fn cleanup_download_tracking(cef_id: u64, ui_id: u64) {
+    if let Ok(mut m) = CEF_TO_UI_DL_ID
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        m.remove(&cef_id);
+    }
     if let Ok(mut set) = TURBO_HANDOFF_IDS
         .get_or_init(|| Mutex::new(HashSet::new()))
         .lock()
     {
-        set.insert(id);
+        set.remove(&cef_id);
+    }
+    if let Ok(mut set) = CEF_PAUSED_IDS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+    {
+        set.remove(&ui_id);
+    }
+    if let Ok(mut m) = cef_dl_callbacks().lock() {
+        m.remove(&ui_id);
     }
 }
 
-fn is_turbo_handoff(id: u64) -> bool {
+fn mark_turbo_handoff(cef_id: u64) {
+    if let Ok(mut set) = TURBO_HANDOFF_IDS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+    {
+        set.insert(cef_id);
+    }
+}
+
+fn is_turbo_handoff(cef_id: u64) -> bool {
     TURBO_HANDOFF_IDS
         .get_or_init(|| Mutex::new(HashSet::new()))
         .lock()
-        .map(|set| set.contains(&id))
+        .map(|set| set.contains(&cef_id))
         .unwrap_or(false)
 }
 
-pub fn cancel_download(id: u64) {
-    if crate::browser::turbo_download::cancel_turbo_download(id) {
+pub fn cancel_download(ui_id: u64, tx: Option<mpsc::Sender<EngineEvent>>) {
+    if crate::browser::turbo_download::cancel_turbo_download(ui_id, tx) {
         return;
     }
     if let Ok(mut set) = CANCEL_DOWNLOAD_IDS
         .get_or_init(|| Mutex::new(HashSet::new()))
         .lock()
     {
-        set.insert(id);
+        set.insert(ui_id);
+    }
+    if let Ok(mut set) = CEF_PAUSED_IDS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+    {
+        set.remove(&ui_id);
+    }
+    if let Some(cb) = cef_dl_callbacks().lock().ok().and_then(|mut m| m.remove(&ui_id)) {
+        post_to_cef_ui(move || {
+            cb.0.cancel();
+        });
     }
 }
 
-struct SendBeforeDownloadCallback(BeforeDownloadCallback);
-unsafe impl Send for SendBeforeDownloadCallback {}
+pub fn pause_download(ui_id: u64) {
+    if crate::browser::turbo_download::pause_turbo_download(ui_id) {
+        return;
+    }
+    if let Ok(mut set) = CEF_PAUSED_IDS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+    {
+        set.insert(ui_id);
+    }
+    if let Some(cb) = cef_dl_callbacks()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&ui_id).map(|c| SendDownloadItemCallback(c.0.clone())))
+    {
+        post_to_cef_ui(move || {
+            cb.0.pause();
+        });
+    }
+}
+
+pub fn resume_download(ui_id: u64, tx: mpsc::Sender<EngineEvent>) {
+    if crate::browser::turbo_download::resume_turbo_download(ui_id, tx) {
+        return;
+    }
+    if let Ok(mut set) = CEF_PAUSED_IDS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+    {
+        set.remove(&ui_id);
+    }
+    if let Some(cb) = cef_dl_callbacks()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&ui_id).map(|c| SendDownloadItemCallback(c.0.clone())))
+    {
+        post_to_cef_ui(move || {
+            cb.0.resume();
+        });
+    }
+}
 
 pub fn request_save_dialog_next() {
     FORCE_SAVE_DIALOG.store(true, Ordering::Relaxed);
 }
 
-fn take_cancel_request(id: u64) -> bool {
+fn take_cancel_request(ui_id: u64) -> bool {
     if let Ok(mut set) = CANCEL_DOWNLOAD_IDS
         .get_or_init(|| Mutex::new(HashSet::new()))
         .lock()
     {
-        set.remove(&id)
+        set.remove(&ui_id)
     } else {
         false
     }
+}
+
+wrap_cookie_visitor! {
+    struct TurboCookieCollector {
+        pairs: Arc<Mutex<Vec<String>>>,
+        done_tx: Arc<Mutex<Option<mpsc::Sender<()>>>>,
+    }
+
+    impl CookieVisitor {
+        fn visit(
+            &self,
+            cookie: Option<&Cookie>,
+            count: c_int,
+            total: c_int,
+            _delete_cookie: Option<&mut c_int>,
+        ) -> c_int {
+            if let Some(c) = cookie {
+                let name = c.name.to_string();
+                let value = c.value.to_string();
+                if !name.is_empty() {
+                    if let Ok(mut list) = self.pairs.lock() {
+                        list.push(format!("{name}={value}"));
+                    }
+                }
+            }
+            if count + 1 >= total {
+                if let Ok(mut tx_opt) = self.done_tx.lock() {
+                    if let Some(tx) = tx_opt.take() {
+                        let _ = tx.send(());
+                    }
+                }
+            }
+            1
+        }
+    }
+}
+
+/// Fetches browser cookies (including HttpOnly session cookies) for `url` from CEF's
+/// global CookieManager with a bounded 350ms wait so Turbo Downloader works on
+/// authenticated sites (Google Drive, MediaFire, Discord, GitHub, forums, etc.).
+fn fetch_cookies_for_url(url: &str) -> String {
+    let Some(mgr) = cef::cookie_manager_get_global_manager(None) else {
+        return String::new();
+    };
+    let pairs = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let mut visitor = TurboCookieCollector::new(
+        pairs.clone(),
+        Arc::new(Mutex::new(Some(done_tx))),
+    );
+    let cef_url = CefString::from(url);
+    if mgr.visit_url_cookies(Some(&cef_url), 1, Some(&mut visitor)) == 0 {
+        return String::new();
+    }
+    let _ = done_rx.recv_timeout(std::time::Duration::from_millis(350));
+    pairs
+        .lock()
+        .map(|v| v.join("; "))
+        .unwrap_or_default()
+}
+
+fn is_cef_paused(ui_id: u64) -> bool {
+    CEF_PAUSED_IDS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .map(|set| set.contains(&ui_id))
+        .unwrap_or(false)
 }
 
 wrap_display_handler! {
@@ -2274,7 +2473,7 @@ wrap_download_handler! {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "download.bin".to_string());
 
-            let dl_id = download_item.as_ref().map(|d| d.id() as u64).unwrap_or(1);
+            let cef_dl_id = download_item.as_ref().map(|d| d.id() as u64).unwrap_or(1);
             let url = download_item
                 .as_ref()
                 .map(|d| CefString::from(&d.url()).to_string())
@@ -2285,11 +2484,11 @@ wrap_download_handler! {
             if (url.starts_with("http://") || url.starts_with("https://"))
                 && (raw_name.ends_with(".user.js") || url_no_query.ends_with(".user.js"))
             {
-                mark_turbo_handoff(dl_id);
+                mark_turbo_handoff(cef_dl_id);
                 let tx_c = self.tx.clone();
                 let url_c = url.clone();
                 let _ = std::thread::Builder::new()
-                    .name(format!("ixo-ext-install-{dl_id}"))
+                    .name(format!("ixo-ext-install-{cef_dl_id}"))
                     .spawn(move || {
                         let res = crate::browser::extensions::ExtensionStore::install_userscript_url(
                             &url_c,
@@ -2299,6 +2498,7 @@ wrap_download_handler! {
                     });
                 return 1;
             }
+            let ui_dl_id = allocate_download_ui_id(cef_dl_id);
             let referer = browser
                 .and_then(|b| b.main_frame())
                 .map(|f| CefString::from(&f.url()).to_string())
@@ -2327,11 +2527,12 @@ wrap_download_handler! {
                         .unwrap_or_else(|| raw_name.clone());
                     dest = chosen;
                 } else {
+                    cleanup_download_tracking(cef_dl_id, ui_dl_id);
                     return 1;
                 }
             } else if dest.exists() {
                 dest = crate::storage::effective_downloads_dir()
-                    .join(format!("{}_{}", dl_id % 10000, raw_name));
+                    .join(format!("{}_{}", ui_dl_id % 10000, raw_name));
             }
 
             let dest_str = dest.to_string_lossy().to_string();
@@ -2345,21 +2546,47 @@ wrap_download_handler! {
                     let cb_send = SendBeforeDownloadCallback(cb.clone());
                     let tx_c = self.tx.clone();
                     let started_at = current_time_hhmm();
+                    // Immediately show the download entry so the user sees feedback & can cancel
+                    // even while the Range probe is in flight.
+                    let _ = tx_c.send(EngineEvent::DownloadUpdated(DownloadEntry {
+                        id: ui_dl_id,
+                        filename: final_name.clone(),
+                        url: url.clone(),
+                        destination: dest_str.clone(),
+                        progress: 0.0,
+                        received_bytes: 0,
+                        total_bytes,
+                        speed_bytes_per_sec: 0,
+                        status: DownloadStatus::InProgress,
+                        started_at: started_at.clone(),
+                        is_turbo: false,
+                        turbo_segments: 0,
+                        segment_progress: Vec::new(),
+                    }));
                     std::thread::Builder::new()
-                        .name(format!("ixo-turbo-probe-{dl_id}"))
+                        .name(format!("ixo-turbo-probe-{ui_dl_id}"))
                         .spawn(move || {
-                            if let Some(probe) = crate::browser::turbo_download::probe_range_support(
+                            let cookies = fetch_cookies_for_url(&url);
+                            let probe = crate::browser::turbo_download::probe_range_support(
                                 &url,
-                                "",
+                                &cookies,
                                 &referer,
-                            ) {
-                                mark_turbo_handoff(dl_id);
+                                total_bytes,
+                            );
+                            if take_cancel_request(ui_dl_id) {
+                                mark_turbo_handoff(cef_dl_id);
+                                drop(cb_send);
+                                cleanup_download_tracking(cef_dl_id, ui_dl_id);
+                                return;
+                            }
+                            if let Some(probe) = probe {
+                                mark_turbo_handoff(cef_dl_id);
                                 if crate::browser::turbo_download::start_turbo_download(
-                                    dl_id,
+                                    ui_dl_id,
                                     final_name.clone(),
                                     url.clone(),
                                     probe.resolved_url,
-                                    String::new(),
+                                    cookies,
                                     referer,
                                     dest,
                                     probe.total_bytes,
@@ -2374,23 +2601,12 @@ wrap_download_handler! {
                                     return;
                                 }
                             }
-                            // Fallback seamlessly to CEF's native downloader.
-                            cb_send.0.cont(Some(&CefString::from(dest_str.as_str())), 0);
-                            let _ = tx_c.send(EngineEvent::DownloadUpdated(DownloadEntry {
-                                id: dl_id,
-                                filename: final_name,
-                                url,
-                                destination: dest_str,
-                                progress: 0.0,
-                                received_bytes: 0,
-                                total_bytes,
-                                speed_bytes_per_sec: 0,
-                                status: DownloadStatus::InProgress,
-                                started_at,
-                                is_turbo: false,
-                                turbo_segments: 0,
-                                segment_progress: Vec::new(),
-                            }));
+                            // Fallback seamlessly to CEF's native downloader on CEF's UI thread
+                            // so concurrent downloads never race or stall Chromium's DownloadManager.
+                            let dest_for_cef = dest_str.clone();
+                            post_to_cef_ui(move || {
+                                cb_send.0.cont(Some(&CefString::from(dest_for_cef.as_str())), 0);
+                            });
                         })
                         .ok();
                     return 1;
@@ -2402,7 +2618,7 @@ wrap_download_handler! {
             }
 
             let _ = self.tx.send(EngineEvent::DownloadUpdated(DownloadEntry {
-                id: dl_id,
+                id: ui_dl_id,
                 filename: final_name,
                 url,
                 destination: dest_str,
@@ -2432,16 +2648,17 @@ wrap_download_handler! {
             if item.is_valid() == 0 {
                 return;
             }
-            let dl_id = item.id() as u64;
-            if is_turbo_handoff(dl_id) {
+            let cef_dl_id = item.id() as u64;
+            if is_turbo_handoff(cef_dl_id) {
                 if let Some(cb) = callback {
                     cb.cancel();
                 }
                 return;
             }
-            let cancel_requested = take_cancel_request(dl_id);
+            let ui_dl_id = lookup_download_ui_id(cef_dl_id);
+            let cancel_requested = take_cancel_request(ui_dl_id);
             if cancel_requested {
-                if let Some(cb) = callback {
+                if let Some(ref cb) = callback {
                     cb.cancel();
                 }
             }
@@ -2480,9 +2697,21 @@ wrap_download_handler! {
                 DownloadStatus::Completed
             } else if item.is_interrupted() != 0 {
                 DownloadStatus::Failed
+            } else if is_cef_paused(ui_dl_id) {
+                DownloadStatus::Paused
             } else {
                 DownloadStatus::InProgress
             };
+
+            if matches!(status, DownloadStatus::InProgress | DownloadStatus::Paused) {
+                if let Some(cb) = callback {
+                    if let Ok(mut m) = cef_dl_callbacks().lock() {
+                        m.insert(ui_dl_id, SendDownloadItemCallback(cb.clone()));
+                    }
+                }
+            } else {
+                cleanup_download_tracking(cef_dl_id, ui_dl_id);
+            }
 
             let speed = if status == DownloadStatus::InProgress {
                 item.current_speed().max(0) as u64
@@ -2490,7 +2719,7 @@ wrap_download_handler! {
                 0
             };
             let _ = self.tx.send(EngineEvent::DownloadUpdated(DownloadEntry {
-                id: dl_id,
+                id: ui_dl_id,
                 filename,
                 url,
                 destination: full_path,

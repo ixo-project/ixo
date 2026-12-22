@@ -15,10 +15,10 @@ use std::time::{Duration, Instant};
 use crate::engine::EngineEvent;
 use crate::storage::{DownloadEntry, DownloadStatus};
 
-/// Minimum file size (2 MB) before activating multi-segment parallel download.
-pub const TURBO_MIN_BYTES: u64 = 2 * 1024 * 1024;
-/// Minimum chunk size per segment (512 KB) to avoid excessive TCP overhead on small files.
-const MIN_SEGMENT_BYTES: u64 = 512 * 1024;
+/// Minimum file size (512 KB) before activating multi-segment parallel download.
+pub const TURBO_MIN_BYTES: u64 = 512 * 1024;
+/// Minimum chunk size per segment (256 KB) to avoid excessive TCP overhead on small files.
+const MIN_SEGMENT_BYTES: u64 = 256 * 1024;
 /// Streaming I/O buffer size per worker thread (64 KB).
 const IO_BUF_BYTES: usize = 64 * 1024;
 /// Maximum automatic retries per segment on transient network interruption.
@@ -29,7 +29,30 @@ const TURBO_USER_AGENT: &str =
 
 static TURBO_ENABLED: AtomicBool = AtomicBool::new(true);
 static TURBO_SEGMENTS: AtomicU8 = AtomicU8::new(8);
-static DIRECT_DL_ID: AtomicU64 = AtomicU64::new(1_000_000);
+static DIRECT_DL_ID: AtomicU64 = AtomicU64::new(0);
+
+fn next_direct_dl_id() -> u64 {
+    let cur = DIRECT_DL_ID.load(Ordering::Relaxed);
+    if cur == 0 {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(1_000_000)
+            .saturating_mul(100);
+        let _ = DIRECT_DL_ID.compare_exchange(0, seed, Ordering::SeqCst, Ordering::Relaxed);
+    }
+    DIRECT_DL_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+struct SingleStreamCtrl {
+    paused: AtomicBool,
+    canceled: AtomicBool,
+}
+
+fn single_stream_map() -> &'static Mutex<HashMap<u64, Arc<SingleStreamCtrl>>> {
+    static MAP: OnceLock<Mutex<HashMap<u64, Arc<SingleStreamCtrl>>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 fn filename_from_url(url: &str) -> String {
     let without_query = url.split('?').next().unwrap_or(url);
@@ -53,7 +76,7 @@ pub fn start_direct_download(url: String, tx: mpsc::Sender<EngineEvent>) {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return;
     }
-    let dl_id = DIRECT_DL_ID.fetch_add(1, Ordering::Relaxed);
+    let dl_id = next_direct_dl_id();
     let raw_name = filename_from_url(&url);
     let dir = crate::storage::effective_downloads_dir();
     let _ = fs::create_dir_all(&dir);
@@ -72,7 +95,7 @@ pub fn start_direct_download(url: String, tx: mpsc::Sender<EngineEvent>) {
         .name(format!("ixo-dl-retry-{dl_id}"))
         .spawn(move || {
             if is_turbo_enabled() {
-                if let Some(probe) = probe_range_support(&url, "", "") {
+                if let Some(probe) = probe_range_support(&url, "", "", 0) {
                     if start_turbo_download(
                         dl_id,
                         final_name.clone(),
@@ -140,6 +163,13 @@ fn run_single_stream_download(
     else {
         return;
     };
+    let ctrl = Arc::new(SingleStreamCtrl {
+        paused: AtomicBool::new(false),
+        canceled: AtomicBool::new(false),
+    });
+    if let Ok(mut m) = single_stream_map().lock() {
+        m.insert(id, ctrl.clone());
+    }
     let mut reader = resp.into_reader();
     let mut buf = vec![0u8; IO_BUF_BYTES];
     let mut received = 0u64;
@@ -147,6 +177,32 @@ fn run_single_stream_download(
     let mut last_bytes = 0u64;
 
     loop {
+        if ctrl.canceled.load(Ordering::Acquire) {
+            drop(file);
+            let _ = fs::remove_file(&part_path);
+            if let Ok(mut m) = single_stream_map().lock() {
+                m.remove(&id);
+            }
+            let _ = tx.send(EngineEvent::DownloadUpdated(DownloadEntry {
+                id,
+                filename,
+                url,
+                destination: dest_str,
+                progress: 0.0,
+                received_bytes: received,
+                total_bytes,
+                speed_bytes_per_sec: 0,
+                status: DownloadStatus::Canceled,
+                started_at,
+                is_turbo: false,
+                turbo_segments: 0,
+                segment_progress: Vec::new(),
+            }));
+            return;
+        }
+        while ctrl.paused.load(Ordering::Acquire) && !ctrl.canceled.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(120));
+        }
         match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
@@ -219,6 +275,9 @@ fn run_single_stream_download(
         }
     }
     drop(file);
+    if let Ok(mut m) = single_stream_map().lock() {
+        m.remove(&id);
+    }
     let ok = fs::rename(&part_path, &dest_path).is_ok()
         || (fs::copy(&part_path, &dest_path).is_ok() && fs::remove_file(&part_path).is_ok());
     let _ = tx.send(EngineEvent::DownloadUpdated(DownloadEntry {
@@ -308,13 +367,18 @@ fn build_agent(connect_secs: u64, read_secs: u64) -> ureq::Agent {
         .build()
 }
 
-/// Probes `url` with a lightweight `GET Range: bytes=0-0` request to verify 206 Partial Content
-/// support, resolve redirects to the final CDN URL, and determine exact `total_bytes`.
-pub fn probe_range_support(url: &str, cookies: &str, referer: &str) -> Option<ProbeResult> {
+/// Probes `url` with a lightweight `GET Range: bytes=0-0` (falling back to `HEAD`) to verify
+/// byte-range support, resolve redirects to the final CDN URL, and determine exact `total_bytes`.
+pub fn probe_range_support(
+    url: &str,
+    cookies: &str,
+    referer: &str,
+    hint_total_bytes: u64,
+) -> Option<ProbeResult> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return None;
     }
-    let agent = build_agent(3, 5);
+    let agent = build_agent(8, 12);
     let mut req = agent
         .get(url)
         .set("Range", "bytes=0-0")
@@ -325,18 +389,73 @@ pub fn probe_range_support(url: &str, cookies: &str, referer: &str) -> Option<Pr
     if !referer.is_empty() {
         req = req.set("Referer", referer);
     }
-    let resp = req.call().ok()?;
-    if resp.status() != 206 {
+    if let Ok(resp) = req.call() {
+        let resolved_url = resp.get_url().to_string();
+        if resp.status() == 206 {
+            let total_bytes = resp
+                .header("content-range")
+                .and_then(parse_content_range_total)
+                .or_else(|| (hint_total_bytes >= TURBO_MIN_BYTES).then_some(hint_total_bytes))?;
+            if total_bytes >= TURBO_MIN_BYTES {
+                return Some(ProbeResult {
+                    resolved_url,
+                    total_bytes,
+                });
+            }
+            return None;
+        }
+        if resp.status() == 200 {
+            let is_html = resp
+                .header("content-type")
+                .map(|v| v.to_ascii_lowercase().contains("text/html"))
+                .unwrap_or(false);
+            let accepts_bytes = resp
+                .header("accept-ranges")
+                .map(|v| v.to_ascii_lowercase().contains("bytes"))
+                .unwrap_or(false);
+            let total_bytes = resp
+                .header("content-length")
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .unwrap_or(hint_total_bytes);
+            if !is_html && accepts_bytes && total_bytes >= TURBO_MIN_BYTES {
+                return Some(ProbeResult {
+                    resolved_url,
+                    total_bytes,
+                });
+            }
+        }
+    }
+
+    // Fallback: some CDNs reject `Range: bytes=0-0` with 416/405 but advertise
+    // `Accept-Ranges: bytes` + `Content-Length` cleanly on `HEAD`.
+    let mut head_req = agent.head(url).set("User-Agent", TURBO_USER_AGENT);
+    if !cookies.is_empty() {
+        head_req = head_req.set("Cookie", cookies);
+    }
+    if !referer.is_empty() {
+        head_req = head_req.set("Referer", referer);
+    }
+    let head_resp = head_req.call().ok()?;
+    if !(200..300).contains(&head_resp.status()) {
         return None;
     }
-    let cr = resp.header("content-range")?;
-    let total_bytes = parse_content_range_total(cr)?;
-    if total_bytes < TURBO_MIN_BYTES {
+    let is_html = head_resp
+        .header("content-type")
+        .map(|v| v.to_ascii_lowercase().contains("text/html"))
+        .unwrap_or(false);
+    let accepts_bytes = head_resp
+        .header("accept-ranges")
+        .map(|v| v.to_ascii_lowercase().contains("bytes"))
+        .unwrap_or(false);
+    let total_bytes = head_resp
+        .header("content-length")
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(hint_total_bytes);
+    if is_html || !accepts_bytes || total_bytes < TURBO_MIN_BYTES {
         return None;
     }
-    let resolved_url = resp.get_url().to_string();
     Some(ProbeResult {
-        resolved_url,
+        resolved_url: head_resp.get_url().to_string(),
         total_bytes,
     })
 }
@@ -429,18 +548,41 @@ pub fn pause_turbo_download(id: u64) -> bool {
             return true;
         }
     }
+    if let Ok(m) = single_stream_map().lock() {
+        if let Some(ctrl) = m.get(&id) {
+            ctrl.paused.store(true, Ordering::Release);
+            return true;
+        }
+    }
     false
 }
 
-pub fn cancel_turbo_download(id: u64) -> bool {
-    if let Ok(m) = jobs_map().lock() {
-        if let Some(job) = m.get(&id) {
+pub fn cancel_turbo_download(id: u64, tx: Option<mpsc::Sender<EngineEvent>>) -> bool {
+    let mut paused_entry: Option<DownloadEntry> = None;
+    let mut found = false;
+    if let Ok(mut m) = jobs_map().lock() {
+        if let Some(job) = m.get(&id).cloned() {
+            found = true;
             job.canceled.store(true, Ordering::Release);
             job.paused.store(false, Ordering::Release);
-            // If the job was paused (not currently running workers), clean up immediately.
+            // If the job was paused (no active coordinator thread), clean up & emit Canceled now.
             if !job.running.load(Ordering::Acquire) {
                 let _ = fs::remove_file(&job.part_path);
+                m.remove(&id);
+                paused_entry = Some(job.make_entry(DownloadStatus::Canceled, 0));
             }
+        }
+    }
+    if let (Some(entry), Some(sender)) = (paused_entry, tx) {
+        let _ = sender.send(EngineEvent::DownloadUpdated(entry));
+    }
+    if found {
+        return true;
+    }
+    if let Ok(m) = single_stream_map().lock() {
+        if let Some(ctrl) = m.get(&id) {
+            ctrl.canceled.store(true, Ordering::Release);
+            ctrl.paused.store(false, Ordering::Release);
             return true;
         }
     }
@@ -452,18 +594,24 @@ pub fn resume_turbo_download(id: u64, tx: mpsc::Sender<EngineEvent>) -> bool {
         Ok(m) => m.get(&id).cloned(),
         Err(_) => None,
     };
-    let Some(job) = job else {
-        return false;
-    };
-    if job.canceled.load(Ordering::Acquire) {
-        return false;
-    }
-    if job.running.swap(true, Ordering::AcqRel) {
+    if let Some(job) = job {
+        if job.canceled.load(Ordering::Acquire) {
+            return false;
+        }
+        if job.running.swap(true, Ordering::AcqRel) {
+            return true;
+        }
+        job.paused.store(false, Ordering::Release);
+        spawn_job_coordinator(job, tx);
         return true;
     }
-    job.paused.store(false, Ordering::Release);
-    spawn_job_coordinator(job, tx);
-    true
+    if let Ok(m) = single_stream_map().lock() {
+        if let Some(ctrl) = m.get(&id) {
+            ctrl.paused.store(false, Ordering::Release);
+            return true;
+        }
+    }
+    false
 }
 
 /// Starts a new multi-segment parallel download and streams progress via `tx`.
@@ -493,7 +641,18 @@ pub fn start_turbo_download(
         .map_err(|e| format!("preallocate failed: {e}"))?;
     drop(file);
 
-    let segments = compute_segments(total_bytes, turbo_segment_count());
+    let concurrent_running = jobs_map()
+        .lock()
+        .map(|m| m.values().filter(|j| j.running.load(Ordering::Relaxed)).count())
+        .unwrap_or(0);
+    // Cap segments per job when downloading multiple files simultaneously so servers don't
+    // throttle per-IP connections and stall the first download.
+    let effective_segs = if concurrent_running >= 1 {
+        turbo_segment_count().min(4)
+    } else {
+        turbo_segment_count()
+    };
+    let segments = compute_segments(total_bytes, effective_segs);
     let segment_done = (0..segments.len()).map(|_| AtomicU64::new(0)).collect();
     let job = Arc::new(TurboJob {
         id,
@@ -632,7 +791,7 @@ fn run_segment_worker(job: &TurboJob, idx: usize, start: u64, end: u64) -> bool 
     let Ok(mut file) = OpenOptions::new().write(true).open(&job.part_path) else {
         return false;
     };
-    let agent = build_agent(8, 25);
+    let agent = build_agent(8, 15);
     let mut buf = vec![0u8; IO_BUF_BYTES];
 
     for attempt in 0..=MAX_SEGMENT_RETRIES {
@@ -736,10 +895,10 @@ mod tests {
 
     #[test]
     fn test_compute_segments_caps_small_files() {
-        // 2 MB file with 16 requested segments should cap at 4 (512 KB minimum per segment)
-        let segs = compute_segments(2 * 1024 * 1024, 16);
+        // 1 MB file with 16 requested segments should cap at 4 (256 KB minimum per segment)
+        let segs = compute_segments(1024 * 1024, 16);
         assert_eq!(segs.len(), 4);
-        assert_eq!(segs.last().unwrap().1, 2 * 1024 * 1024 - 1);
+        assert_eq!(segs.last().unwrap().1, 1024 * 1024 - 1);
     }
 
     #[test]
