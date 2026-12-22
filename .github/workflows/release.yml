@@ -97,6 +97,9 @@ jobs:
           # Ed25519 public key that release checksums must be signed with (repository
           # variable). Empty until the key pair is set up; see scripts/gen-update-signing-key.sh.
           IXO_UPDATE_PUBKEY: ${{ vars.IXO_UPDATE_PUBKEY }}
+          # Optional bundled Google Calendar Desktop OAuth client for 1-click user sign-in.
+          IXO_GCAL_CLIENT_ID: ${{ secrets.IXO_GCAL_CLIENT_ID }}
+          IXO_GCAL_CLIENT_SECRET: ${{ secrets.IXO_GCAL_CLIENT_SECRET }}
         run: cargo build --release --locked
 
       - name: Verify Linux GLIBC compatibility (<= 2.35)

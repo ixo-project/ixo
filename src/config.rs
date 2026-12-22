@@ -123,6 +123,10 @@ pub struct SidebarConfig {
     pub show_web_panels: bool,
     #[serde(default = "default_true")]
     pub show_scratchpad: bool,
+    #[serde(default = "default_true")]
+    pub show_ai: bool,
+    #[serde(default = "default_true")]
+    pub show_reminders: bool,
 }
 
 impl Default for SidebarConfig {
@@ -138,6 +142,8 @@ impl Default for SidebarConfig {
             show_downloads: true,
             show_web_panels: true,
             show_scratchpad: true,
+            show_ai: true,
+            show_reminders: true,
         }
     }
 }
@@ -713,6 +719,60 @@ fn default_web_panel_width() -> f32 {
     420.0
 }
 
+fn default_ai_provider() -> String {
+    "gemini".to_string()
+}
+
+fn default_true_ai() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AiSkillConfig {
+    pub command: String,
+    pub label: String,
+    pub prompt: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiConfig {
+    /// Strictly opt-in: disabled by default until the user configures a provider or local Ollama.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Provider preset: `"gemini"`, `"ollama"`, `"groq"`, `"openrouter"`, `"openai"`, `"deepseek"`, `"custom"`.
+    #[serde(default = "default_ai_provider")]
+    pub provider: String,
+    /// Optional custom OpenAI-compatible `/chat/completions` URL (blank = use provider preset).
+    #[serde(default)]
+    pub endpoint: String,
+    /// Optional model override (blank = use provider preset default model).
+    #[serde(default)]
+    pub model: String,
+    /// Include active tab's visible text/selection when sending prompts.
+    #[serde(default = "default_true_ai")]
+    pub include_page_context: bool,
+    /// Optional `ntfy.sh` topic name for 0-server scheduled phone push notifications on reminders.
+    #[serde(default)]
+    pub ntfy_topic: String,
+    /// Optional user-defined slash prompt skills.
+    #[serde(default)]
+    pub custom_skills: Vec<AiSkillConfig>,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: default_ai_provider(),
+            endpoint: String::new(),
+            model: String::new(),
+            include_page_context: true,
+            ntfy_topic: String::new(),
+            custom_skills: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
@@ -741,6 +801,8 @@ pub struct Config {
     pub web_panels: Vec<WebPanelConfig>,
     #[serde(default = "default_web_panel_width")]
     pub web_panel_width: f32,
+    #[serde(default)]
+    pub ai: AiConfig,
 }
 
 impl Default for Config {
@@ -759,6 +821,7 @@ impl Default for Config {
             shortcuts: default_shortcuts(),
             web_panels: Vec::new(),
             web_panel_width: default_web_panel_width(),
+            ai: AiConfig::default(),
         }
     }
 }
@@ -850,6 +913,8 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.general.sidebar_mode, SidebarMode::Expanded);
         assert_eq!(config.general.homepage, "ixo://start");
+        assert!(config.sidebar.show_ai);
+        assert!(config.sidebar.show_reminders);
         assert_eq!(config.performance.max_active_tabs, 3);
         assert_eq!(config.performance.hibernate_after_minutes, 3);
         assert_eq!(config.appearance.theme, "dark");
@@ -864,6 +929,8 @@ mod tests {
         let parsed: Config = toml::from_str(&toml_str).expect("Failed to deserialize TOML");
 
         assert_eq!(parsed.general.sidebar_mode, original.general.sidebar_mode);
+        assert_eq!(parsed.sidebar.show_ai, original.sidebar.show_ai);
+        assert_eq!(parsed.sidebar.show_reminders, original.sidebar.show_reminders);
         assert_eq!(parsed.performance.max_active_tabs, original.performance.max_active_tabs);
         assert_eq!(parsed.keybindings.command_palette, original.keybindings.command_palette);
     }
@@ -881,10 +948,26 @@ mod tests {
         let parsed: Config = toml::from_str(partial_toml).expect("Failed to parse partial TOML");
         assert_eq!(parsed.general.sidebar_mode, SidebarMode::Compact);
         assert_eq!(parsed.general.homepage, "ixo://start");
+        assert!(parsed.sidebar.show_ai);
+        assert!(parsed.sidebar.show_reminders);
         assert_eq!(parsed.performance.max_active_tabs, 5);
         assert_eq!(parsed.performance.hibernate_after_minutes, 3);
         assert_eq!(parsed.performance.scroll_speed, SCROLL_SPEED_DEFAULT);
         assert_eq!(parsed.appearance.theme, "dark");
+    }
+
+    #[test]
+    fn test_sidebar_ai_and_reminders_flags_deserialize() {
+        let parsed: Config = toml::from_str(
+            r#"
+            [sidebar]
+            show_ai = false
+            show_reminders = false
+            "#,
+        )
+        .expect("Failed to parse sidebar toggles");
+        assert!(!parsed.sidebar.show_ai);
+        assert!(!parsed.sidebar.show_reminders);
     }
 
     #[test]

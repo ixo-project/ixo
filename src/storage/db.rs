@@ -54,7 +54,18 @@ fn configure_and_init(conn: &Connection) -> rusqlite::Result<()> {
          CREATE TABLE IF NOT EXISTS bookmark_folders (
              seq  INTEGER PRIMARY KEY,
              path TEXT NOT NULL UNIQUE
-         );",
+         );
+
+         CREATE TABLE IF NOT EXISTS reminders (
+             id       INTEGER PRIMARY KEY AUTOINCREMENT,
+             title    TEXT NOT NULL,
+             due_at   INTEGER NOT NULL,
+             repeat   TEXT NOT NULL DEFAULT 'none',
+             done     INTEGER NOT NULL DEFAULT 0,
+             notified INTEGER NOT NULL DEFAULT 0,
+             tab_url  TEXT NOT NULL DEFAULT ''
+         );
+         CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(done, due_at);",
     )?;
     Ok(())
 }

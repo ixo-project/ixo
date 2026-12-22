@@ -1,6 +1,8 @@
+pub mod ai;
 pub mod download_scan;
 pub mod extensions;
 pub mod external_open;
+pub mod gcal;
 pub mod import;
 pub mod local_scan;
 pub mod navigation;

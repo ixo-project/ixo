@@ -3,6 +3,7 @@ pub mod db;
 pub mod downloads;
 pub mod history;
 pub mod passwords;
+pub mod reminders;
 pub mod session;
 pub mod site_prefs;
 pub mod vault;
@@ -14,6 +15,7 @@ pub use passwords::{
     generate_strong_password, hash_primary_password, normalize_origin, verify_primary_password,
     PasswordEntry, PasswordStore,
 };
+pub use reminders::{ReminderEntry, ReminderStore};
 pub use session::{SessionState, SessionTab};
 pub use site_prefs::{PermissionState, SitePermissionKind, SitePref, SitePrefsStore};
 
