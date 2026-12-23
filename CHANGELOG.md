@@ -7,6 +7,30 @@ same pull request that changes the version in `Cargo.toml`.
 Versions follow `major.minor.patch`: new features raise the minor number, fixes only raise the
 patch number.
 
+## [1.8.0] - 2026-12-23
+
+Cleaner Hybrid Sidebar + Topbar layout with a quick `Tools` popup, zero-bloat 1-click Video
+Downloader (`yt-dlp` bridge for YouTube, TikTok, Instagram Reels & more), true floating
+Sign-In / OAuth popup modals, and fixes for duplicate ghost `download.bin` entries, Save Password
+prompts, and BMP `.ico` / Startpage favicons — all with zero new dependencies and zero extra
+background RAM.
+
+### New
+
+- **Hybrid Sidebar & Topbar Redesign (`Tools` Popup):** Declutters the sidebar footer by grouping Bookmarks, History, Passwords, Downloads, Scratchpad, and Customize into a single 2-column `Tools` popup, while moving AI Assistant, Reminders, and Scratchpad into the topbar right area. Both options are toggleable anytime in `Settings → Appearance → Sidebar & Topbar Tools` or Customize Sidebar.
+- **Zero-Bloat Video Downloader (`yt-dlp` Bridge):** Shows a subtle dedicated video-download icon inside the address bar on YouTube/Shorts, TikTok, Instagram Reels/Posts, X, Reddit, Facebook, Vimeo, and Twitch with `1080p MP4`, `720p MP4`, and `Audio MP3` presets streamed straight into the Downloads drawer. Includes a 1-click managed `yt-dlp` installer (0 MB added to Ixo's installer) plus auto-detected OS install hints.
+- **True Floating Sign-In / OAuth Popups:** Renders native `window.open` sign-in popups (Google, GitHub, Discord, Colab, OAuth) in a centered floating modal on top of the active tab so the opener stays visible and awake (`window.opener` stays live), the tab bar stays uncluttered, and popups auto-close cleanly on `window.close()` while normal links continue opening as regular tabs.
+
+### Fixes & Improvements
+
+- **No More Duplicate Ghost `download.bin` Entries:** Ignores pre-mapping `on_download_updated` callbacks and suppresses CEF progress updates while Ixo Turbo Downloader is probing Range support, eliminating stuck `0 B/s · 0 B` `download.bin` ghost items alongside active Turbo downloads.
+- **Restored Save Password Prompts:** Re-added lightweight password capture for standard forms and multi-step SPA logins (such as Google Sign-In) with deduplication so already-saved logins don't re-prompt (respecting Private mode and `ask_save_passwords`).
+- **Crisp BMP `.ico` & Startpage Shortcut Favicons:** Added a pure-Rust BMP/DIB-in-ICO decoder (32/24/8/4/1-bit + AND mask transparency), homepage `<link rel="icon">` HTML fallback for unvisited Startpage shortcuts (`YouTube`, `Linear`, `Figma`, `Rust Docs`), and a 10-minute negative-cache TTL.
+
+### Contributors
+
+- [@ryhndastra](https://github.com/ryhndastra)
+
 ## [1.7.3] - 2026-12-23
 
 Sleeping tabs and the max active tabs limit now pick the right tabs: idle time counts from when

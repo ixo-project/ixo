@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.7.3</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
+  <strong>Status:</strong> <code>v1.8.0</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
 </p>
 
 <p align="center">
@@ -29,100 +29,26 @@
 
 ---
 
-## What's New in v1.7.3
+## What's New in v1.8.0
 
-- **Smarter Sleeping Tabs:** A tab's idle time now starts when you leave it, so the tab you were just reading no longer falls asleep first.
-- **Fairer Max Active Tabs:** Pinned, playing, kept-awake and never-hibernate tabs (such as WhatsApp) no longer use up slots of the limit, split view is never put to sleep, and lowering the limit applies right away.
+- **Hybrid Sidebar & Topbar (`Tools` Popup):** Groups secondary sidebar tools into a clean 2-column `Tools` popup and moves AI, Reminders, and Scratchpad into the topbar right area (fully toggleable in `Settings → Appearance`).
+- **Zero-Bloat Video Downloader (`yt-dlp` Bridge):** Subtle address-bar video download button on YouTube, TikTok, Instagram Reels, X, Reddit, and more with `1080p MP4` / `720p MP4` / `Audio MP3`, 1-click managed `yt-dlp` install, and live progress in the Downloads drawer.
+- **True Floating Sign-In / OAuth Popups:** Native sign-in popups now open as a centered floating modal keeping the opener tab awake underneath and auto-closing on `window.close()`, while normal links still open as regular tabs.
+- **Download, Password & Favicon Fixes:** Eliminates ghost `download.bin` entries during Turbo handoff, restores Save Password prompts (including multi-step SPA logins like Google Sign-In), and adds pure-Rust BMP `.ico` decoding + HTML `<link rel="icon">` fallback for Startpage shortcuts.
 
-## What's New in v1.7.2
+<details>
+<summary>Previous releases (v1.7.3 – v1.3.5)</summary>
 
-- **Native Wayland High-Refresh Detection (120–144Hz):** Queries `hyprctl`, `wlr-randr`, and `kscreen-doctor` before falling back to `xrandr` so pure Wayland setups (Hyprland, Sway, KDE Wayland) run at native 144Hz instead of 60Hz.
-- **Clearer Settings Error Toasts:** Error notifications in `ixo://settings` now use danger red styling with clean multi-line corners instead of inheriting the theme accent color.
+- **v1.7.3:** Smarter tab sleep (idle time starts when leaving a tab; pinned, audio, kept-awake, and never-hibernate tabs no longer consume `max_active_tabs` slots; split view never sleeps; limit changes apply immediately).
+- **v1.7.2:** Native Linux Wayland 120–144Hz detection (`hyprctl`, `wlr-randr`, `kscreen-doctor`) and clearer danger-red Settings error toasts.
+- **v1.7.1:** Reliable Ixo Turbo Downloader by default (real browser cookies including `HttpOnly`, `512 KB` threshold), concurrent download stability, universal Pause/Resume & Cancel, and transient Linux notifications.
+- **v1.7.0:** Opt-in Ixo AI Side Panel (BYOK & Local Ollama, 0 MB idle RAM), SQLite Reminders Drawer (Google Calendar PKCE sync, `ntfy.sh`, `.ics`), Smart Hibernation with fading `★` indicator, silent Windows updates, and Linux Wayland copy-button bridge.
+- **v1.6.0:** Private / Incognito windows (`Ctrl+Shift+N`) with dedicated wallpaper, 1-click bookmark import, per-site zoom memory, and Scroll & Trackpad Speed slider (`0.5×–2.0×`) + Wayland smoothstep scrolling.
+- **v1.5.0 – v1.5.3:** Download flight animation, Chrome Web Store `Add to Ixo`, ~15 MB delta `.ixopack` updates on Program Files & `.rpm`, honest Linux Task Manager memory, YouTube ad-slot backfill, and Windows maximize/restore + Linux zram fixes.
+- **v1.4.0 – v1.4.2:** Direct-typing low-latency input, ~15 MB `.ixopack` delta updates, trackpad swipe navigation, Chrome Web Store extension installer, Google Sign-In & OAuth popup fixes, and zero Google Safe Browsing / favicon pings.
+- **v1.3.5 – v1.3.6:** On-device phishing/malware site warnings, local antivirus download scanning (Defender / ClamAV / Gatekeeper), private DevTools pipe, Ed25519 signed updates, MPRIS identity, and DRM site handoff.
 
-## What's New in v1.7.1
-
-- **Reliable Ixo Turbo Downloader by Default:** Forwards real browser cookies (including `HttpOnly`) into Turbo probes & workers, lowers the Turbo threshold to `512 KB`, and adds `Accept-Ranges` + `HEAD` fallback probing.
-- **Concurrent Downloads & Universal Pause/Cancel:** Eliminates 2-file download stalls (session-unique IDs, `TID_UI` callback dispatch, concurrent segment throttling), adds Pause (`||`) / Resume (`▶`) to all downloads (Turbo + native CEF + Retry), and fixes Cancel on stalled/paused downloads.
-- **Linux Taskbar Badge Fix:** Marks `notify-send` toasts transient so KDE Plasma / GNOME no longer leave a stuck `1` badge on the taskbar icon after reading messages.
-
-## What's New in v1.7.0
-
-- **Ixo AI Side Panel (BYOK / Local Ollama):** Strictly opt-in native AI sidebar (0 MB idle RAM) supporting Gemini free tier, Local Ollama, Groq, OpenRouter, OpenAI, and DeepSeek with encrypted vault keys, multi-tab context, quick skills (`/tldr`, `/explain`, `/email`, `/translate`), right-click selection actions, and beginner 3-step setup guides.
-- **Local Reminders Drawer & Phone Sync:** Dedicated `Bell` drawer backed by SQLite with OS desktop notifications, startup Missed Reminders, optional 1-click Google Calendar Auto-Sync (OAuth 2.0 PKCE), `ntfy.sh` phone push, and `.ics` export.
-- **Smart Hibernation & Fading Star (`★`):** Protects active form/typing tabs (30-min grace, max 2 auto-tabs) while keeping `max_active_tabs = 3` and RAM identical, plus right-click `Keep Awake (Until Closed)`, `Never Hibernate <domain>`, and live hover sleep countdowns.
-- **Silent Windows Auto-Updates & Polish:** Zero-popup `/VERYSILENT` Windows in-app updates, stale updater cache recovery, reliable Windows external-link IPC & session restore, Linux Wayland/X11 web Copy button bridge, and phantom tab hover / resize edge fixes.
-
-## What's New in v1.6.0
-
-- **Private / Incognito Window (`Ctrl+Shift+N`):** Isolated in-memory private window with zero writes to history, session, closed tabs, downloads, or passwords, a subtle `Private` badge, and a clean dedicated Incognito Startpage with its own private-only wallpaper.
-- **1-Click Bookmark Import:** Auto-detects Chrome, Chromium, Brave, Edge, Vivaldi, Firefox, Zen, and LibreWolf profiles on demand (plus Netscape HTML files) in `Settings → Home & Startup` with automatic deduplication.
-- **Per-Site Zoom Memory:** Automatically saves and restores zoom levels per website across tab switches, reloads, and restarts.
-- **Scroll & Trackpad Speed Slider (`0.5×`–`2.0×`) & Smooth Wayland Scrolling:** Live scroll sensitivity tuning in `Settings → Tabs & Browsing`, plus responsive Linux Wayland trackpad scrolling across both webpages and native Iced pages.
-
-## What's New in v1.5.3
-
-- **Ixo Always Opens Its Window on Windows:** If Ixo was closed while maximized, it could start with no window at all and keep running in the background. The window now opens at its normal size and is maximized right after it appears.
-- **Snappier Ixo on Linux with zram:** Ixo moves its memory to swap only while it is in the background, so it no longer feels slow right after startup on Fedora and other systems that use zram.
-- **Small Updates for the .rpm:** Ixo installed from the .rpm (Fedora) now gets the ~17 MB update with one administrator prompt instead of the full 171 MB package.
-
-## What's New in v1.5.2
-
-- **YouTube Homepage Ad-Slot Backfill:** Blocked feed ads are stripped in JSON before layout runs, and removed slots above shelves like Shorts are backfilled with real videos so rows stay full without loosening ad blocking.
-- **Startpage Startup Trim & Linux zram Reclaim:** Trims idle working sets ~2 seconds after opening on the Startpage (skipped when restoring websites) and safely reclaims cold memory on Linux zram/swap.
-- **Extra Minimize-Restore Guard & Quiet Wayland Logs:** Hardens `0×0` viewport guards on restore-from-minimize and silences the Linux Wayland+Vulkan startup error.
-
-## What's New in v1.5.1
-
-- **Small Updates in Program Files:** Ixo installed for all users (in `C:\Program Files\Ixo`) downloaded the full 145 MB installer for every update. It now downloads the ~15 MB update and asks Windows once for administrator rights to install it, the same prompt the installer shows.
-- **Restore After Minimize:** On Windows, the page no longer sits squeezed in a corner after Ixo is minimized and opened again.
-
-## What's New in v1.5.0
-
-- **See Your Download Start:** When a download starts, the file's icon (with its type, such as PDF) pops up in the middle of the page, arcs over to the download button and turns into the progress ring, so it is clear the file is downloading.
-- **Add to Chrome Works in Ixo:** The Chrome Web Store's own `Add to Chrome` button closed Ixo on Linux. It now installs the extension through Ixo, the same way the `Add to Ixo` toolbar button does.
-- **Less Memory:** The camera and screen-capture service closes when no tab has used the camera, microphone or screen sharing for a minute, and Ixo's interface uses 24 to 32 MB less memory on computers with integrated or software graphics.
-- **Honest Memory on Linux:** Ixo's Task Manager on Linux no longer counts shared program files as memory, so its numbers match Windows and Chrome (Ixo Core about half of what 1.4.2 showed).
-
-## What's New in v1.4.2
-
-- **No More Typing Lag:** Typing in pages such as WhatsApp Web goes straight to the page instead of through Ixo's interface first, so letters appear without a delay, also on slower laptops.
-- **Ixo Always Opens:** A leftover from an Ixo that was closed by force (for example during an update) could make every new start close at once without a window. A new start now only hands over to a running Ixo that answers, and otherwise opens normally.
-- **Easier to Diagnose:** Ixo writes `ixo.log` and `chromium.log` in its data folder (`%LOCALAPPDATA%\ixo` on Windows), recording how far a start got and why Ixo closed, and shows a message instead of vanishing when it cannot start.
-- **Arch Linux (AUR):** Installs from the AUR no longer download the `.rpm`; Ixo shows the new version with the command to update it through your AUR helper.
-
-## What's New in v1.4.1
-
-- **Google Sign-In Works Again:** Google refused to sign in with "This browser or app may not be secure" because Chromium marked Ixo as a browser under automation (`navigator.webdriver` was true since 1.3.5). Ixo now reports itself like any normal browser.
-- **Sign-In Popups Stay Connected:** Popups opened by a page (Google Colab's `auth.authenticate_user()`, "Sign in with Google/GitHub/Microsoft") keep their link to the page that opened them and close themselves when done, so the page gets the result.
-- **Ixo as Publisher:** `ixo.exe` and the Setup program carry version details with Ixo as the company, and the installer is ready to be code-signed in CI.
-
-## What's New in v1.4.0
-
-- **Updates You Can See:** When a new version is found, Ixo shows a prompt with the version, its What's New notes and `Update now` / `Later` (Later hides it until the next start). The startup check retries after 30 seconds, 2 minutes and 5 minutes when the network is not ready yet (previously one failed check waited 15 minutes). A background download shows its progress in the toolbar (`Updating 42%`) and continues where it stopped if Ixo was closed or the connection dropped. Release builds now put the What's New notes into `latest.json`.
-- **Much Smaller Updates:** Windows (installer and portable) and Linux `.tar.gz` installs download a ~15 MB `.ixopack` with only Ixo's own files when every Chromium/CEF file already matches the release's per-file SHA-256 list, instead of the 151–214 MB full package. Files are unpacked and verified in a staging folder and swapped after Ixo exits, with backups and rollback; anything unusual falls back to the full package. `.deb`/`.rpm`, AppImage and macOS keep full updates.
-- **Trackpad Swipe Navigation:** Two-finger swipe right goes Back and swipe left goes Forward, with an arrow at the page edge. It only navigates when nothing under the pointer can scroll further that way, so wide tables, carousels and sideways-scrolling pages keep working. Pinch zoom and mouse wheel notches are ignored.
-- **Find and Add Chrome Extensions:** The Extensions page lists popular Chrome Web Store extensions with one-click `Add` and a search box, `Search Chrome Web Store` opens the store, and an `Add to Ixo` button appears on any extension's store page. `Open` shows an extension's popup or options page in a tab. Web Store packages are checked against the extension's own signature before they are installed.
-- **Load Unpacked No Longer Freezes Ixo:** The folder picker for `Load Unpacked (MV3)` and the other file pickers now open without freezing the window, and `manifest.json` is found one folder down.
-- **Nothing Sent to Google:** Chromium's built-in Google Safe Browsing is switched off in the profile (it reported finished downloads to `sb-ssl.google.com`), and the favicon fallback through `www.google.com/s2/favicons` is removed. Ixo's on-device site lists and local download check stay on.
-
-## What's New in v1.3.6
-
-- **Malware Check Without an API Key:** Finished downloads are checked on-device. Ixo flags programs disguised as documents or photos (double extensions like `foto.jpg.apk`, a `.pdf`/`.jpg` whose bytes are a Windows program or Android app, right-to-left filename tricks) and asks the installed antivirus for a verdict: Microsoft Defender (`MpCmdRun.exe`) on Windows, ClamAV (`clamdscan`, or `clamscan` for files that can carry code) on Linux. macOS files get the quarantine flag so Gatekeeper/XProtect check them on first open. Nothing leaves the machine; the VirusTotal key is optional.
-
-## What's New in v1.3.5
-
-- **Dangerous Site Warnings:** Phishing and malware sites from the Phishing URL Blocklist and URLhaus (the lists uBlock Origin offers) are stopped before they load, with a `Visit anyway` option. Matching happens on-device; no URL is sent anywhere.
-- **Malware Check for Downloads:** Finished downloads are hashed in the background. Program files (`.exe`, `.apk`, `.bat`, ...) get a caution label, and with your own VirusTotal API key (Settings > Privacy > Download Protection) the SHA-256 is looked up on VirusTotal and dangerous files open a warning with the threat name and a `Delete file` button. Only the hash leaves the machine.
-- **Private DevTools Connection:** Chromium's remote-debugging TCP port is replaced by `--remote-debugging-pipe`; the built-in DevTools panel connects through a token-protected loopback bridge. Set `IXO_CDP_PORT=1` to get the old port back for external tools.
-- **Signed Updates (opt-in for maintainers):** With the `IXO_UPDATE_PUBKEY` variable and `IXO_UPDATE_SIGNING_KEY` secret set (see `scripts/gen-update-signing-key.sh`), releases ship an Ed25519-signed `SHA256SUMS.txt` and the updater refuses unsigned or altered installers.
-- **Fullscreen Tab-Switch Fix:** Switching tabs with `Alt+1..9` (or any other way) while a video is fullscreen now exits that video's fullscreen and restores the topbar and sidebar.
-- **Ixo Identity in Media Controls:** Linux MPRIS media widgets (KDE, GNOME, Hyprland) show Ixo's name and icon instead of Chromium (`CHROME_DESKTOP=ixo.desktop` + rebranded CEF locale product name via `scripts/rebrand-cef-locales.py`).
-- **Open DRM Sites in Another Browser:** Netflix, Prime Video, Disney+ and similar sites show an `Open in Edge` button in the address bar (Safari on macOS, another installed browser on Linux) when Widevine playback isn't available in Ixo. The address bar's right-click menu can open any page there too.
-- **Fewer Background Wake-ups:** The per-tab JS heap poller re-measures hidden tabs every 60 s instead of every 15 s, so always-on apps like WhatsApp Web are not woken just to be measured.
-- **Memory Limits That Fit Your Laptop:** The per-tab JS heap limit scales with installed RAM (384 MB to 1 GB) instead of a fixed 320 MB, and process memory is sampled off the UI thread.
-- **Fewer Ad-Tracking APIs:** Topics, Protected Audience (FLEDGE), Attribution Reporting, Shared Storage and Private Aggregation are disabled; DNS over HTTPS changes apply live.
-- **Cross-Platform Fixes:** `Cmd` shortcuts on macOS (`Cmd+[` / `Cmd+]` for Back/Forward), AltGr typing on Windows non-US layouts, valid `file://` URLs for files opened from Explorer, atomic config writes, no lost logins on Linux when `XDG_DATA_HOME` is empty, cookie encryption through the desktop keyring on Linux, and DoH for ixo's own background requests.
-- **Includes all `v1.3.4` improvements:** HTML5 in-page drag-and-drop, public package manager distribution, safe idle reclaim and the built-in Ixo Task Manager (`Shift+Esc`).
+</details>
 
 > See [CHANGELOG.md](CHANGELOG.md) and [GitHub Releases](https://github.com/ixo-project/ixo/releases) for full version-by-version notes.
 

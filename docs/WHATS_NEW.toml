@@ -2,12 +2,20 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Sleeping tabs now pick the right tabs: idle time counts from when you leave a tab, and always-awake tabs no longer use up the max active tabs limit."
+tagline = "Cleaner Hybrid Sidebar + Tools popup, zero-bloat Video Downloader (TikTok / Instagram / YouTube), true floating Sign-In popups, and download, password & favicon fixes."
 
 [[new]]
-title = "Fairer Max Active Tabs"
-summary = "Pinned, playing, kept-awake and never-hibernate tabs (such as WhatsApp) no longer use up slots of the limit, split view is never slept, and lowering the limit applies right away."
+title = "Hybrid Sidebar & Topbar Tools Popup"
+summary = "Declutters the sidebar with a 2-column Tools popup and places AI, Reminders, and Scratchpad in the topbar right area — both toggleable in Settings -> Appearance."
+
+[[new]]
+title = "Zero-Bloat Video Downloader (yt-dlp Bridge)"
+summary = "Download 1080p MP4, 720p MP4, or Audio MP3 from YouTube, TikTok, Instagram Reels, and more right from the address bar with 1-click yt-dlp setup and 0 MB added bloat."
+
+[[new]]
+title = "True Floating Sign-In / OAuth Popups"
+summary = "Native sign-in popups now appear as a centered floating modal so the opener tab stays awake underneath and closes cleanly once login finishes."
 
 [[fixes]]
-title = "Idle Time Starts When You Leave a Tab"
-summary = "The tab you were just reading no longer falls asleep first: the hibernate timer and the max active tabs limit now count idle time from the moment you switch away."
+title = "No Ghost download.bin, Working Save Password & Crisp Favicons"
+summary = "Eliminates duplicate 0 B/s download.bin entries during Turbo handoff, restores Save Password prompts for standard and multi-step logins, and decodes BMP .ico + Startpage shortcut icons cleanly."
