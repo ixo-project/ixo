@@ -2,12 +2,12 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Native Linux Wayland 144Hz monitor detection (Hyprland, wlroots, KDE Plasma) and clearer Settings error toast styling."
+tagline = "Sleeping tabs now pick the right tabs: idle time counts from when you leave a tab, and always-awake tabs no longer use up the max active tabs limit."
 
 [[new]]
-title = "Native Linux Wayland High-Refresh Detection (120–144Hz)"
-summary = "Detects display refresh rates via hyprctl, wlr-randr, and kscreen-doctor before falling back to xrandr, enabling native 120–144Hz on Hyprland and pure Wayland sessions."
+title = "Fairer Max Active Tabs"
+summary = "Pinned, playing, kept-awake and never-hibernate tabs (such as WhatsApp) no longer use up slots of the limit, split view is never slept, and lowering the limit applies right away."
 
 [[fixes]]
-title = "Settings Error Toast Styling"
-summary = "Error messages in Settings (such as failed update checks) now display in danger red with clean rounded corners when wrapped instead of inheriting the theme accent pill."
+title = "Idle Time Starts When You Leave a Tab"
+summary = "The tab you were just reading no longer falls asleep first: the hibernate timer and the max active tabs limit now count idle time from the moment you switch away."
