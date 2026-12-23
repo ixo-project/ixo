@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.8.0</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
+  <strong>Status:</strong> <code>v1.8.1</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
 </p>
 
 <p align="center">
@@ -29,15 +29,15 @@
 
 ---
 
-## What's New in v1.8.0
+## What's New in v1.8.1
 
-- **Hybrid Sidebar & Topbar (`Tools` Popup):** Groups secondary sidebar tools into a clean 2-column `Tools` popup and moves AI, Reminders, and Scratchpad into the topbar right area (fully toggleable in `Settings → Appearance`).
-- **Zero-Bloat Video Downloader (`yt-dlp` Bridge):** Subtle address-bar video download button on YouTube, TikTok, Instagram Reels, X, Reddit, and more with `1080p MP4` / `720p MP4` / `Audio MP3`, 1-click managed `yt-dlp` install, and live progress in the Downloads drawer.
-- **True Floating Sign-In / OAuth Popups:** Native sign-in popups now open as a centered floating modal keeping the opener tab awake underneath and auto-closing on `window.close()`, while normal links still open as regular tabs.
-- **Download, Password & Favicon Fixes:** Eliminates ghost `download.bin` entries during Turbo handoff, restores Save Password prompts (including multi-step SPA logins like Google Sign-In), and adds pure-Rust BMP `.ico` decoding + HTML `<link rel="icon">` fallback for Startpage shortcuts.
+- **Arch Linux (AUR) Live Upgrade Restart Prompt:** Automatically detects when `paru` / `yay` / `pacman` upgrades `ixo-bin` on disk while Ixo is open, showing a native **`Restart now / Later`** popup that cleanly relaunches into the new version without losing your session.
+- **Includes all `v1.8.0` features:** Hybrid Sidebar + `Tools` popup, zero-bloat `yt-dlp` Video Downloader, true floating Sign-In / OAuth popups, and download/password/favicon fixes.
 
 <details>
-<summary>Previous releases (v1.7.3 – v1.3.5)</summary>
+<summary>Previous releases (v1.8.0 – v1.3.5)</summary>
+
+- **v1.8.0:** Hybrid Sidebar & Topbar (`Tools` popup), zero-bloat `yt-dlp` Video Downloader with 1-click setup, true floating Sign-In / OAuth popups, plus fixes for ghost `download.bin`, Save Password prompts, and BMP `.ico` / Startpage favicons.
 
 - **v1.7.3:** Smarter tab sleep (idle time starts when leaving a tab; pinned, audio, kept-awake, and never-hibernate tabs no longer consume `max_active_tabs` slots; split view never sleeps; limit changes apply immediately).
 - **v1.7.2:** Native Linux Wayland 120–144Hz detection (`hyprctl`, `wlr-randr`, `kscreen-doctor`) and clearer danger-red Settings error toasts.

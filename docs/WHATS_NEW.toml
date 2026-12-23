@@ -2,20 +2,12 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Cleaner Hybrid Sidebar + Tools popup, zero-bloat Video Downloader (TikTok / Instagram / YouTube), true floating Sign-In popups, and download, password & favicon fixes."
+tagline = "Instant Restart prompt on Arch Linux (AUR) after paru/yay upgrades while Ixo is open, plus all v1.8.0 highlights."
 
 [[new]]
-title = "Hybrid Sidebar & Topbar Tools Popup"
-summary = "Declutters the sidebar with a 2-column Tools popup and places AI, Reminders, and Scratchpad in the topbar right area — both toggleable in Settings -> Appearance."
-
-[[new]]
-title = "Zero-Bloat Video Downloader (yt-dlp Bridge)"
-summary = "Download 1080p MP4, 720p MP4, or Audio MP3 from YouTube, TikTok, Instagram Reels, and more right from the address bar with 1-click yt-dlp setup and 0 MB added bloat."
-
-[[new]]
-title = "True Floating Sign-In / OAuth Popups"
-summary = "Native sign-in popups now appear as a centered floating modal so the opener tab stays awake underneath and closes cleanly once login finishes."
+title = "Arch Linux (AUR) Live Upgrade Restart Prompt"
+summary = "Automatically detects when pacman, paru, or yay upgrades ixo-bin on disk while Ixo is running, showing a clean Restart now / Later popup to switch versions smoothly."
 
 [[fixes]]
-title = "No Ghost download.bin, Working Save Password & Crisp Favicons"
-summary = "Eliminates duplicate 0 B/s download.bin entries during Turbo handoff, restores Save Password prompts for standard and multi-step logins, and decodes BMP .ico + Startpage shortcut icons cleanly."
+title = "Seamless Session Relaunch on AUR Upgrades"
+summary = "Clicking Restart now cleanly saves your session and relaunches /usr/bin/ixo into the newly installed version, while Later keeps you working uninterrupted."

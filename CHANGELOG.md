@@ -7,6 +7,20 @@ same pull request that changes the version in `Cargo.toml`.
 Versions follow `major.minor.patch`: new features raise the minor number, fixes only raise the
 patch number.
 
+## [1.8.1] - 2026-12-23
+
+Automatic restart prompt on Arch Linux (AUR) when `paru` / `yay` / `pacman` upgrades `ixo-bin`
+while Ixo is open, plus cleaner CI builds without duplicate runs.
+
+### Fixes & Improvements
+
+- **Arch Linux (AUR) Live Upgrade Detection & Restart Prompt:** Detects when `pacman` / `paru` / `yay` installs a newer `ixo-bin` package on disk while Ixo is still running (checked on update checks and throttled on window focus with 0 MB idle RAM), displays the native **`Restart now / Later`** prompt, and cleanly relaunches `/usr/bin/ixo` into the new version with session restore when confirmed.
+- **CI Reliability:** Eliminated duplicate `main` CI runs on release tags, pinned macOS builds to `macos-15`, and added a stalled-runner retry watchdog.
+
+### Contributors
+
+- [@ryhndastra](https://github.com/ryhndastra)
+
 ## [1.8.0] - 2026-12-23
 
 Cleaner Hybrid Sidebar + Topbar layout with a quick `Tools` popup, zero-bloat 1-click Video
