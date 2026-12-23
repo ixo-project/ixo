@@ -2765,14 +2765,19 @@ impl IxoApp {
         if self.update_prompt_dismissed || !self.config.general.auto_check_updates {
             return None;
         }
-        let (version, notes, ready) = match &self.update_status {
-            UpdateStatus::Ready(p) => (p.version.clone(), &p.notes, true),
+        let (version, notes, ready, pkg_managed) = match &self.update_status {
+            UpdateStatus::Ready(p) => (
+                p.version.clone(),
+                &p.notes,
+                true,
+                p.install_kind.is_package_managed(),
+            ),
             // Without background downloads the prompt offers to download and install.
             UpdateStatus::Available(i)
                 if !self.config.general.auto_download_updates
                     && !i.install_kind.is_package_managed() =>
             {
-                (i.version.clone(), &i.notes, false)
+                (i.version.clone(), &i.notes, false, false)
             }
             _ => return None,
         };
@@ -2784,11 +2789,17 @@ impl IxoApp {
         };
         let current = env!("CARGO_PKG_VERSION");
         let mut body = column![
-            text(format!("Ixo v{version} is available"))
-                .size(17)
-                .font(medium)
-                .color(p.text),
-            text(if ready {
+            text(if pkg_managed {
+                format!("Ixo v{version} is installed")
+            } else {
+                format!("Ixo v{version} is available")
+            })
+            .size(17)
+            .font(medium)
+            .color(p.text),
+            text(if pkg_managed {
+                format!("You are running v{current}. Restart Ixo to switch to the updated version.")
+            } else if ready {
                 format!("You have v{current}. The update is downloaded and verified.")
             } else {
                 format!("You have v{current}.")
@@ -2831,7 +2842,11 @@ impl IxoApp {
                     },
                     ..button::Style::default()
                 }),
-            button(text("Update now").size(12.5).color(Color::BLACK))
+            button(
+                text(if pkg_managed { "Restart now" } else { "Update now" })
+                    .size(12.5)
+                    .color(Color::BLACK),
+            )
                 .on_press(Message::UpdaterPromptUpdateNow)
                 .padding([7, 18])
                 .style(move |_, status| Self::themed_accent_btn_style(accent, status, 999.0)),

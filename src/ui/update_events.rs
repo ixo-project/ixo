@@ -263,6 +263,15 @@ impl IxoApp {
                 self.last_activity_at = Instant::now();
                 if let Event::Window(window::Event::Focused | window::Event::Unfocused) = ev {
                     let focused = matches!(ev, Event::Window(window::Event::Focused));
+                    if focused
+                        && !matches!(
+                            self.update_status,
+                            crate::browser::updater::UpdateStatus::Ready(_)
+                                | crate::browser::updater::UpdateStatus::Applying { .. }
+                        )
+                    {
+                        crate::browser::updater::spawn_pacman_disk_check(self.updater_tx.clone());
+                    }
                     let active = self.tabs.active_tab().and_then(|t| t.webview.as_ref());
                     let split = self
                         .split_tab_id

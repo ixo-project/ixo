@@ -472,3 +472,5 @@
 ### Phase 34: True Floating Sign-In / OAuth Popups
 - [x] **34.1 — Render Native Popups (`PopupOpened`) as Floating Modal (`src/ui/app.rs`, `src/ui/overlays.rs`, `src/engine/mod.rs`)**
   - [x] Route native `window.open` / sign-in popups (`PopupOpened`) into the floating modal overlay (keeping the opener tab visible & awake underneath so `window.opener` and Google One Tap / OAuth work cleanly without cluttering the tab bar or consuming `max_active_tabs`), auto-closing on `PageClosedTab` (`window.close()`), while normal links still open as regular tabs
+- [x] **34.2 — Arch Linux (AUR) On-Disk Upgrade Detection & Restart Prompt (`src/browser/updater.rs`, `src/ui/panels.rs`, `src/ui/update_events.rs`)**
+  - [x] Detect when `pacman`/`paru`/`yay` upgrades `ixo-bin` on disk while Ixo is open (checked during update checks and throttled on window focus), showing the native `Restart now / Later` popup and cleanly relaunching `/usr/bin/ixo` when confirmed

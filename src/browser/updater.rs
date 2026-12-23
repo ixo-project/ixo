@@ -1212,6 +1212,13 @@ pub fn spawn_check_thread(
 
             match check_for_update() {
                 Ok(None) => {
+                    if let Some(installed_ver) = detect_pacman_upgraded_version() {
+                        let _ = tx.send(UpdaterEvent::Ready(build_pacman_ready_update(
+                            installed_ver,
+                            None,
+                        )));
+                        return;
+                    }
                     if cached.is_some() {
                         clear_cached_ready_update();
                     }
@@ -1219,6 +1226,15 @@ pub fn spawn_check_thread(
                     let _ = tx.send(UpdaterEvent::UpToDate { checked_at });
                 }
                 Ok(Some(info)) => {
+                    if info.install_kind == InstallKind::LinuxPacman {
+                        if let Some(installed_ver) = detect_pacman_upgraded_version() {
+                            let _ = tx.send(UpdaterEvent::Ready(build_pacman_ready_update(
+                                installed_ver,
+                                Some(&info),
+                            )));
+                            return;
+                        }
+                    }
                     if let Some(ready) = cached {
                         if cached_update_is_current(&ready.version, &info.version) {
                             let _ = tx.send(UpdaterEvent::Ready(ready));
@@ -1277,6 +1293,11 @@ pub fn spawn_download_thread(info: UpdateInfo, tx: mpsc::Sender<UpdaterEvent>) {
 /// Returns `Ok(true)` when Ixo should exit immediately so the updater can swap files and relaunch,
 /// or `Ok(false)` when a manual file manager/installer window was opened without requiring exit.
 pub fn launch_ready_update(pending: &PendingUpdate) -> Result<bool, String> {
+    #[cfg(target_os = "linux")]
+    if pending.install_kind == InstallKind::LinuxPacman {
+        return relaunch_pacman_install();
+    }
+
     let dir = updates_dir();
     if !pending.file_path.starts_with(&dir) || !pending.file_path.is_file() {
         return Err("Downloaded update file is missing; please download again.".into());
@@ -1313,6 +1334,135 @@ pub fn launch_ready_update(pending: &PendingUpdate) -> Result<bool, String> {
     {
         Err("Auto-update apply is not supported on this platform".into())
     }
+}
+
+/// Parses `pacman -Q <pkg>` output (e.g. `"ixo-bin 1.8.1-1"`) into `"1.8.1"`.
+fn parse_pacman_version(stdout: &str) -> Option<String> {
+    let raw_ver = stdout.split_whitespace().nth(1)?;
+    let no_epoch = raw_ver.rsplit(':').next().unwrap_or(raw_ver);
+    let base = no_epoch.split('-').next().unwrap_or(no_epoch).trim();
+    if SemVer::parse(base).is_some() {
+        Some(base.to_string())
+    } else {
+        None
+    }
+}
+
+/// Returns the newer installed version if `pacman` upgraded `ixo-bin` on disk while this process
+/// was running. Always `None` on non-Linux or non-AUR installs.
+pub fn detect_pacman_upgraded_version() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        if detect_install_kind() != InstallKind::LinuxPacman {
+            return None;
+        }
+        let current = SemVer::parse(CURRENT_VERSION)?;
+        let mut pkg_name = "ixo-bin".to_string();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Ok(out) = Command::new("pacman")
+                .args(["-Qqo", &exe.to_string_lossy()])
+                .output()
+            {
+                if out.status.success() {
+                    let owned = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !owned.is_empty() {
+                        pkg_name = owned;
+                    }
+                }
+            }
+        }
+        let out = Command::new("pacman").args(["-Q", &pkg_name]).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let installed = parse_pacman_version(&String::from_utf8_lossy(&out.stdout))?;
+        let installed_sv = SemVer::parse(&installed)?;
+        if installed_sv > current {
+            return Some(installed);
+        }
+        None
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+fn build_pacman_ready_update(version: String, info: Option<&UpdateInfo>) -> PendingUpdate {
+    PendingUpdate {
+        version: version.clone(),
+        tag: format!("v{version}"),
+        release_url: info
+            .map(|i| i.release_url.clone())
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| DEFAULT_RELEASES_PAGE.to_string()),
+        file_path: PathBuf::new(),
+        sha256: String::new(),
+        install_kind: InstallKind::LinuxPacman,
+        notes: info.map(|i| i.notes.clone()).unwrap_or_default(),
+        delta_stage: None,
+        delta_files: Vec::new(),
+    }
+}
+
+/// Lightweight focus-triggered check for Arch AUR installs (throttled to once every 5s,
+/// complete no-op on non-AUR / Windows / macOS).
+pub fn spawn_pacman_disk_check(tx: mpsc::Sender<UpdaterEvent>) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static LAST_CHECK_SECS: AtomicU64 = AtomicU64::new(0);
+        if detect_install_kind() != InstallKind::LinuxPacman {
+            return;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let prev = LAST_CHECK_SECS.load(Ordering::Relaxed);
+        if now.saturating_sub(prev) < 5 {
+            return;
+        }
+        if LAST_CHECK_SECS
+            .compare_exchange(prev, now, Ordering::SeqCst, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        std::thread::Builder::new()
+            .name("ixo-pacman-check".into())
+            .spawn(move || {
+                if let Some(ver) = detect_pacman_upgraded_version() {
+                    let _ = tx.send(UpdaterEvent::Ready(build_pacman_ready_update(ver, None)));
+                }
+            })
+            .ok();
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = tx;
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn relaunch_pacman_install() -> Result<bool, String> {
+    let bin = if Path::new("/usr/bin/ixo").is_file() {
+        "/usr/bin/ixo".to_string()
+    } else {
+        std::env::current_exe()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| "ixo".to_string())
+    };
+    let quoted = bin.replace('\'', "'\\''");
+    let script = format!("sleep 0.8; nohup '{quoted}' >/dev/null 2>&1 &");
+    Command::new("sh")
+        .args(["-c", &script])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Failed to relaunch Ixo: {e}"))?;
+    Ok(true)
 }
 
 /// Seconds to wait before the next background update check. Failed checks (no network yet
@@ -2211,6 +2361,9 @@ mod tests {
         assert!(kind.is_package_managed());
         assert!(!supports_delta(kind));
         assert!(kind.manual_update_hint().unwrap().contains("yay"));
+        assert_eq!(parse_pacman_version("ixo-bin 1.8.1-1\n").as_deref(), Some("1.8.1"));
+        assert_eq!(parse_pacman_version("ixo-bin 1:1.9.0-2").as_deref(), Some("1.9.0"));
+        assert_eq!(parse_pacman_version("invalid"), None);
         let info = UpdateInfo {
             version: "9.9.9".into(),
             tag: "v9.9.9".into(),
