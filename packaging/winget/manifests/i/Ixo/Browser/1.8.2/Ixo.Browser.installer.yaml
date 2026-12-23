@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+PackageIdentifier: Ixo.Browser
+PackageVersion: 1.8.2
+Platform:
+  - Windows.Desktop
+MinimumOSVersion: 10.0.17763.0
+InstallerType: inno
+Scope: user
+UpgradeBehavior: install
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/ixo-project/ixo/releases/download/v1.8.2/Ixo-Setup-1.8.2-x64.exe
+    InstallerSha256: 07CD2E1934DFD5CD0D80AF1BF3DB815750064B19F80C254A24CC715BE5A4F0CB
+ManifestType: installer
+ManifestVersion: 1.6.0
