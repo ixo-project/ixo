@@ -942,11 +942,105 @@ impl IxoApp {
                 self.workspace_popover_open = false;
                 self.workspace_menu_open = false;
                 self.cmd_palette_open = false;
+                self.tools_popover_open = false;
                 self.eco_popover_open = next;
                 if next {
                     self.cached_process_ram_bytes = crate::engine::process_tree_memory_bytes();
                 }
                 Task::none()
+            }
+            Message::ToggleToolsPopover => {
+                let next = !self.tools_popover_open;
+                self.app_menu_open = false;
+                self.workspace_popover_open = false;
+                self.workspace_menu_open = false;
+                self.cmd_palette_open = false;
+                self.eco_popover_open = false;
+                self.video_dl_popover_open = false;
+                self.tools_popover_open = next;
+                Task::none()
+            }
+            Message::ToggleVideoDownloadPopover => {
+                let next = !self.video_dl_popover_open;
+                self.app_menu_open = false;
+                self.workspace_popover_open = false;
+                self.workspace_menu_open = false;
+                self.cmd_palette_open = false;
+                self.eco_popover_open = false;
+                self.tools_popover_open = false;
+                self.video_dl_status = None;
+                self.video_dl_popover_open = next;
+                if next {
+                    self.video_dl_has_ytdlp = Some(
+                        crate::browser::video_download::find_yt_dlp().is_some(),
+                    );
+                }
+                Task::none()
+            }
+            Message::StartVideoDownload(quality) => {
+                if let Some(tab) = self.tabs.active_tab() {
+                    let url = tab.url.clone();
+                    if let Some(site) = crate::browser::video_download::detect_video_site(&url) {
+                        let dest_dir = crate::storage::effective_downloads_dir();
+                        match crate::browser::video_download::start_video_download(
+                            url,
+                            site,
+                            quality,
+                            dest_dir,
+                            self.engine_tx.clone(),
+                        ) {
+                            Ok(_) => {
+                                self.video_dl_popover_open = false;
+                                self.video_dl_status = None;
+                                self.downloads_popover_open = true;
+                                self.dl_pop_anim = Some((Instant::now(), true));
+                            }
+                            Err(err) => {
+                                self.video_dl_has_ytdlp = Some(false);
+                                self.video_dl_status = Some((true, err));
+                            }
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::InstallYtDlp => {
+                if self.video_dl_installing {
+                    return Ok(Task::none());
+                }
+                self.video_dl_installing = true;
+                self.video_dl_status =
+                    Some((false, "Downloading official yt-dlp binary…".to_string()));
+                let (tx, rx) = iced::futures::channel::oneshot::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(crate::browser::video_download::install_yt_dlp_managed());
+                });
+                Task::perform(
+                    async move {
+                        rx.await
+                            .unwrap_or_else(|_| Err("Installer thread terminated.".to_string()))
+                    },
+                    Message::YtDlpInstallFinished,
+                )
+            }
+            Message::YtDlpInstallFinished(res) => {
+                self.video_dl_installing = false;
+                match res {
+                    Ok(()) => {
+                        self.video_dl_has_ytdlp = Some(true);
+                        self.video_dl_status = Some((false, "yt-dlp installed! Pick a quality above.".to_string()));
+                    }
+                    Err(err) => {
+                        self.video_dl_has_ytdlp = Some(false);
+                        self.video_dl_status = Some((true, err));
+                    }
+                }
+                Task::none()
+            }
+            Message::CopyVideoInstallHint => {
+                let hint = crate::browser::video_download::install_hint();
+                self.video_dl_status = Some((false, "Copied install command to clipboard.".to_string()));
+                iced::clipboard::write(hint.to_string())
             }
             Message::FreeRamNow => {
                 let before = crate::engine::process_tree_memory_bytes();
@@ -1754,6 +1848,7 @@ impl IxoApp {
                 Task::none()
             }
             Message::CancelDownload(id) => {
+                crate::browser::video_download::cancel_video_download(id);
                 crate::engine::cancel_download(id, Some(self.engine_tx.clone()));
                 self.downloads.mark_canceled(id);
                 Task::none()

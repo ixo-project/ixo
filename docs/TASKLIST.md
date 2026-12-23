@@ -446,3 +446,29 @@
   - [x] Detect display refresh rate via `hyprctl monitors -j`, `wlr-randr`, and `kscreen-doctor -o` before falling back to `xrandr --current` so Hyprland/Wayland sessions without XWayland report 144Hz instead of 60Hz
 - [x] **31.2 — Settings Error Toast Styling (`src/ui/settings_view.rs`)**
   - [x] Render error toasts (`Update error:`, `Failed...`, etc.) in red danger tone with clean rounded corners (`12px` when wrapped) instead of the theme accent pill
+
+---
+
+### Phase 32: Post-`v1.7.2` Bugfixes & UX Polish
+- [x] **32.1 — Duplicate Ghost `download.bin` Entry During Turbo Handoff (`src/engine/mod.rs`)**
+  - [x] Ignore `on_download_updated` callbacks for unmapped `cef_dl_id` values before `on_before_download` allocates `ui_dl_id`, eliminating stuck `0 B/s · 0 B` `download.bin` ghost entries alongside active Turbo downloads
+- [x] **32.2 — Restore Save Password Capture Script (`src/engine/mod.rs`)**
+  - [x] Re-add lightweight JS capture for `input[type="password"]` + form submit / SPA multi-step logins (e.g. Google Sign-In) emitting `__IXO_PW__:` to the existing `OfferSavePassword` handler (respecting Private mode and `ask_save_passwords`)
+- [x] **32.3 — Favicon Decoding & Startpage Shortcut Fallback (`src/ui/favicon_cache.rs`)**
+  - [x] Support classic BMP/DIB-encoded `.ico` files (pure Rust, zero new crates) instead of dropping them silently, parse `<link rel="icon">` via `page_icon::pick_icon_href()` for unvisited Startpage shortcuts (`YouTube`, `Linear`, `Figma`, `Rust Docs`), and add a negative-cache TTL to avoid repeated failing `curl` retries
+
+---
+
+### Phase 33: Sidebar Declutter (Hybrid Topbar + Tools Popup) & Opt-In Video Downloader
+- [x] **33.1 — Sidebar Redesign: Hybrid Topbar + `Tools` Popup (`src/ui/chrome.rs`, `src/ui/overlays.rs`, `src/ui/settings_view.rs`, `src/config.rs`)**
+  - [x] Keep sidebar bottom minimal (essential icons + `Tools` popup button grouping `Bookmarks`, `History`, `Passwords`, `Downloads`, `Scratchpad`, `Customize Sidebar`)
+  - [x] Allow moving frequently used utilities (`AI`, `Reminders`, `Scratchpad`) to the topbar right area with configurable visibility toggles in `Settings -> Sidebar` / Customize Sidebar (Hybrid Option B + C)
+- [x] **33.2 — Zero-Bloat Video Downloader (`yt-dlp` Bridge) (`src/browser/`, `src/ui/`)**
+  - [x] Detect supported video pages (TikTok, Instagram Reels, YouTube, etc.) and show an opt-in **"Download Video"** action (address bar / context menu / `Ctrl+K`) with quality picker (`1080p` / `720p` / `Audio MP3`)
+  - [x] Shell out to OS-installed `yt-dlp` (0 MB binary bloat, 0 new crates, 0 MB idle RAM) with live progress routed into the existing Downloads drawer and a helpful 1-click install hint if `yt-dlp` is missing
+
+---
+
+### Phase 34: True Floating Sign-In / OAuth Popups
+- [x] **34.1 — Render Native Popups (`PopupOpened`) as Floating Modal (`src/ui/app.rs`, `src/ui/overlays.rs`, `src/engine/mod.rs`)**
+  - [x] Route native `window.open` / sign-in popups (`PopupOpened`) into the floating modal overlay (keeping the opener tab visible & awake underneath so `window.opener` and Google One Tap / OAuth work cleanly without cluttering the tab bar or consuming `max_active_tabs`), auto-closing on `PageClosedTab` (`window.close()`), while normal links still open as regular tabs

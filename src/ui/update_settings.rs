@@ -807,6 +807,19 @@ impl IxoApp {
                 let _ = self.config.save();
                 Task::none()
             }
+            Message::SettingSidebarCompactTools(v) => {
+                self.config.sidebar.compact_tools_menu = v;
+                if !v {
+                    self.tools_popover_open = false;
+                }
+                let _ = self.config.save();
+                Task::none()
+            }
+            Message::SettingSidebarUtilitiesInTopbar(v) => {
+                self.config.sidebar.utilities_in_topbar = v;
+                let _ = self.config.save();
+                Task::none()
+            }
             Message::SettingMinFontSize(sz) => {
                 let clamped = sz.clamp(8, 28);
                 self.config.appearance.min_font_size = clamped;

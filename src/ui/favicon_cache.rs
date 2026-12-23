@@ -2,10 +2,13 @@ use crate::ipc::{CurlDoh, NoConsole};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use iced::widget::image;
 
 static IN_FLIGHT: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static FAILED_HOSTS: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+const NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(600);
 
 pub fn extract_host(url: &str) -> Option<String> {
     let trimmed = url.trim();
@@ -67,10 +70,6 @@ pub fn is_valid_raster_image(bytes: &[u8]) -> bool {
     if bytes.starts_with(b"RIFF") && bytes.len() >= 12 && &bytes[8..12] == b"WEBP" {
         return true;
     }
-    // ICO
-    if bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
-        return true;
-    }
     false
 }
 
@@ -104,11 +103,162 @@ fn file_signature(path: &std::path::Path) -> Option<u64> {
     Some(meta.len() ^ mtime.rotate_left(17))
 }
 
-fn extract_embedded_png_from_ico(bytes: &[u8]) -> Option<Vec<u8>> {
+fn decode_dib_ico_entry_to_png(entry: &[u8], fallback_w: u32, fallback_h: u32) -> Option<Vec<u8>> {
+    if entry.len() < 40 {
+        return None;
+    }
+    let header_size = u32::from_le_bytes(entry[0..4].try_into().ok()?) as usize;
+    if header_size < 40 || header_size > entry.len() {
+        return None;
+    }
+    let raw_w = i32::from_le_bytes(entry[4..8].try_into().ok()?);
+    let raw_h = i32::from_le_bytes(entry[8..12].try_into().ok()?);
+    let bpp = u16::from_le_bytes(entry[14..16].try_into().ok()?);
+    let compression = u32::from_le_bytes(entry[16..20].try_into().ok()?);
+    let colors_used = u32::from_le_bytes(entry[32..36].try_into().ok()?) as usize;
+    if compression != 0 {
+        return None;
+    }
+    let w = if raw_w > 0 { raw_w as u32 } else { fallback_w };
+    let top_down = raw_h < 0;
+    let abs_h = raw_h.unsigned_abs();
+    let h = if abs_h >= 2 { abs_h / 2 } else { fallback_h };
+    if w == 0 || h == 0 || w > 512 || h > 512 {
+        return None;
+    }
+
+    let palette_entries = match bpp {
+        1 | 4 | 8 => {
+            if colors_used > 0 {
+                colors_used.min(256)
+            } else {
+                1usize << bpp
+            }
+        }
+        24 | 32 => colors_used.min(256),
+        _ => return None,
+    };
+    let palette_bytes = palette_entries * 4;
+    let xor_offset = header_size.checked_add(palette_bytes)?;
+    let xor_stride = (((w as usize) * (bpp as usize) + 31) / 32) * 4;
+    let xor_len = xor_stride.checked_mul(h as usize)?;
+    let and_offset = xor_offset.checked_add(xor_len)?;
+    if and_offset > entry.len() {
+        return None;
+    }
+    let palette = &entry[header_size..xor_offset];
+    let xor_data = &entry[xor_offset..and_offset];
+    let and_stride = (((w as usize) + 31) / 32) * 4;
+    let has_and_mask = and_offset
+        .checked_add(and_stride.checked_mul(h as usize)?)
+        .map_or(false, |end| end <= entry.len());
+    let and_data = if has_and_mask { &entry[and_offset..] } else { &[] };
+
+    let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+    let mut any_nonzero_alpha = false;
+    for y in 0..(h as usize) {
+        let src_row = if top_down { y } else { (h as usize) - 1 - y };
+        let row_slice = &xor_data[src_row * xor_stride..(src_row + 1) * xor_stride];
+        for x in 0..(w as usize) {
+            let (r, g, b, mut a) = match bpp {
+                32 => {
+                    let i = x * 4;
+                    let a_val = row_slice[i + 3];
+                    if a_val != 0 {
+                        any_nonzero_alpha = true;
+                    }
+                    (row_slice[i + 2], row_slice[i + 1], row_slice[i], a_val)
+                }
+                24 => {
+                    let i = x * 3;
+                    (row_slice[i + 2], row_slice[i + 1], row_slice[i], 255)
+                }
+                8 => {
+                    let idx = (row_slice[x] as usize).min(palette_entries.saturating_sub(1)) * 4;
+                    (palette[idx + 2], palette[idx + 1], palette[idx], 255)
+                }
+                4 => {
+                    let byte = row_slice[x / 2];
+                    let nib = if x % 2 == 0 { byte >> 4 } else { byte & 0x0f } as usize;
+                    let idx = nib.min(palette_entries.saturating_sub(1)) * 4;
+                    (palette[idx + 2], palette[idx + 1], palette[idx], 255)
+                }
+                1 => {
+                    let bit = ((row_slice[x / 8] >> (7 - (x % 8))) & 1) as usize;
+                    let idx = bit.min(palette_entries.saturating_sub(1)) * 4;
+                    (palette[idx + 2], palette[idx + 1], palette[idx], 255)
+                }
+                _ => return None,
+            };
+            if bpp != 32 && has_and_mask {
+                let mask_byte = and_data[src_row * and_stride + (x / 8)];
+                if ((mask_byte >> (7 - (x % 8))) & 1) != 0 {
+                    a = 0;
+                }
+            }
+            let dst = (y * (w as usize) + x) * 4;
+            rgba[dst] = r;
+            rgba[dst + 1] = g;
+            rgba[dst + 2] = b;
+            rgba[dst + 3] = a;
+        }
+    }
+
+    // Legacy 32-bit ICOs sometimes leave alpha=0 everywhere and rely on the AND mask.
+    if bpp == 32 && !any_nonzero_alpha {
+        for y in 0..(h as usize) {
+            let src_row = if top_down { y } else { (h as usize) - 1 - y };
+            for x in 0..(w as usize) {
+                let transparent = has_and_mask
+                    && ((and_data[src_row * and_stride + (x / 8)] >> (7 - (x % 8))) & 1) != 0;
+                rgba[(y * (w as usize) + x) * 4 + 3] = if transparent { 0 } else { 255 };
+            }
+        }
+    }
+
+    let img = ::image::RgbaImage::from_raw(w, h, rgba)?;
+    let mut out = Vec::new();
+    ::image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::io::Cursor::new(&mut out), ::image::ImageOutputFormat::Png)
+        .ok()?;
+    Some(out)
+}
+
+fn decode_ico_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
     if !bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]) || bytes.len() < 22 {
         return None;
     }
     const PNG_SIG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    let count = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+    let mut entries: Vec<(u32, u32, u16, usize, usize)> = Vec::new();
+    for i in 0..count.min(32) {
+        let base = 6 + i * 16;
+        if base + 16 > bytes.len() {
+            break;
+        }
+        let w = if bytes[base] == 0 { 256 } else { bytes[base] as u32 };
+        let h = if bytes[base + 1] == 0 { 256 } else { bytes[base + 1] as u32 };
+        let bpp = u16::from_le_bytes([bytes[base + 6], bytes[base + 7]]);
+        let size = u32::from_le_bytes(bytes[base + 8..base + 12].try_into().ok()?) as usize;
+        let offset = u32::from_le_bytes(bytes[base + 12..base + 16].try_into().ok()?) as usize;
+        if size > 0 && offset.checked_add(size).map_or(false, |end| end <= bytes.len()) {
+            entries.push((w, h, bpp, offset, size));
+        }
+    }
+    // Prefer icons closest to 32..=64px with highest bit depth.
+    entries.sort_by_key(|&(w, _, bpp, _, _)| {
+        let size_penalty = if w >= 32 { (w as i32 - 48).abs() } else { 100 + (32 - w as i32) };
+        (size_penalty, std::cmp::Reverse(bpp))
+    });
+    for (w, h, _, offset, size) in entries {
+        let slice = &bytes[offset..offset + size];
+        if slice.starts_with(PNG_SIG) {
+            return Some(slice.to_vec());
+        }
+        if let Some(png) = decode_dib_ico_entry_to_png(slice, w, h) {
+            return Some(png);
+        }
+    }
     if let Some(pos) = bytes.windows(PNG_SIG.len()).position(|w| w == PNG_SIG) {
         return Some(bytes[pos..].to_vec());
     }
@@ -128,10 +278,10 @@ fn decode_or_rasterize_favicon(bytes: &[u8]) -> Option<Vec<u8>> {
     if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
         return reencode_webp_as_png(bytes);
     }
-    if let Some(png) = extract_embedded_png_from_ico(bytes) {
-        return Some(png);
+    if bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
+        return decode_ico_to_png(bytes);
     }
-    if is_valid_raster_image(bytes) && !bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
+    if is_valid_raster_image(bytes) {
         return Some(bytes.to_vec());
     }
     // Support SVG favicons by rasterizing to 64x64 PNG via resvg
@@ -216,8 +366,12 @@ impl FaviconCache {
             if host == "duckduckgo.com" || host.ends_with(".duckduckgo.com") {
                 return;
             }
-            // Evict any previous fallback handle so the real site favicon replaces it
+            // Evict any previous fallback handle and clear negative cache so the real favicon wins.
             self.handles.remove(&host);
+            if let Ok(mut failed) = FAILED_HOSTS.get_or_init(|| Mutex::new(HashMap::new())).lock() {
+                failed.remove(&host);
+                failed.remove(&format!("explicit:{}", host));
+            }
             if icon_url.starts_with("data:image/") {
                 if let Some(valid_bytes) = decode_data_image_url(icon_url) {
                     let dest = cache_path_for_host(&host);
@@ -256,11 +410,21 @@ impl FaviconCache {
     }
 
     fn request_download(&self, host: &str, explicit_url: Option<String>) {
-        let flight_key = if explicit_url.is_some() {
+        let is_explicit = explicit_url.is_some();
+        let flight_key = if is_explicit {
             format!("explicit:{}", host)
         } else {
             host.to_string()
         };
+        if !is_explicit {
+            if let Ok(failed) = FAILED_HOSTS.get_or_init(|| Mutex::new(HashMap::new())).lock() {
+                if let Some(&at) = failed.get(&flight_key) {
+                    if at.elapsed() < NEGATIVE_CACHE_TTL {
+                        return;
+                    }
+                }
+            }
+        }
         let set = IN_FLIGHT.get_or_init(|| Mutex::new(HashSet::new()));
         if let Ok(mut guard) = set.lock() {
             if !guard.insert(flight_key.clone()) {
@@ -270,6 +434,36 @@ impl FaviconCache {
         let host_owned = host.to_string();
         let dest = cache_path_for_host(host);
         std::thread::spawn(move || {
+            let referer = format!("https://{}/", host_owned);
+            let ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
+            let fetch_url = |target: &str| -> Option<Vec<u8>> {
+                let out = std::process::Command::new("curl")
+                    .args(["-fsSL", "--max-time", "5", "-e", &referer, "-A", ua, target])
+                    .with_doh()
+                    .no_console()
+                    .output()
+                    .ok()?;
+                if out.status.success() {
+                    Some(out.stdout)
+                } else {
+                    None
+                }
+            };
+            let try_save_icon = |target: &str| -> bool {
+                let Some(raw) = fetch_url(target) else {
+                    return false;
+                };
+                let Some(valid_bytes) = decode_or_rasterize_favicon(&raw) else {
+                    return false;
+                };
+                let tmp = dest.with_extension("png.tmp");
+                if std::fs::write(&tmp, &valid_bytes).is_ok() {
+                    let _ = std::fs::rename(&tmp, &dest);
+                    return true;
+                }
+                false
+            };
+
             let mut candidates = Vec::new();
             if host_owned == "github.com" || host_owned.ends_with(".github.com") {
                 candidates.push("https://github.githubassets.com/favicons/favicon-dark.png".to_string());
@@ -277,39 +471,60 @@ impl FaviconCache {
             if let Some(u) = explicit_url {
                 candidates.push(u);
             }
-            // Only the site's own icons. (Google's favicon service was a fallback here; it told
-            // Google which sites were open, so it was removed. Tiles without an icon show
-            // their letter.)
+            // Only the site's own icons (no third-party favicon proxy).
             candidates.push(format!("https://{}/favicon.png", host_owned));
             candidates.push(format!("https://{}/favicon.ico", host_owned));
             candidates.push(format!("https://{}/apple-touch-icon.png", host_owned));
-            let referer = format!("https://{}/", host_owned);
+
+            let mut saved = false;
             for target in candidates {
-                let Ok(out) = std::process::Command::new("curl")
+                if try_save_icon(&target) {
+                    saved = true;
+                    break;
+                }
+            }
+
+            // Fallback: inspect homepage HTML <link rel="icon"> for unvisited Startpage shortcuts
+            // whose icons live on a CDN or custom path (e.g. Linear, Figma, Rust Docs).
+            if !saved {
+                let page_url = format!("https://{}/", host_owned);
+                if let Ok(out) = std::process::Command::new("curl")
                     .args([
                         "-fsSL",
                         "--max-time",
                         "5",
-                        "-e",
-                        &referer,
+                        "--max-filesize",
+                        "524288",
                         "-A",
-                        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
-                        &target,
+                        ua,
+                        &page_url,
                     ])
                     .with_doh()
                     .no_console()
                     .output()
-                else {
-                    continue;
-                };
-                if out.status.success() {
-                    if let Some(valid_bytes) = decode_or_rasterize_favicon(&out.stdout) {
-                        let tmp = dest.with_extension("png.tmp");
-                        if std::fs::write(&tmp, &valid_bytes).is_ok() {
-                            let _ = std::fs::rename(&tmp, &dest);
+                {
+                    if out.status.success() {
+                        let html = String::from_utf8_lossy(&out.stdout);
+                        if let Some(icon_href) = crate::engine::page_icon::pick_icon_href(&html, &page_url) {
+                            if icon_href.starts_with("data:image/") {
+                                if let Some(valid_bytes) = decode_data_image_url(&icon_href) {
+                                    let tmp = dest.with_extension("png.tmp");
+                                    if std::fs::write(&tmp, &valid_bytes).is_ok() {
+                                        let _ = std::fs::rename(&tmp, &dest);
+                                        saved = true;
+                                    }
+                                }
+                            } else {
+                                saved = try_save_icon(&icon_href);
+                            }
                         }
-                        break;
                     }
+                }
+            }
+
+            if !saved {
+                if let Ok(mut failed) = FAILED_HOSTS.get_or_init(|| Mutex::new(HashMap::new())).lock() {
+                    failed.insert(flight_key.clone(), Instant::now());
                 }
             }
             if let Some(m) = IN_FLIGHT.get() {
@@ -318,5 +533,71 @@ impl FaviconCache {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_single_dib_ico(w: u8, h: u8, bpp: u16, xor_pixels: &[u8], and_mask: &[u8]) -> Vec<u8> {
+        let mut dib = Vec::new();
+        dib.extend_from_slice(&40u32.to_le_bytes());
+        dib.extend_from_slice(&(w as i32).to_le_bytes());
+        dib.extend_from_slice(&((h as i32) * 2).to_le_bytes());
+        dib.extend_from_slice(&1u16.to_le_bytes());
+        dib.extend_from_slice(&bpp.to_le_bytes());
+        dib.extend_from_slice(&0u32.to_le_bytes());
+        dib.extend_from_slice(&((xor_pixels.len() + and_mask.len()) as u32).to_le_bytes());
+        dib.extend_from_slice(&[0u8; 16]);
+        dib.extend_from_slice(xor_pixels);
+        dib.extend_from_slice(and_mask);
+
+        let mut ico = Vec::new();
+        ico.extend_from_slice(&[0x00, 0x00, 0x01, 0x00, 0x01, 0x00]);
+        ico.push(w);
+        ico.push(h);
+        ico.push(0);
+        ico.push(0);
+        ico.extend_from_slice(&1u16.to_le_bytes());
+        ico.extend_from_slice(&bpp.to_le_bytes());
+        ico.extend_from_slice(&(dib.len() as u32).to_le_bytes());
+        ico.extend_from_slice(&22u32.to_le_bytes());
+        ico.extend_from_slice(&dib);
+        ico
+    }
+
+    #[test]
+    fn decodes_32bit_bmp_ico_to_valid_png() {
+        // 2x2 BGRA bottom-up orange pixels
+        let xor = [
+            0x16, 0x73, 0xf9, 0xff, 0x16, 0x73, 0xf9, 0xff,
+            0x16, 0x73, 0xf9, 0xff, 0x16, 0x73, 0xf9, 0xff,
+        ];
+        let and = [0u8; 8];
+        let ico = build_single_dib_ico(2, 2, 32, &xor, &and);
+        let png = decode_or_rasterize_favicon(&ico).expect("BMP ICO should decode to PNG");
+        assert!(png.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
+        let decoded = ::image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!(decoded.dimensions(), (2, 2));
+        assert_eq!(decoded.get_pixel(0, 0).0, [0xf9, 0x73, 0x16, 0xff]);
+    }
+
+    #[test]
+    fn decodes_24bit_bmp_ico_with_and_mask_transparency() {
+        // 2x2 BGR bottom-up (row stride padded to 8 bytes); top-left pixel masked transparent.
+        let xor = [
+            0x00, 0xff, 0x00, 0x00, 0xff, 0x00, 0, 0, // bottom row
+            0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0, 0, // top row
+        ];
+        let and = [
+            0x00, 0, 0, 0, // bottom row: both opaque
+            0x80, 0, 0, 0, // top row: x=0 transparent, x=1 opaque
+        ];
+        let ico = build_single_dib_ico(2, 2, 24, &xor, &and);
+        let png = decode_or_rasterize_favicon(&ico).expect("24-bit BMP ICO should decode");
+        let decoded = ::image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!(decoded.get_pixel(0, 0).0[3], 0);
+        assert_eq!(decoded.get_pixel(1, 0).0, [0xff, 0x00, 0x00, 0xff]);
     }
 }

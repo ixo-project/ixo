@@ -650,6 +650,14 @@ impl IxoApp {
                     });
                 url_pill_row = url_pill_row.push(zoom_capsule);
             }
+            if crate::browser::video_download::detect_video_site(&active_url).is_some() {
+                url_pill_row = url_pill_row.push(Self::svg_btn(
+                    self.icons.video_download.clone(),
+                    16.0,
+                    Message::ToggleVideoDownloadPopover,
+                    true,
+                ));
+            }
             if crate::browser::reader::is_reader_eligible_url(&active_url) {
                 url_pill_row = url_pill_row.push(Self::svg_btn(
                     self.icons.reader.clone(),
@@ -966,8 +974,6 @@ impl IxoApp {
             drag_spacer_l,
             url_pill,
             drag_spacer_r,
-            eco_btn,
-            dl_btn,
         ]
         .spacing(4)
         .align_y(Alignment::Center)
@@ -986,6 +992,59 @@ impl IxoApp {
                 left: 8.0,
             }
         });
+        if self.config.sidebar.utilities_in_topbar {
+            let top_util_btn = |icon: image::Handle, active: bool, msg: Message| -> Element<'_, Message> {
+                button(
+                    container(image(icon).width(Length::Fixed(15.0)).height(Length::Fixed(15.0)))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .center_x(Length::Fill)
+                        .center_y(Length::Fill),
+                )
+                .on_press(msg)
+                .padding(0)
+                .width(Length::Fixed(30.0))
+                .height(Length::Fixed(30.0))
+                .style(move |_, status| button::Style {
+                    background: if active {
+                        Some(Background::Color(accent_soft))
+                    } else if matches!(status, button::Status::Hovered) {
+                        Some(Background::Color(p.hover_overlay))
+                    } else {
+                        None
+                    },
+                    border: Border {
+                        color: if active { accent } else { Color::TRANSPARENT },
+                        width: if active { 1.0 } else { 0.0 },
+                        radius: 8.0.into(),
+                    },
+                    ..button::Style::default()
+                })
+                .into()
+            };
+            if self.config.sidebar.show_ai {
+                bar = bar.push(top_util_btn(
+                    self.icons.ai.clone(),
+                    self.active_drawer == ActiveDrawer::Ai,
+                    Message::ToggleAiDrawer,
+                ));
+            }
+            if self.config.sidebar.show_reminders {
+                bar = bar.push(top_util_btn(
+                    self.icons.reminders.clone(),
+                    self.active_drawer == ActiveDrawer::Reminders,
+                    Message::ToggleRemindersDrawer,
+                ));
+            }
+            if self.config.sidebar.show_scratchpad {
+                bar = bar.push(top_util_btn(
+                    self.icons.scratchpad.clone(),
+                    self.active_drawer == ActiveDrawer::Scratchpad,
+                    Message::ToggleScratchpadDrawer,
+                ));
+            }
+        }
+        bar = bar.push(eco_btn).push(dl_btn);
         // On a Chrome Web Store extension page, offer to add it to Ixo (the store's own
         // button only works in Google Chrome).
         if let Some(store_id) = self
@@ -1266,58 +1325,68 @@ impl IxoApp {
                 .spacing(6)
                 .align_x(Alignment::Center)
                 .width(Length::Fill);
-            if self.config.sidebar.show_bookmarks {
+            if self.config.sidebar.compact_tools_menu {
                 top_tools = top_tools.push(tool_btn(
-                    if self.active_drawer == ActiveDrawer::Bookmarks {
-                        self.icons.star_filled.clone()
-                    } else {
-                        self.icons.star.clone()
-                    },
-                    self.active_drawer == ActiveDrawer::Bookmarks,
-                    Message::ToggleBookmarksDrawer,
+                    self.icons.sliders.clone(),
+                    self.tools_popover_open,
+                    Message::ToggleToolsPopover,
                 ));
+            } else {
+                if self.config.sidebar.show_bookmarks {
+                    top_tools = top_tools.push(tool_btn(
+                        if self.active_drawer == ActiveDrawer::Bookmarks {
+                            self.icons.star_filled.clone()
+                        } else {
+                            self.icons.star.clone()
+                        },
+                        self.active_drawer == ActiveDrawer::Bookmarks,
+                        Message::ToggleBookmarksDrawer,
+                    ));
+                }
+                if self.config.sidebar.show_history {
+                    top_tools = top_tools.push(tool_btn(
+                        self.icons.history.clone(),
+                        self.active_drawer == ActiveDrawer::History,
+                        Message::ToggleHistoryDrawer,
+                    ));
+                }
+                if self.config.sidebar.show_passwords {
+                    top_tools = top_tools.push(tool_btn(
+                        self.icons.key.clone(),
+                        self.active_drawer == ActiveDrawer::Passwords,
+                        Message::TogglePasswordsDrawer,
+                    ));
+                }
+                if self.config.sidebar.show_downloads {
+                    top_tools = top_tools.push(tool_btn(
+                        self.icons.download.clone(),
+                        false,
+                        Message::OpenInternalPage("ixo://downloads".to_string()),
+                    ));
+                }
+                if self.config.sidebar.show_scratchpad && !self.config.sidebar.utilities_in_topbar {
+                    top_tools = top_tools.push(tool_btn(
+                        self.icons.scratchpad.clone(),
+                        self.active_drawer == ActiveDrawer::Scratchpad,
+                        Message::ToggleScratchpadDrawer,
+                    ));
+                }
             }
-            if self.config.sidebar.show_history {
-                top_tools = top_tools.push(tool_btn(
-                    self.icons.history.clone(),
-                    self.active_drawer == ActiveDrawer::History,
-                    Message::ToggleHistoryDrawer,
-                ));
-            }
-            if self.config.sidebar.show_passwords {
-                top_tools = top_tools.push(tool_btn(
-                    self.icons.key.clone(),
-                    self.active_drawer == ActiveDrawer::Passwords,
-                    Message::TogglePasswordsDrawer,
-                ));
-            }
-            if self.config.sidebar.show_downloads {
-                top_tools = top_tools.push(tool_btn(
-                    self.icons.download.clone(),
-                    false,
-                    Message::OpenInternalPage("ixo://downloads".to_string()),
-                ));
-            }
-            if self.config.sidebar.show_scratchpad {
-                top_tools = top_tools.push(tool_btn(
-                    self.icons.scratchpad.clone(),
-                    self.active_drawer == ActiveDrawer::Scratchpad,
-                    Message::ToggleScratchpadDrawer,
-                ));
-            }
-            if self.config.sidebar.show_ai {
-                top_tools = top_tools.push(tool_btn(
-                    self.icons.ai.clone(),
-                    self.active_drawer == ActiveDrawer::Ai,
-                    Message::ToggleAiDrawer,
-                ));
-            }
-            if self.config.sidebar.show_reminders {
-                top_tools = top_tools.push(tool_btn(
-                    self.icons.reminders.clone(),
-                    self.active_drawer == ActiveDrawer::Reminders,
-                    Message::ToggleRemindersDrawer,
-                ));
+            if !self.config.sidebar.utilities_in_topbar {
+                if self.config.sidebar.show_ai {
+                    top_tools = top_tools.push(tool_btn(
+                        self.icons.ai.clone(),
+                        self.active_drawer == ActiveDrawer::Ai,
+                        Message::ToggleAiDrawer,
+                    ));
+                }
+                if self.config.sidebar.show_reminders {
+                    top_tools = top_tools.push(tool_btn(
+                        self.icons.reminders.clone(),
+                        self.active_drawer == ActiveDrawer::Reminders,
+                        Message::ToggleRemindersDrawer,
+                    ));
+                }
             }
             for (idx, wp) in self.config.web_panels.iter().enumerate() {
                 let icon_h = self
@@ -2014,58 +2083,68 @@ impl IxoApp {
         };
 
         let mut footer_btns: Vec<Element<'_, Message>> = Vec::new();
-        if self.config.sidebar.show_bookmarks {
+        if self.config.sidebar.compact_tools_menu {
             footer_btns.push(footer_btn(
-                if self.active_drawer == ActiveDrawer::Bookmarks {
-                    self.icons.star_filled.clone()
-                } else {
-                    self.icons.star.clone()
-                },
-                self.active_drawer == ActiveDrawer::Bookmarks,
-                Message::ToggleBookmarksDrawer,
+                self.icons.sliders.clone(),
+                self.tools_popover_open,
+                Message::ToggleToolsPopover,
             ));
+        } else {
+            if self.config.sidebar.show_bookmarks {
+                footer_btns.push(footer_btn(
+                    if self.active_drawer == ActiveDrawer::Bookmarks {
+                        self.icons.star_filled.clone()
+                    } else {
+                        self.icons.star.clone()
+                    },
+                    self.active_drawer == ActiveDrawer::Bookmarks,
+                    Message::ToggleBookmarksDrawer,
+                ));
+            }
+            if self.config.sidebar.show_history {
+                footer_btns.push(footer_btn(
+                    self.icons.history.clone(),
+                    self.active_drawer == ActiveDrawer::History,
+                    Message::ToggleHistoryDrawer,
+                ));
+            }
+            if self.config.sidebar.show_passwords {
+                footer_btns.push(footer_btn(
+                    self.icons.key.clone(),
+                    self.active_drawer == ActiveDrawer::Passwords,
+                    Message::TogglePasswordsDrawer,
+                ));
+            }
+            if self.config.sidebar.show_downloads {
+                footer_btns.push(footer_btn(
+                    self.icons.download.clone(),
+                    false,
+                    Message::OpenInternalPage("ixo://downloads".to_string()),
+                ));
+            }
+            if self.config.sidebar.show_scratchpad && !self.config.sidebar.utilities_in_topbar {
+                footer_btns.push(footer_btn(
+                    self.icons.scratchpad.clone(),
+                    self.active_drawer == ActiveDrawer::Scratchpad,
+                    Message::ToggleScratchpadDrawer,
+                ));
+            }
         }
-        if self.config.sidebar.show_history {
-            footer_btns.push(footer_btn(
-                self.icons.history.clone(),
-                self.active_drawer == ActiveDrawer::History,
-                Message::ToggleHistoryDrawer,
-            ));
-        }
-        if self.config.sidebar.show_passwords {
-            footer_btns.push(footer_btn(
-                self.icons.key.clone(),
-                self.active_drawer == ActiveDrawer::Passwords,
-                Message::TogglePasswordsDrawer,
-            ));
-        }
-        if self.config.sidebar.show_downloads {
-            footer_btns.push(footer_btn(
-                self.icons.download.clone(),
-                false,
-                Message::OpenInternalPage("ixo://downloads".to_string()),
-            ));
-        }
-        if self.config.sidebar.show_scratchpad {
-            footer_btns.push(footer_btn(
-                self.icons.scratchpad.clone(),
-                self.active_drawer == ActiveDrawer::Scratchpad,
-                Message::ToggleScratchpadDrawer,
-            ));
-        }
-        if self.config.sidebar.show_ai {
-            footer_btns.push(footer_btn(
-                self.icons.ai.clone(),
-                self.active_drawer == ActiveDrawer::Ai,
-                Message::ToggleAiDrawer,
-            ));
-        }
-        if self.config.sidebar.show_reminders {
-            footer_btns.push(footer_btn(
-                self.icons.reminders.clone(),
-                self.active_drawer == ActiveDrawer::Reminders,
-                Message::ToggleRemindersDrawer,
-            ));
+        if !self.config.sidebar.utilities_in_topbar {
+            if self.config.sidebar.show_ai {
+                footer_btns.push(footer_btn(
+                    self.icons.ai.clone(),
+                    self.active_drawer == ActiveDrawer::Ai,
+                    Message::ToggleAiDrawer,
+                ));
+            }
+            if self.config.sidebar.show_reminders {
+                footer_btns.push(footer_btn(
+                    self.icons.reminders.clone(),
+                    self.active_drawer == ActiveDrawer::Reminders,
+                    Message::ToggleRemindersDrawer,
+                ));
+            }
         }
         footer_btns.push(footer_btn(
             self.icons.settings.clone(),

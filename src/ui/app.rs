@@ -163,6 +163,7 @@ pub(super) struct GlanceState {
     pub(super) copied_feedback_at: Option<Instant>,
     pub(super) opened_at: Instant,
     pub(super) closing_at: Option<Instant>,
+    pub(super) is_popup: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -336,6 +337,12 @@ pub enum Message {
     SettingAiNtfyTopicChanged(String),
     ToggleReaderMode,
     ToggleEcoPopover,
+    ToggleToolsPopover,
+    ToggleVideoDownloadPopover,
+    StartVideoDownload(crate::browser::video_download::VideoQuality),
+    InstallYtDlp,
+    YtDlpInstallFinished(Result<(), String>),
+    CopyVideoInstallHint,
     FreeRamNow,
     OpenTaskManager,
     CloseTaskManager,
@@ -553,6 +560,8 @@ pub enum Message {
     SettingSidebarToolScratchpad(bool),
     SettingShowAi(bool),
     SettingShowReminders(bool),
+    SettingSidebarCompactTools(bool),
+    SettingSidebarUtilitiesInTopbar(bool),
     SettingMinFontSize(i32),
     SettingPickDownloadsDir,
     SettingAskWhereToSave(bool),
@@ -718,6 +727,7 @@ pub(super) struct CachedIcons {
     pub(super) scratchpad: image::Handle,
     pub(super) ai: image::Handle,
     pub(super) reminders: image::Handle,
+    pub(super) video_download: image::Handle,
     pub(super) eng_google: image::Handle,
     pub(super) eng_ddg: image::Handle,
     pub(super) eng_bing: image::Handle,
@@ -793,6 +803,7 @@ impl CachedIcons {
             scratchpad: icons::icon_handle_colored(icons::ICON_SCRATCHPAD, accent_hex, 16),
             ai: icons::icon_handle_colored(icons::ICON_SPARKLES, accent_hex, 16),
             reminders: icons::icon_handle_colored(icons::ICON_BELL, accent_hex, 16),
+            video_download: icons::icon_handle_colored(icons::ICON_VIDEO_DOWNLOAD, accent_hex, 16),
             eng_google: icons::icon_handle(icons::ENGINE_GOOGLE, 20),
             eng_ddg: icons::icon_handle(icons::ENGINE_DUCKDUCKGO, 20),
             eng_bing: icons::icon_handle(icons::ENGINE_BING, 20),
@@ -1059,6 +1070,11 @@ pub struct IxoApp {
     pub(super) scratchpad_content: iced::widget::text_editor::Content,
     pub(super) scratchpad_saved_at: Option<Instant>,
     pub(super) eco_popover_open: bool,
+    pub(super) tools_popover_open: bool,
+    pub(super) video_dl_popover_open: bool,
+    pub(super) video_dl_has_ytdlp: Option<bool>,
+    pub(super) video_dl_installing: bool,
+    pub(super) video_dl_status: Option<(bool, String)>,
     pub(super) cached_process_ram_bytes: u64,
     pub(super) free_ram_toast: Option<(Instant, String)>,
     pub(super) task_mgr_open: bool,
@@ -2073,6 +2089,11 @@ impl IxoApp {
             ),
             scratchpad_saved_at: None,
             eco_popover_open: false,
+            tools_popover_open: false,
+            video_dl_popover_open: false,
+            video_dl_has_ytdlp: None,
+            video_dl_installing: false,
+            video_dl_status: None,
             cached_process_ram_bytes: crate::engine::process_tree_memory_bytes(),
             free_ram_toast: None,
             task_mgr_open: false,
@@ -2706,6 +2727,59 @@ impl IxoApp {
             copied_feedback_at: None,
             opened_at: Instant::now(),
             closing_at: None,
+            is_popup: false,
+        });
+    }
+
+    pub(super) fn open_popup_modal(
+        &mut self,
+        tab_id: u64,
+        opener_tab_id: u64,
+        url: &str,
+        handle: CefTabHandle,
+    ) {
+        self.finalize_close_glance();
+        self.web_ctx_menu = None;
+        self.chrome_ctx_menu = None;
+        self.tab_menu_id = None;
+        self.app_menu_open = false;
+
+        if self.tabs.active_tab_id != Some(opener_tab_id)
+            && self.tabs.get_tab(opener_tab_id).is_some()
+        {
+            self.tabs.active_tab_id = Some(opener_tab_id);
+        }
+        // Keep the opener tab visible & awake behind the popup so window.opener stays live.
+        self.sync_tab_visibility();
+
+        let pw = ((self.window_width * 0.44).clamp(440.0, 620.0).round()) as i32;
+        let ph = ((self.window_height * 0.78).clamp(460.0, 740.0).round()) as i32;
+        handle.resize(pw.max(320), ph.max(240));
+        handle.set_hidden(false);
+        self.favicons.get_or_fetch(url);
+        let initial_title = url
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .split('/')
+            .next()
+            .unwrap_or(url)
+            .to_string();
+        self.viewport_focused = false;
+        self.split_focused = false;
+        self.url_focused = false;
+        self.glance = Some(GlanceState {
+            tab_id,
+            url: url.to_string(),
+            title: initial_title,
+            can_go_back: false,
+            can_go_forward: false,
+            is_loading: true,
+            webview: Some(handle),
+            size: (pw, ph),
+            copied_feedback_at: None,
+            opened_at: Instant::now(),
+            closing_at: None,
+            is_popup: true,
         });
     }
 
@@ -3605,6 +3679,7 @@ impl IxoApp {
     }
 
     pub(super) fn set_drawer(&mut self, next: ActiveDrawer) {
+        self.tools_popover_open = false;
         let target_drawer = if self.active_drawer == next {
             ActiveDrawer::None
         } else {
@@ -4295,28 +4370,17 @@ impl IxoApp {
                     }
                 }
                 EngineEvent::PopupOpened { tab_id, opener_tab_id, url } => {
-                    // A sign-in popup: show it as a tab next to the page that opened it, using
-                    // the browser Chromium already made, so `window.opener` keeps working.
+                    // Render native sign-in / OAuth popups as a centered floating modal on top of
+                    // the opener tab so `window.opener` stays alive and the tab bar stays clean.
                     if let Some(handle) = crate::engine::take_popup_handle(tab_id) {
-                        let (vw, vh) = self.viewport_size;
-                        handle.resize(vw.max(320), vh.max(240));
-                        handle.set_hidden(false);
-                        if self.tabs.active_tab_id != Some(opener_tab_id) {
-                            if self.tabs.get_tab(opener_tab_id).is_some() {
-                                self.tabs.active_tab_id = Some(opener_tab_id);
-                            }
-                        }
-                        let _ = self.tabs.promote_live_tab(tab_id, url.clone(), String::new(), Some(handle), false, false, true);
-                        self.favicons.get_or_fetch(&url);
-                        self.url_input = format_display_url(&url);
-                        self.viewport_focused = true;
-                        self.sync_active_tab_zoom();
-                        self.sync_tab_visibility();
+                        self.open_popup_modal(tab_id, opener_tab_id, &url, handle);
                     }
                 }
                 EngineEvent::PageClosedTab { tab_id } => {
                     crate::diag::note(&format!("A page closed its own popup tab {tab_id}"));
-                    if self.tabs.get_tab(tab_id).is_some() {
+                    if self.glance.as_ref().is_some_and(|g| g.tab_id == tab_id) {
+                        self.close_glance();
+                    } else if self.tabs.get_tab(tab_id).is_some() {
                         let _ = self.update(Message::CloseTab(tab_id));
                     }
                 }
@@ -4476,11 +4540,18 @@ impl IxoApp {
                         let o_l = o.to_lowercase();
                         o_l == host.to_lowercase() || o_l == origin.to_lowercase()
                     });
-                    if crate::storage::should_offer_save_password(
-                        crate::storage::is_private_mode(),
-                        self.config.privacy.ask_save_passwords,
-                        is_never,
-                    ) {
+                    let already_saved = self.passwords.entries.iter().any(|e| {
+                        e.origin.eq_ignore_ascii_case(&origin)
+                            && e.username == username
+                            && e.password == password
+                    });
+                    if !already_saved
+                        && crate::storage::should_offer_save_password(
+                            crate::storage::is_private_mode(),
+                            self.config.privacy.ask_save_passwords,
+                            is_never,
+                        )
+                    {
                         self.pending_password_offer = Some(PendingPasswordOffer {
                             origin,
                             username,
@@ -4865,6 +4936,12 @@ impl IxoApp {
         }
         if let Some(eco_pop) = self.view_eco_dashboard_overlay() {
             layers = layers.push(eco_pop);
+        }
+        if let Some(tools_pop) = self.view_tools_popover_overlay() {
+            layers = layers.push(tools_pop);
+        }
+        if let Some(video_pop) = self.view_video_download_popover_overlay() {
+            layers = layers.push(video_pop);
         }
         if let Some(task_mgr) = self.view_task_manager_overlay() {
             layers = layers.push(task_mgr);

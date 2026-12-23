@@ -3165,6 +3165,371 @@ impl IxoApp {
         )
     }
 
+    pub(super) fn view_tools_popover_overlay(&self) -> Option<Element<'_, Message>> {
+        use crate::ui::app::ActiveDrawer;
+        if !self.tools_popover_open {
+            return None;
+        }
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let accent_soft = self.ui_accent_soft();
+
+        let tile = |icon: image::Handle, label: &'static str, active: bool, msg: Message| -> Element<'_, Message> {
+            button(
+                row![
+                    image(icon).width(Length::Fixed(15.0)).height(Length::Fixed(15.0)),
+                    text(label).size(12.0).color(if active { accent } else { p.text }),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .on_press(msg)
+            .padding([8, 10])
+            .width(Length::Fill)
+            .style(move |_, status| button::Style {
+                background: Some(Background::Color(if active {
+                    accent_soft
+                } else if matches!(status, button::Status::Hovered) {
+                    p.surface_hover
+                } else {
+                    p.surface
+                })),
+                border: Border {
+                    color: if active { accent } else { p.border },
+                    width: 1.0,
+                    radius: 9.0.into(),
+                },
+                ..button::Style::default()
+            })
+            .into()
+        };
+
+        let grid = column![
+            row![
+                text("Browser Tools").size(13.0).color(p.text),
+                Space::new().width(Length::Fill),
+                text("Quick access").size(11.0).color(p.text_muted),
+            ]
+            .align_y(Alignment::Center),
+            row![
+                tile(
+                    if self.active_drawer == ActiveDrawer::Bookmarks {
+                        self.icons.star_filled.clone()
+                    } else {
+                        self.icons.star.clone()
+                    },
+                    "Bookmarks",
+                    self.active_drawer == ActiveDrawer::Bookmarks,
+                    Message::ToggleBookmarksDrawer,
+                ),
+                tile(
+                    self.icons.history.clone(),
+                    "History",
+                    self.active_drawer == ActiveDrawer::History,
+                    Message::ToggleHistoryDrawer,
+                ),
+            ]
+            .spacing(8),
+            row![
+                tile(
+                    self.icons.key.clone(),
+                    "Passwords",
+                    self.active_drawer == ActiveDrawer::Passwords,
+                    Message::TogglePasswordsDrawer,
+                ),
+                tile(
+                    self.icons.download.clone(),
+                    "Downloads",
+                    false,
+                    Message::OpenInternalPage("ixo://downloads".to_string()),
+                ),
+            ]
+            .spacing(8),
+            row![
+                tile(
+                    self.icons.scratchpad.clone(),
+                    "Scratchpad",
+                    self.active_drawer == ActiveDrawer::Scratchpad,
+                    Message::ToggleScratchpadDrawer,
+                ),
+                tile(
+                    self.icons.settings.clone(),
+                    "Customize",
+                    self.active_drawer == ActiveDrawer::Customize,
+                    Message::ToggleCustomizeDrawer,
+                ),
+            ]
+            .spacing(8),
+            container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(move |_| {
+                container::Style {
+                    background: Some(Background::Color(p.divider)),
+                    ..container::Style::default()
+                }
+            }),
+            button(
+                row![
+                    image(self.icons.settings.clone())
+                        .width(Length::Fixed(14.0))
+                        .height(Length::Fixed(14.0)),
+                    text("Open Ixo Settings").size(12.0).color(accent),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::OpenInternalPage("ixo://settings".to_string()))
+            .padding([7, 10])
+            .width(Length::Fill)
+            .style(move |_, status| button::Style {
+                background: if matches!(status, button::Status::Hovered) {
+                    Some(Background::Color(accent_soft))
+                } else {
+                    None
+                },
+                border: Border {
+                    radius: 8.0.into(),
+                    ..Border::default()
+                },
+                ..button::Style::default()
+            }),
+        ]
+        .spacing(8)
+        .padding(12);
+
+        let card_w = 272.0;
+        let card = container(grid)
+            .width(Length::Fixed(card_w))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.menu)),
+                border: Border {
+                    color: p.border,
+                    width: 1.0,
+                    radius: 13.0.into(),
+                },
+                shadow: iced::Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.50),
+                    offset: iced::Vector::new(0.0, 10.0),
+                    blur_radius: 28.0,
+                },
+                ..container::Style::default()
+            });
+
+        let sb_w = self.sidebar_width;
+        let left = if self.config.sidebar.position_right {
+            (self.window_width - sb_w - card_w - 10.0).max(8.0)
+        } else {
+            (sb_w + 10.0).min((self.window_width - card_w - 8.0).max(8.0))
+        };
+        let top = (self.window_height - 248.0).max(self.popover_top_y() + 8.0);
+
+        Some(
+            mouse_area(
+                container(mouse_area(card).on_press(Message::GlanceNoop))
+                    .padding(iced::Padding {
+                        top,
+                        left,
+                        right: 0.0,
+                        bottom: 0.0,
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            )
+            .on_press(Message::CloseOverlays)
+            .into(),
+        )
+    }
+
+    pub(super) fn view_video_download_popover_overlay(&self) -> Option<Element<'_, Message>> {
+        if !self.video_dl_popover_open {
+            return None;
+        }
+        let active_url = self.tabs.active_tab().map(|t| t.url.as_str()).unwrap_or("");
+        let site = crate::browser::video_download::detect_video_site(active_url)?;
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let accent_soft = self.ui_accent_soft();
+        let has_ytdlp = self.video_dl_has_ytdlp.unwrap_or(false);
+
+        let mut body = column![
+            row![
+                text("Download Video").size(13.5).color(p.text),
+                Space::new().width(Length::Fill),
+                container(text(site).size(10.5).color(accent))
+                    .padding([2, 7])
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(accent_soft)),
+                        border: Border {
+                            color: Color::from_rgba(accent.r, accent.g, accent.b, 0.45),
+                            width: 1.0,
+                            radius: 999.0.into(),
+                        },
+                        ..container::Style::default()
+                    }),
+            ]
+            .align_y(Alignment::Center),
+        ]
+        .spacing(10)
+        .padding(14);
+
+        if has_ytdlp {
+            let quality_btn = |q: crate::browser::video_download::VideoQuality,
+                               sub: &'static str|
+             -> Element<'_, Message> {
+                button(
+                    row![
+                        text(q.label()).size(12.5).color(p.text),
+                        Space::new().width(Length::Fill),
+                        text(sub).size(11.0).color(p.text_muted),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::StartVideoDownload(q))
+                .padding([8, 11])
+                .width(Length::Fill)
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                        p.surface_hover
+                    } else {
+                        p.surface
+                    })),
+                    border: Border {
+                        color: if matches!(status, button::Status::Hovered) {
+                            accent
+                        } else {
+                            p.border
+                        },
+                        width: 1.0,
+                        radius: 9.0.into(),
+                    },
+                    ..button::Style::default()
+                })
+                .into()
+            };
+            body = body
+                .push(quality_btn(
+                    crate::browser::video_download::VideoQuality::Best1080p,
+                    "Best up to 1080p",
+                ))
+                .push(quality_btn(
+                    crate::browser::video_download::VideoQuality::Standard720p,
+                    "Lighter file",
+                ))
+                .push(quality_btn(
+                    crate::browser::video_download::VideoQuality::AudioMp3,
+                    "Audio only",
+                ))
+                .push(
+                    text("Saves to your Downloads folder via yt-dlp.")
+                        .size(11.0)
+                        .color(p.text_muted),
+                );
+        } else {
+            let hint = crate::browser::video_download::install_hint();
+            let installing = self.video_dl_installing;
+            let mut install_btn = button(
+                text(if installing {
+                    "Installing yt-dlp…"
+                } else {
+                    "Install yt-dlp (1-Click)"
+                })
+                .size(12.0)
+                .color(Color::BLACK),
+            )
+            .padding([8, 12])
+            .width(Length::Fill)
+            .style(move |_, status| Self::themed_accent_btn_style(accent, status, 8.0));
+            if !installing {
+                install_btn = install_btn.on_press(Message::InstallYtDlp);
+            }
+            body = body
+                .push(
+                    text("yt-dlp is needed once to download TikTok, Instagram & YouTube videos (0 MB added to Ixo):")
+                        .size(11.5)
+                        .color(p.text_muted),
+                )
+                .push(install_btn)
+                .push(
+                    row![
+                        container(text(hint).size(11.0).color(p.text_muted))
+                            .padding([5, 8])
+                            .width(Length::Fill)
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(p.input_bg)),
+                                border: Border {
+                                    color: p.border,
+                                    width: 1.0,
+                                    radius: 7.0.into(),
+                                },
+                                ..container::Style::default()
+                            }),
+                        button(text("Copy").size(11.0).color(p.text))
+                            .on_press(Message::CopyVideoInstallHint)
+                            .padding([5, 9])
+                            .style(move |_, status| button::Style {
+                                background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                                    p.surface_hover
+                                } else {
+                                    p.surface
+                                })),
+                                border: Border {
+                                    color: p.border,
+                                    width: 1.0,
+                                    radius: 7.0.into(),
+                                },
+                                ..button::Style::default()
+                            }),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                );
+        }
+
+        if let Some((is_err, ref msg)) = self.video_dl_status {
+            let col = if is_err {
+                Color::from_rgb8(0xf8, 0x71, 0x71)
+            } else {
+                accent
+            };
+            body = body.push(text(msg).size(11.0).color(col));
+        }
+
+        let card_w = 296.0;
+        let card = container(body)
+            .width(Length::Fixed(card_w))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.menu)),
+                border: Border {
+                    color: p.border,
+                    width: 1.0,
+                    radius: 13.0.into(),
+                },
+                shadow: iced::Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.50),
+                    offset: iced::Vector::new(0.0, 10.0),
+                    blur_radius: 28.0,
+                },
+                ..container::Style::default()
+            });
+
+        let left = ((self.window_width * 0.5) + 60.0).min((self.window_width - card_w - 16.0).max(8.0));
+        let top = self.popover_top_y() + 4.0;
+
+        Some(
+            mouse_area(
+                container(mouse_area(card).on_press(Message::GlanceNoop))
+                    .padding(iced::Padding {
+                        top,
+                        left,
+                        right: 0.0,
+                        bottom: 0.0,
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            )
+            .on_press(Message::CloseOverlays)
+            .into(),
+        )
+    }
+
     pub(super) fn build_command_palette_items(&self) -> Vec<CommandPaletteItem> {
         let q = self.cmd_palette_query.trim().to_ascii_lowercase();
         let mut scored: Vec<(i32, CommandPaletteItem)> = Vec::new();

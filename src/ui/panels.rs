@@ -1062,6 +1062,18 @@ impl IxoApp {
                 self.config.sidebar.show_reminders,
                 Message::SettingShowReminders,
             ),
+            tool_row(
+                self.icons.sliders.clone(),
+                "Compact Tools Popup",
+                self.config.sidebar.compact_tools_menu,
+                Message::SettingSidebarCompactTools,
+            ),
+            tool_row(
+                self.icons.ai.clone(),
+                "Utilities in Topbar",
+                self.config.sidebar.utilities_in_topbar,
+                Message::SettingSidebarUtilitiesInTopbar,
+            ),
             Space::new().height(Length::Fill),
             container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(move |_| container::Style {
                 background: Some(Background::Color(p.divider)),
@@ -3938,8 +3950,17 @@ impl IxoApp {
         let slide_y = (1.0 - prog) * 28.0;
         let backdrop_alpha = 0.60 * prog;
 
-        let target_w = (self.window_width * 0.80).clamp(500.0, 1360.0);
-        let target_h = (self.window_height * 0.85).clamp(360.0, 980.0);
+        let (target_w, target_h) = if g.is_popup {
+            (
+                (self.window_width * 0.44).clamp(440.0, 620.0),
+                (self.window_height * 0.78).clamp(460.0, 740.0),
+            )
+        } else {
+            (
+                (self.window_width * 0.80).clamp(500.0, 1360.0),
+                (self.window_height * 0.85).clamp(360.0, 980.0),
+            )
+        };
         let modal_w = (target_w * scale).round();
         let modal_h = (target_h * scale).round();
 

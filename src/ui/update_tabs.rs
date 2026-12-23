@@ -783,6 +783,8 @@ impl IxoApp {
                 self.workspace_popover_open = false;
                 self.workspace_menu_open = false;
                 self.eco_popover_open = false;
+                self.tools_popover_open = false;
+                self.video_dl_popover_open = false;
                 self.task_mgr_open = false;
                 self.task_mgr_ctx_menu = None;
                 self.cmd_palette_open = false;
@@ -861,6 +863,8 @@ impl IxoApp {
                 self.workspace_popover_open = false;
                 self.workspace_menu_open = false;
                 self.eco_popover_open = false;
+                self.tools_popover_open = false;
+                self.video_dl_popover_open = false;
                 self.task_mgr_open = false;
                 self.task_mgr_ctx_menu = None;
                 self.cmd_palette_open = false;
@@ -898,6 +902,8 @@ impl IxoApp {
                 self.workspace_popover_open = false;
                 self.workspace_menu_open = false;
                 self.eco_popover_open = false;
+                self.tools_popover_open = false;
+                self.video_dl_popover_open = false;
                 self.task_mgr_open = false;
                 self.task_mgr_ctx_menu = None;
                 self.cmd_palette_open = false;
@@ -913,6 +919,8 @@ impl IxoApp {
                 self.workspace_popover_open = false;
                 self.workspace_menu_open = false;
                 self.eco_popover_open = false;
+                self.tools_popover_open = false;
+                self.video_dl_popover_open = false;
                 self.task_mgr_open = false;
                 self.task_mgr_ctx_menu = None;
                 self.cmd_palette_open = false;
@@ -1057,6 +1065,8 @@ impl IxoApp {
                 self.workspace_popover_open = false;
                 self.workspace_menu_open = false;
                 self.eco_popover_open = false;
+                self.tools_popover_open = false;
+                self.video_dl_popover_open = false;
                 self.task_mgr_open = false;
                 self.task_mgr_ctx_menu = None;
                 self.cmd_palette_open = false;

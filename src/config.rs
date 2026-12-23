@@ -127,6 +127,10 @@ pub struct SidebarConfig {
     pub show_ai: bool,
     #[serde(default = "default_true")]
     pub show_reminders: bool,
+    #[serde(default = "default_true")]
+    pub compact_tools_menu: bool,
+    #[serde(default = "default_true")]
+    pub utilities_in_topbar: bool,
 }
 
 impl Default for SidebarConfig {
@@ -144,6 +148,8 @@ impl Default for SidebarConfig {
             show_scratchpad: true,
             show_ai: true,
             show_reminders: true,
+            compact_tools_menu: true,
+            utilities_in_topbar: true,
         }
     }
 }
@@ -915,6 +921,8 @@ mod tests {
         assert_eq!(config.general.homepage, "ixo://start");
         assert!(config.sidebar.show_ai);
         assert!(config.sidebar.show_reminders);
+        assert!(config.sidebar.compact_tools_menu);
+        assert!(config.sidebar.utilities_in_topbar);
         assert_eq!(config.performance.max_active_tabs, 3);
         assert_eq!(config.performance.hibernate_after_minutes, 3);
         assert_eq!(config.appearance.theme, "dark");

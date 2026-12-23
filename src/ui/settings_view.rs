@@ -2287,17 +2287,29 @@ impl IxoApp {
                 .into(),
             ),
             self.settings_card(
-                "Sidebar Tools",
+                "Sidebar & Topbar Tools",
                 column![
                     self.toggle_row(
+                        "Compact Tools popup in sidebar",
+                        "Group Bookmarks, History, Passwords, Downloads, and Scratchpad into one Tools button to keep the sidebar clean",
+                        self.config.sidebar.compact_tools_menu,
+                        Message::SettingSidebarCompactTools,
+                    ),
+                    self.toggle_row(
+                        "Move AI, Reminders & Scratchpad to topbar",
+                        "Place frequently used utility icons in the topbar right area instead of the sidebar footer",
+                        self.config.sidebar.utilities_in_topbar,
+                        Message::SettingSidebarUtilitiesInTopbar,
+                    ),
+                    self.toggle_row(
                         "Show AI Assistant",
-                        "Show the Sparkles AI assistant button in the sidebar footer",
+                        "Show the Sparkles AI assistant button",
                         self.config.sidebar.show_ai,
                         Message::SettingShowAi,
                     ),
                     self.toggle_row(
                         "Show Reminders",
-                        "Show the Bell reminders button in the sidebar footer",
+                        "Show the Bell reminders button",
                         self.config.sidebar.show_reminders,
                         Message::SettingShowReminders,
                     ),

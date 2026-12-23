@@ -1,7 +1,7 @@
 mod cdp_mem;
 pub mod cdp_pipe;
 mod efficiency;
-mod page_icon;
+pub(crate) mod page_icon;
 mod screen_share;
 pub mod widevine;
 pub use cdp_mem::{
@@ -572,6 +572,98 @@ pub fn read_os_clipboard_text() -> Option<String> {
         None
     }
 }
+
+const PASSWORD_CAPTURE_JS: &str = r#"(function(){
+if(window.__ixoPwHooked)return;
+window.__ixoPwHooked=true;
+var UKEY='__ixo_pw_u';
+var lastUser='';
+var lastPw='';
+var lastEmitted='';
+function readSavedUser(){
+  try{return sessionStorage.getItem(UKEY)||'';}catch(_){return '';}
+}
+function saveUser(v){
+  if(!v)return;
+  lastUser=v;
+  try{sessionStorage.setItem(UKEY,v);}catch(_){}
+}
+function isUserInput(el){
+  if(!el||el.tagName!=='INPUT')return false;
+  var t=(el.type||'text').toLowerCase();
+  if(t==='password'||t==='hidden'||t==='checkbox'||t==='radio'||t==='submit'||t==='button'||t==='search')return false;
+  if(t==='email')return true;
+  var ac=(el.autocomplete||'').toLowerCase();
+  if(ac.indexOf('username')!==-1||ac.indexOf('email')!==-1)return true;
+  var nm=((el.name||'')+' '+(el.id||'')).toLowerCase();
+  return /user|email|login|ident|account|phone/.test(nm);
+}
+function findUsername(scope){
+  var root=scope||document;
+  var inputs=root.querySelectorAll('input');
+  for(var i=0;i<inputs.length;i++){
+    var el=inputs[i];
+    if(isUserInput(el)&&el.value&&el.value.trim()){
+      return el.value.trim();
+    }
+  }
+  return lastUser||readSavedUser()||'';
+}
+function findPassword(scope){
+  var root=scope||document;
+  var pws=root.querySelectorAll('input[type="password"]');
+  for(var i=0;i<pws.length;i++){
+    if(pws[i].value&&pws[i].value.length>0)return pws[i].value;
+  }
+  return lastPw||'';
+}
+function emitCred(scope){
+  var pw=findPassword(scope);
+  if(!pw)return;
+  var user=findUsername(scope);
+  var origin=location.origin||'';
+  if(!origin||origin==='null')return;
+  var key=origin+'\0'+user+'\0'+pw;
+  if(key===lastEmitted)return;
+  lastEmitted=key;
+  lastPw='';
+  try{sessionStorage.removeItem(UKEY);}catch(_){}
+  var logFn=window.__ixoLog||(typeof console!=='undefined'&&console.log&&console.log.bind(console));
+  if(logFn){
+    try{logFn('__IXO_PW__:'+JSON.stringify({origin:origin,username:user,password:pw}));}catch(_){}
+  }
+}
+function onInput(e){
+  var el=e&&e.target;
+  if(!el||el.tagName!=='INPUT')return;
+  var t=(el.type||'').toLowerCase();
+  if(t==='password'){
+    if(el.value&&el.value.length>0)lastPw=el.value;
+  }else if(isUserInput(el)&&el.value&&el.value.trim()){
+    saveUser(el.value.trim());
+  }
+}
+document.addEventListener('input',onInput,true);
+document.addEventListener('change',onInput,true);
+document.addEventListener('submit',function(e){
+  emitCred(e&&e.target&&e.target.querySelectorAll?e.target:document);
+},true);
+document.addEventListener('keydown',function(e){
+  if(e&&e.key==='Enter'&&e.target&&e.target.tagName==='INPUT'&&(e.target.type||'').toLowerCase()==='password'){
+    emitCred(e.target.form||document);
+  }
+},true);
+document.addEventListener('click',function(e){
+  if(!lastPw&&!document.querySelector('input[type="password"]'))return;
+  var btn=e&&e.target&&e.target.closest?e.target.closest('button,input[type="submit"],[role="button"]'):null;
+  if(!btn)return;
+  var scope=btn.form||document;
+  if(findPassword(scope))emitCred(scope);
+},true);
+window.addEventListener('pagehide',function(){
+  if(lastPw)emitCred(document);
+},true);
+})();"#;
 
 #[cfg(target_os = "linux")]
 const CLIPBOARD_WRITE_BRIDGE_JS: &str = r#"(function(){
@@ -2140,6 +2232,7 @@ pub fn shutdown_cef() {
 
 static CANCEL_DOWNLOAD_IDS: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();
 static TURBO_HANDOFF_IDS: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();
+static TURBO_PROBING_IDS: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();
 static CEF_PAUSED_IDS: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();
 static CEF_TO_UI_DL_ID: OnceLock<Mutex<HashMap<u64, u64>>> = OnceLock::new();
 static NEXT_DL_UI_ID: AtomicU64 = AtomicU64::new(0);
@@ -2177,13 +2270,12 @@ fn allocate_download_ui_id(cef_id: u64) -> u64 {
     ui_id
 }
 
-fn lookup_download_ui_id(cef_id: u64) -> u64 {
+fn lookup_download_ui_id(cef_id: u64) -> Option<u64> {
     CEF_TO_UI_DL_ID
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .ok()
         .and_then(|m| m.get(&cef_id).copied())
-        .unwrap_or(cef_id)
 }
 
 fn cleanup_download_tracking(cef_id: u64, ui_id: u64) {
@@ -2199,6 +2291,12 @@ fn cleanup_download_tracking(cef_id: u64, ui_id: u64) {
     {
         set.remove(&cef_id);
     }
+    if let Ok(mut set) = TURBO_PROBING_IDS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+    {
+        set.remove(&cef_id);
+    }
     if let Ok(mut set) = CEF_PAUSED_IDS
         .get_or_init(|| Mutex::new(HashSet::new()))
         .lock()
@@ -2207,6 +2305,51 @@ fn cleanup_download_tracking(cef_id: u64, ui_id: u64) {
     }
     if let Ok(mut m) = cef_dl_callbacks().lock() {
         m.remove(&ui_id);
+    }
+}
+
+fn mark_turbo_probing(cef_id: u64) {
+    if let Ok(mut set) = TURBO_PROBING_IDS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+    {
+        set.insert(cef_id);
+    }
+}
+
+fn clear_turbo_probing(cef_id: u64) {
+    if let Ok(mut set) = TURBO_PROBING_IDS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+    {
+        set.remove(&cef_id);
+    }
+}
+
+fn is_turbo_probing(cef_id: u64) -> bool {
+    TURBO_PROBING_IDS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .ok()
+        .map(|set| set.contains(&cef_id))
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod download_tracking_tests {
+    use super::*;
+
+    #[test]
+    fn unmapped_cef_download_id_returns_none_and_cleans_up_probing() {
+        let cef_id = 987_654_321u64;
+        assert_eq!(lookup_download_ui_id(cef_id), None);
+        let ui_id = allocate_download_ui_id(cef_id);
+        assert_eq!(lookup_download_ui_id(cef_id), Some(ui_id));
+        mark_turbo_probing(cef_id);
+        assert!(is_turbo_probing(cef_id));
+        cleanup_download_tracking(cef_id, ui_id);
+        assert_eq!(lookup_download_ui_id(cef_id), None);
+        assert!(!is_turbo_probing(cef_id));
     }
 }
 
@@ -2719,6 +2862,7 @@ wrap_download_handler! {
                         turbo_segments: 0,
                         segment_progress: Vec::new(),
                     }));
+                    mark_turbo_probing(cef_dl_id);
                     std::thread::Builder::new()
                         .name(format!("ixo-turbo-probe-{ui_dl_id}"))
                         .spawn(move || {
@@ -2731,12 +2875,12 @@ wrap_download_handler! {
                             );
                             if take_cancel_request(ui_dl_id) {
                                 mark_turbo_handoff(cef_dl_id);
+                                clear_turbo_probing(cef_dl_id);
                                 drop(cb_send);
                                 cleanup_download_tracking(cef_dl_id, ui_dl_id);
                                 return;
                             }
                             if let Some(probe) = probe {
-                                mark_turbo_handoff(cef_dl_id);
                                 if crate::browser::turbo_download::start_turbo_download(
                                     ui_dl_id,
                                     final_name.clone(),
@@ -2751,12 +2895,13 @@ wrap_download_handler! {
                                 )
                                 .is_ok()
                                 {
-                                    // Drop BeforeDownloadCallback without calling cont() so CEF
-                                    // skips its single-stream download while Turbo handles it.
+                                    mark_turbo_handoff(cef_dl_id);
+                                    clear_turbo_probing(cef_dl_id);
                                     drop(cb_send);
                                     return;
                                 }
                             }
+                            clear_turbo_probing(cef_dl_id);
                             // Fallback seamlessly to CEF's native downloader on CEF's UI thread
                             // so concurrent downloads never race or stall Chromium's DownloadManager.
                             let dest_for_cef = dest_str.clone();
@@ -2811,7 +2956,12 @@ wrap_download_handler! {
                 }
                 return;
             }
-            let ui_dl_id = lookup_download_ui_id(cef_dl_id);
+            if is_turbo_probing(cef_dl_id) {
+                return;
+            }
+            let Some(ui_dl_id) = lookup_download_ui_id(cef_dl_id) else {
+                return;
+            };
             let cancel_requested = take_cancel_request(ui_dl_id);
             if cancel_requested {
                 if let Some(ref cb) = callback {
@@ -3982,11 +4132,19 @@ wrap_load_handler! {
             _http_status_code: c_int,
         ) {
             let Some(f) = frame else { return; };
+            let frame_url = CefString::from(&f.url()).to_string();
+            let is_http_frame =
+                frame_url.starts_with("http://") || frame_url.starts_with("https://");
             #[cfg(target_os = "linux")]
             {
                 let empty = CefString::from("");
                 let clip_js = CefString::from(CLIPBOARD_WRITE_BRIDGE_JS);
                 f.execute_java_script(Some(&clip_js), Some(&empty), 0);
+            }
+            if is_http_frame && !crate::storage::is_private_mode() {
+                let empty = CefString::from("");
+                let pw_js = CefString::from(PASSWORD_CAPTURE_JS);
+                f.execute_java_script(Some(&pw_js), Some(&empty), 0);
             }
             if f.is_main() == 0 {
                 return;
