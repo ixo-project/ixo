@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.8.1</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
+  <strong>Status:</strong> <code>v1.8.2</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
 </p>
 
 <p align="center">
@@ -29,13 +29,16 @@
 
 ---
 
-## What's New in v1.8.1
+## What's New in v1.8.2
 
-- **Arch Linux (AUR) Live Upgrade Restart Prompt:** Automatically detects when `paru` / `yay` / `pacman` upgrades `ixo-bin` on disk while Ixo is open, showing a native **`Restart now / Later`** popup that cleanly relaunches into the new version without losing your session.
-- **Includes all `v1.8.0` features:** Hybrid Sidebar + `Tools` popup, zero-bloat `yt-dlp` Video Downloader, true floating Sign-In / OAuth popups, and download/password/favicon fixes.
+- **Editable Save Password Form (`Show / Hide`):** Review or edit **Username / Email** and **Password** directly in the `Save Password?` prompt with a **Show / Hide** reveal toggle before saving.
+- **54 Distinct SVG File-Type Icons for Downloads:** Unique silhouettes + extension tags for archives (`zip`/`7z` zipper, `rar` stacked books, `tar` crate), installers (`deb`, `rpm`, `exe`, `iso`, `dmg`, `apk`, `app`), documents (`pdf`, `docx`, `xlsx`, `pptx`, `pbix`), media & `yt-dlp` (YouTube/TikTok/Instagram), and popular programming languages (`blade.php`, `php`, `rs`, `py`, `tsx`, `go`, `java`, `kt`, `dart`, `vue`, `svelte`, `nix`, `ipynb`, etc.).
+- **MPRIS Media Artwork Fallback (Linux):** Fills missing `mediaSession` artwork from `video.poster`, `og:image`, or site favicon so Linux media widgets stop falling back to the Chromium logo.
 
 <details>
-<summary>Previous releases (v1.8.0 – v1.3.5)</summary>
+<summary>Previous releases (v1.8.1 – v1.3.5)</summary>
+
+- **v1.8.1:** Arch Linux (AUR) live upgrade detection & native **`Restart now / Later`** popup after `paru` / `yay` / `pacman` upgrades while Ixo is open.
 
 - **v1.8.0:** Hybrid Sidebar & Topbar (`Tools` popup), zero-bloat `yt-dlp` Video Downloader with 1-click setup, true floating Sign-In / OAuth popups, plus fixes for ghost `download.bin`, Save Password prompts, and BMP `.ico` / Startpage favicons.
 

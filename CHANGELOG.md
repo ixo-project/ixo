@@ -7,6 +7,22 @@ same pull request that changes the version in `Cargo.toml`.
 Versions follow `major.minor.patch`: new features raise the minor number, fixes only raise the
 patch number.
 
+## [1.8.2] - 2026-12-23
+
+Editable Save Password form with Show/Hide reveal toggle, 54 distinct SVG file-type icons with
+extension tags for Downloads (archives, installers, documents, Power BI, media, `yt-dlp`, and
+popular programming languages), and MPRIS media artwork fallback for Linux video widgets.
+
+### Fixes & Improvements
+
+- **Editable Save Password Form (`Show / Hide`):** Upgraded the `Save Password?` prompt with editable **Username or Email** and **Password** inputs plus a **Show / Hide** reveal toggle so credentials can be reviewed or adjusted before saving.
+- **54 Distinct SVG File-Type Icons for Downloads:** Replaced generic shared document icons with lazy-cached, zero-bloat SVG silhouettes + crisp extension tags: `zip`/`7z` zipper folders, `rar` WinRAR stacked books, `tar` sealed crate, `deb` Debian swirl, `rpm` dial gauge, `pbix` Power BI bars, `exe`, `iso` disc, `dmg`, `apk`, `app`, `pdf`/`docx`/`xlsx`/`pptx`/`txt`, `img`/`vid`/`mp3`, `yt-dlp` YouTube/TikTok/Instagram emblems, and programming language icons (`blade.php`, `php`, `rs`, `py`, `js`, `ts`, `tsx`/`jsx`, `html`, `css`, `go`, `c`/`cpp`, `cs`, `java`, `kt`, `dart`, `vue`, `svelte`, `astro`, `graphql`, `rb`, `ex`, `scala`, `swift`, `m`, `zig`, `lua`, `r`, `pl`, `ps1`, `sh`, `nix`, `hs`, `sol`, `prisma`, `ipynb`, `sql`, `json`/`toml`/`yaml`).
+- **MPRIS Media Artwork Fallback (Linux):** Automatically populates missing `navigator.mediaSession.metadata.artwork` from `video.poster`, `og:image`, or the site's favicon on playback start so Waybar / Quickshell / Hyprland media widgets stop falling back to the Chromium logo.
+
+### Contributors
+
+- [@ryhndastra](https://github.com/ryhndastra)
+
 ## [1.8.1] - 2026-12-23
 
 Automatic restart prompt on Arch Linux (AUR) when `paru` / `yay` / `pacman` upgrades `ixo-bin`

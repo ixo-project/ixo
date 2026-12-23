@@ -2,12 +2,16 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Instant Restart prompt on Arch Linux (AUR) after paru/yay upgrades while Ixo is open, plus all v1.8.0 highlights."
+tagline = "Editable Save Password form with Show/Hide toggle, 54 distinct SVG file-type icons in Downloads, and Linux MPRIS media artwork fallback."
 
 [[new]]
-title = "Arch Linux (AUR) Live Upgrade Restart Prompt"
-summary = "Automatically detects when pacman, paru, or yay upgrades ixo-bin on disk while Ixo is running, showing a clean Restart now / Later popup to switch versions smoothly."
+title = "Editable Save Password Form (Show / Hide)"
+summary = "Review or edit Username / Email and Password right inside the Save Password? prompt with a Show / Hide reveal toggle before saving."
+
+[[new]]
+title = "54 Distinct SVG File-Type Icons for Downloads"
+summary = "Recognizable icons + tags for archives (zip/7z, WinRAR, tar), installers (deb, rpm, exe, iso, dmg, apk), docs (pdf, docx, xlsx, pptx, pbix), media, yt-dlp, and popular coding languages."
 
 [[fixes]]
-title = "Seamless Session Relaunch on AUR Upgrades"
-summary = "Clicking Restart now cleanly saves your session and relaunches /usr/bin/ixo into the newly installed version, while Later keeps you working uninterrupted."
+title = "MPRIS Media Artwork Fallback on Linux"
+summary = "Automatically supplies video.poster, og:image, or site favicon when playback starts without mediaSession artwork so Linux media widgets stop showing the Chromium logo."
