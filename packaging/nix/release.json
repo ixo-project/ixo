@@ -1,6 +1,6 @@
 {
-  "version": "1.8.0",
-  "url": "https://github.com/ixo-project/ixo/releases/download/v1.8.0/ixo-1.8.0-linux-x86_64.tar.gz",
-  "hash": "sha256-LPx96WnHYOx5eDxA9hq+0G/RF+oRoRLNFU1548815ls=",
-  "sha256_hex": "2cfc7de969c760ec79783c40f61abed06fd117ea11a112cd154d79e3cf35e65b"
+  "version": "1.8.1",
+  "url": "https://github.com/ixo-project/ixo/releases/download/v1.8.1/ixo-1.8.1-linux-x86_64.tar.gz",
+  "hash": "sha256-BPiyeZwZNNusKNpjdZt9bu04gF+HDsrMpXvFMQhNJoM=",
+  "sha256_hex": "04f8b2799c1934dbac28da63759b7d6eed38805f870ecacca57bc531084d2683"
 }
