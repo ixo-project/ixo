@@ -1,0 +1,33 @@
+name: Retry Stalled macOS CI Runner
+
+on:
+  workflow_run:
+    workflows: ["Ixo CI & Cross-Platform Release"]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry-if-runner-stalled:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      startsWith(github.event.workflow_run.head_branch, 'v') &&
+      github.event.workflow_run.run_attempt < 5
+    runs-on: ubuntu-latest
+    steps:
+      - name: Rerun only if a macOS job was cancelled before starting
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          REPO: ${{ github.repository }}
+        run: |
+          should_retry=$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/jobs" \
+            --jq '[.jobs[] | select((.name | test("macos"; "i")) and .conclusion == "cancelled" and (.steps | length) == 0)] | length')
+          other_failed=$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/jobs" \
+            --jq '[.jobs[] | select(.conclusion == "failure")] | length')
+          echo "stalled_macos=${should_retry} real_failures=${other_failed}"
+          if [ "${should_retry}" -gt 0 ] && [ "${other_failed}" -eq 0 ]; then
+            gh run rerun "${RUN_ID}" --repo "${REPO}" --failed
+          fi
