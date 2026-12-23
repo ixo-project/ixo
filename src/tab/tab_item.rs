@@ -153,9 +153,12 @@ impl Tab {
         self.last_accessed = Instant::now();
     }
 
+    /// The tab stops being the one in front. Its idle time starts now: the time it was in
+    /// front counts as use, so the tab just left is not the first to fall asleep.
     pub fn mark_idle(&mut self) {
         if self.state == TabState::Active {
             self.state = TabState::Idle;
+            self.last_accessed = Instant::now();
         }
     }
 

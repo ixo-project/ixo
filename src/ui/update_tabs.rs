@@ -1145,6 +1145,7 @@ impl IxoApp {
             Message::SwapSplitPanes => {
                 if let (Some(active), Some(split)) = (self.tabs.active_tab_id, self.split_tab_id) {
                     self.split_tab_id = Some(active);
+                    self.tabs.split_tab_id = Some(active);
                     let _ = self.tabs.switch_to_tab(split);
                     if let Some(t) = self.tabs.active_tab() {
                         self.url_input = format_display_url(&t.url);

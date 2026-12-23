@@ -1602,6 +1602,8 @@ impl IxoApp {
             .unwrap_or(820.0);
 
         let mut tabs = TabManager::new(config.performance.max_active_tabs);
+        tabs.keep_audio_awake = config.performance.keep_audio_awake;
+        tabs.keep_pinned_awake = config.performance.keep_pinned_awake;
         let layout = UiLayout::new(config.general.sidebar_mode);
         let init_sb_w = if config.tabs.tab_layout == TabLayout::Horizontal {
             if layout.mode == SidebarMode::Hidden {
@@ -3035,8 +3037,12 @@ impl IxoApp {
             self.config.performance.max_active_tabs.max(1)
         };
         self.tabs.never_hibernate_hosts = self.config.performance.never_hibernate_hosts.clone();
+        self.tabs.keep_audio_awake = self.config.performance.keep_audio_awake;
+        self.tabs.keep_pinned_awake = self.config.performance.keep_pinned_awake;
+        self.tabs.split_tab_id = self.split_tab_id;
+        // Apply a lower limit right away instead of at the next tab switch.
+        let _ = self.tabs.enforce_hibernation_limit();
         if eco {
-            let _ = self.tabs.enforce_hibernation_limit();
             self.hover_thumbs.clear();
         }
     }
@@ -4529,6 +4535,8 @@ impl IxoApp {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        // The tab limit must never put the split-view pane to sleep.
+        self.tabs.split_tab_id = self.split_tab_id;
         let message = match self.try_update_settings(message) {
             Ok(task) => return task,
             Err(other) => other,
