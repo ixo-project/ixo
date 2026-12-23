@@ -1,6 +1,7 @@
 pub mod app;
 pub mod chrome;
 pub mod favicon_cache;
+pub mod file_icons;
 pub mod icons;
 pub mod layout;
 pub mod loading;

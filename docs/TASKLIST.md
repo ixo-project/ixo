@@ -474,3 +474,19 @@
   - [x] Route native `window.open` / sign-in popups (`PopupOpened`) into the floating modal overlay (keeping the opener tab visible & awake underneath so `window.opener` and Google One Tap / OAuth work cleanly without cluttering the tab bar or consuming `max_active_tabs`), auto-closing on `PageClosedTab` (`window.close()`), while normal links still open as regular tabs
 - [x] **34.2 — Arch Linux (AUR) On-Disk Upgrade Detection & Restart Prompt (`src/browser/updater.rs`, `src/ui/panels.rs`, `src/ui/update_events.rs`)**
   - [x] Detect when `pacman`/`paru`/`yay` upgrades `ixo-bin` on disk while Ixo is open (checked during update checks and throttled on window focus), showing the native `Restart now / Later` popup and cleanly relaunching `/usr/bin/ixo` when confirmed
+
+---
+
+### Phase 35: Save Password Form Polish & Distinct Download File-Type Badges
+- [x] **35.1 — Editable Save Password Popup with Reveal Toggle (`src/ui/app.rs`, `src/ui/panels.rs`, `src/ui/update_overlays.rs`)**
+  - [x] Upgrade the `Save Password?` overlay to show editable `Username / Email` and `Password` inputs with a Show/Hide password reveal toggle before saving
+- [x] **35.2 — Distinct Color-Coded Download File-Type Badges (`src/ui/panels.rs`)**
+  - [x] Replace generic shared document icons in Downloads popover & `ixo://downloads` with distinct, recognizable file-type badges (`PDF`, `DOC`, `XLS`, `PPT`, `IMG`, `VID`, `YT`, `MP3`, `EXE`, `ZIP`, `RAR`, `7Z`, `TAR`, `DEB`, `RPM`, `ISO`, `DMG`, `APK`, `APP`, `TXT`)
+
+---
+
+### Phase 36: Distinct SVG File-Type Icons & MPRIS Artwork Fallback
+- [x] **36.1 — Distinct SVG Silhouettes for Downloads (`src/ui/file_icons.rs`, `src/ui/panels.rs`)**
+  - [x] Build lazy-cached, zero-crate SVG file-type icons with distinct shapes + crisp extension tags: archives (`zip`/`7z` zipper folder, `rar` WinRAR stacked books, `tar` sealed crate), installers (`deb` Debian swirl, `rpm` dial gauge, `exe`, `iso` disc, `dmg`, `apk`, `app`), documents (`pdf`, `docx`, `xlsx`, `pptx`, `pbix` Power BI bars, `txt`), media (`img`, `vid`, `mp3`, `yt-dlp` YouTube/TikTok/IG), and popular code languages (`rs`, `py`, `js`, `ts`, `tsx`/`jsx`, `html`, `css`, `json`/`toml`/`yaml`, `sql`, `sh`, `go`, `php`, `blade.php`, `c`, `cpp`, `java`, `kt`, `dart`, `vue`, `svelte`, `astro`, `graphql`, `cs`, `rb`, `ex`, `scala`, `swift`, `m`, `zig`, `lua`, `r`, `pl`, `ps1`, `nix`, `hs`, `sol`, `prisma`, `ipynb`)
+- [x] **36.2 — MPRIS Media Artwork Fallback (`src/engine/mod.rs`)**
+  - [x] Fill missing `navigator.mediaSession.metadata.artwork` with `video.poster`, `og:image`, or the site's favicon when playback starts so Linux Waybar/Quickshell media widgets stop falling back to the Chromium logo

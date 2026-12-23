@@ -2052,17 +2052,39 @@ impl IxoApp {
                 Task::none()
             }
             Message::AcceptPasswordOffer => {
+                self.password_offer_reveal = false;
                 if let Some(offer) = self.pending_password_offer.take() {
-                    if !crate::storage::is_private_mode() {
+                    if !crate::storage::is_private_mode() && !offer.password.is_empty() {
                         let now = chrono::Local::now().format("%Y-%m-%d").to_string();
-                        self.passwords
-                            .upsert(offer.origin, offer.username, offer.password, now);
+                        self.passwords.upsert(
+                            offer.origin,
+                            offer.username.trim().to_string(),
+                            offer.password,
+                            now,
+                        );
                     }
                 }
                 Task::none()
             }
             Message::DismissPasswordOffer => {
+                self.password_offer_reveal = false;
                 self.pending_password_offer = None;
+                Task::none()
+            }
+            Message::PasswordOfferUsernameChanged(v) => {
+                if let Some(ref mut offer) = self.pending_password_offer {
+                    offer.username = v;
+                }
+                Task::none()
+            }
+            Message::PasswordOfferPasswordChanged(v) => {
+                if let Some(ref mut offer) = self.pending_password_offer {
+                    offer.password = v;
+                }
+                Task::none()
+            }
+            Message::PasswordOfferToggleReveal => {
+                self.password_offer_reveal = !self.password_offer_reveal;
                 Task::none()
             }
             Message::ConfirmExternalProtocol => {

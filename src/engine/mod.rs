@@ -4186,11 +4186,40 @@ wrap_load_handler! {
                                 (window.__ixoLog || console.log)('__IXO_AUDIO__:' + (playing ? '1' : '0'));
                             }
                         }
+                        function ensureMediaArtwork(el) {
+                            try {
+                                if (!('mediaSession' in navigator) || typeof MediaMetadata !== 'function') return;
+                                const cur = navigator.mediaSession.metadata;
+                                if (cur && cur.artwork && cur.artwork.length > 0) return;
+                                let art = '';
+                                if (el && el.tagName === 'VIDEO' && el.poster) art = el.poster;
+                                if (!art) {
+                                    const og = document.querySelector('meta[property="og:image"],meta[name="twitter:image"]');
+                                    if (og && og.content) art = og.content;
+                                }
+                                if (!art) {
+                                    const ico = document.querySelector('link[rel*="icon"]');
+                                    if (ico && ico.href) art = ico.href;
+                                }
+                                if (!art && location.origin && location.origin !== 'null') {
+                                    art = location.origin + '/favicon.ico';
+                                }
+                                if (!art) return;
+                                const abs = new URL(art, location.href).href;
+                                navigator.mediaSession.metadata = new MediaMetadata({
+                                    title: (cur && cur.title) || document.title || location.hostname || 'Ixo',
+                                    artist: (cur && cur.artist) || location.hostname || 'Ixo',
+                                    album: (cur && cur.album) || '',
+                                    artwork: [{ src: abs }],
+                                });
+                            } catch (_) {}
+                        }
                         function onMediaEvent(e) {
                             const t = e && e.target;
                             if (t && (t.tagName === 'AUDIO' || t.tagName === 'VIDEO')) {
                                 if (!t.paused && !t.ended && !t.muted && t.volume > 0) {
                                     activeMedia.add(t);
+                                    ensureMediaArtwork(t);
                                 } else {
                                     activeMedia.delete(t);
                                 }

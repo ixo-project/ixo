@@ -12,22 +12,6 @@ use crate::ui::app::{
 };
 use crate::ui::loading::PopoverArrow;
 
-fn file_icon_for(icons: &crate::ui::app::CachedIcons, filename: &str) -> image::Handle {
-    let ext = filename
-        .rsplit('.')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    match ext.as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" => icons.file_image.clone(),
-        "mp4" | "mkv" | "webm" | "mov" | "avi" => icons.file_video.clone(),
-        "mp3" | "wav" | "flac" | "ogg" | "m4a" => icons.file_audio.clone(),
-        "zip" | "tar" | "gz" | "xz" | "7z" | "rar" => icons.file_archive.clone(),
-        "pdf" | "doc" | "docx" | "txt" | "md" | "csv" | "xlsx" | "pptx" => icons.file_doc.clone(),
-        _ => icons.file_generic.clone(),
-    }
-}
-
 fn dl_status_line(dl: &DownloadEntry) -> String {
     match dl.status {
         DownloadStatus::InProgress => {
@@ -1657,9 +1641,7 @@ impl IxoApp {
     ) -> Element<'a, Message> {
         let p = self.palette();
         let accent = self.ui_accent();
-        let icon_img = image(file_icon_for(&self.icons, &dl.filename))
-            .width(Length::Fixed(24.0))
-            .height(Length::Fixed(24.0));
+        let icon_img = crate::ui::file_icons::view_download_file_icon(&dl.filename, &dl.url);
 
         let max_chars = if compact { 26 } else { 54 };
         let fname = if dl.filename.chars().count() > max_chars {
@@ -2690,7 +2672,7 @@ impl IxoApp {
         )
     }
 
-    /// Save / Update Password prompt overlay.
+    /// Save / Update Password prompt overlay with editable Username & Password fields.
     pub(super) fn view_password_offer_overlay(&self) -> Option<Element<'_, Message>> {
         let offer = self.pending_password_offer.as_ref()?;
         let p = self.palette();
@@ -2700,17 +2682,92 @@ impl IxoApp {
             .trim_start_matches("https://")
             .trim_start_matches("http://")
             .to_string();
+        let revealed = self.password_offer_reveal;
+        let can_save = !offer.password.is_empty();
+
+        let input_style = move |_: &iced::Theme, status: text_input::Status| text_input::Style {
+            background: Background::Color(p.input_bg),
+            border: Border {
+                color: match status {
+                    text_input::Status::Focused { .. } => accent,
+                    _ => p.border,
+                },
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            icon: p.text_muted,
+            placeholder: p.text_muted,
+            value: p.text,
+            selection: Color::from_rgba(accent.r, accent.g, accent.b, 0.35),
+        };
+
+        let mut save_btn = button(text("Save").size(12).color(Color::BLACK))
+            .padding([7, 18])
+            .style(move |_, status| Self::themed_accent_btn_style(accent, status, 8.0));
+        if can_save {
+            save_btn = save_btn.on_press(Message::AcceptPasswordOffer);
+        }
 
         let card = container(
             column![
-                text("Save Password?").size(14).color(p.text),
-                text(format!("{} — {}", host, offer.username))
-                    .size(12)
-                    .color(p.text_muted),
+                row![
+                    text("Save Password?").size(14.5).color(p.text),
+                    Space::new().width(Length::Fill),
+                    text(host).size(11.5).color(p.text_muted),
+                ]
+                .align_y(Alignment::Center),
+                column![
+                    text("Username or Email").size(11).color(p.text_muted),
+                    text_input("Username or email", &offer.username)
+                        .on_input(Message::PasswordOfferUsernameChanged)
+                        .size(12.5)
+                        .padding([7, 10])
+                        .width(Length::Fill)
+                        .style(input_style),
+                ]
+                .spacing(4),
+                column![
+                    text("Password").size(11).color(p.text_muted),
+                    row![
+                        text_input("Password", &offer.password)
+                            .on_input(Message::PasswordOfferPasswordChanged)
+                            .secure(!revealed)
+                            .size(12.5)
+                            .padding([7, 10])
+                            .width(Length::Fill)
+                            .style(input_style),
+                        button(
+                            text(if revealed { "Hide" } else { "Show" })
+                                .size(11.5)
+                                .color(p.text),
+                        )
+                        .on_press(Message::PasswordOfferToggleReveal)
+                        .padding([7, 10])
+                        .style(move |_, status| button::Style {
+                            background: Some(Background::Color(if matches!(
+                                status,
+                                button::Status::Hovered
+                            ) {
+                                p.card_hover
+                            } else {
+                                p.surface
+                            })),
+                            border: Border {
+                                color: p.border,
+                                width: 1.0,
+                                radius: 8.0.into(),
+                            },
+                            ..button::Style::default()
+                        }),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(4),
                 row![
                     button(text("Not Now").size(12).color(p.text_muted))
                         .on_press(Message::DismissPasswordOffer)
-                        .padding([6, 12])
+                        .padding([7, 12])
                         .style(move |_, status| button::Style {
                             background: Some(Background::Color(if matches!(
                                 status,
@@ -2727,17 +2784,15 @@ impl IxoApp {
                             ..button::Style::default()
                         }),
                     Space::new().width(Length::Fill),
-                    button(text("Save").size(12).color(Color::BLACK))
-                        .on_press(Message::AcceptPasswordOffer)
-                        .padding([6, 16])
-                        .style(move |_, status| Self::themed_accent_btn_style(accent, status, 8.0)),
+                    save_btn,
                 ]
-                .spacing(8),
+                .spacing(8)
+                .align_y(Alignment::Center),
             ]
             .spacing(10)
             .padding(14),
         )
-        .width(Length::Fixed(310.0))
+        .width(Length::Fixed(348.0))
         .style(move |_| container::Style {
             background: Some(Background::Color(p.menu)),
             border: Border {

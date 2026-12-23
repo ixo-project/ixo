@@ -432,6 +432,9 @@ pub enum Message {
     UnlockVault,
     AcceptPasswordOffer,
     DismissPasswordOffer,
+    PasswordOfferUsernameChanged(String),
+    PasswordOfferPasswordChanged(String),
+    PasswordOfferToggleReveal,
     ConfirmExternalProtocol,
     DangerousSiteGoBack,
     DangerousSiteVisitAnyway,
@@ -734,12 +737,6 @@ pub(super) struct CachedIcons {
     pub(super) eng_brave: image::Handle,
     pub(super) eng_perplexity: image::Handle,
     pub(super) eng_wikipedia: image::Handle,
-    pub(super) file_image: image::Handle,
-    pub(super) file_video: image::Handle,
-    pub(super) file_audio: image::Handle,
-    pub(super) file_archive: image::Handle,
-    pub(super) file_doc: image::Handle,
-    pub(super) file_generic: image::Handle,
 }
 
 fn dim_hex_color(hex: &str) -> String {
@@ -810,12 +807,6 @@ impl CachedIcons {
             eng_brave: icons::icon_handle(icons::ENGINE_BRAVE, 20),
             eng_perplexity: icons::icon_handle_colored(icons::ENGINE_PERPLEXITY, "#20B2AA", 20),
             eng_wikipedia: icons::icon_handle_colored(icons::ENGINE_WIKIPEDIA, wiki, 20),
-            file_image: icons::icon_handle(icons::ICON_FILE_IMAGE, 24),
-            file_video: icons::icon_handle(icons::ICON_FILE_VIDEO, 24),
-            file_audio: icons::icon_handle(icons::ICON_FILE_AUDIO, 24),
-            file_archive: icons::icon_handle(icons::ICON_FILE_ARCHIVE, 24),
-            file_doc: icons::icon_handle(icons::ICON_FILE_DOC, 24),
-            file_generic: icons::icon_handle(icons::ICON_FILE_GENERIC, 24),
         }
     }
 }
@@ -934,6 +925,7 @@ pub struct IxoApp {
     pub(super) download_menu_id: Option<u64>,
     pub(super) web_ctx_menu: Option<WebContextMenuState>,
     pub(super) pending_password_offer: Option<PendingPasswordOffer>,
+    pub(super) password_offer_reveal: bool,
     pub(super) pending_external_protocol: Option<PendingExternalProtocol>,
     pub(super) pending_dangerous_site: Option<PendingDangerousSite>,
     pub(super) download_scans: HashMap<u64, crate::browser::download_scan::ScanResult>,
@@ -1951,6 +1943,7 @@ impl IxoApp {
             download_menu_id: None,
             web_ctx_menu: None,
             pending_password_offer: None,
+            password_offer_reveal: false,
             pending_external_protocol: None,
             pending_dangerous_site: None,
             download_scans: HashMap::new(),
@@ -4552,6 +4545,7 @@ impl IxoApp {
                             is_never,
                         )
                     {
+                        self.password_offer_reveal = false;
                         self.pending_password_offer = Some(PendingPasswordOffer {
                             origin,
                             username,
