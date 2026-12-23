@@ -4,10 +4,10 @@
 
 tagline = "Sleeping tabs now pick the right tabs: idle time counts from when you leave a tab, and always-awake tabs no longer use up the max active tabs limit."
 
+[[new]]
+title = "Fairer Max Active Tabs"
+summary = "Pinned, playing, kept-awake and never-hibernate tabs (such as WhatsApp) no longer use up slots of the limit, split view is never slept, and lowering the limit applies right away."
+
 [[fixes]]
 title = "Idle Time Starts When You Leave a Tab"
 summary = "The tab you were just reading no longer falls asleep first: the hibernate timer and the max active tabs limit now count idle time from the moment you switch away."
-
-[[fixes]]
-title = "Fairer Max Active Tabs"
-summary = "Pinned, playing, kept-awake and never-hibernate tabs (such as WhatsApp) no longer use up slots of the limit, split view is never slept, and lowering the limit applies right away."
