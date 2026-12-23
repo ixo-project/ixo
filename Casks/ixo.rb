@@ -1,6 +1,6 @@
 cask "ixo" do
-  version "1.7.2"
-  sha256 "b3b8e8126250f94d6cd559f646ec03041dfa55f8a733d5443a41ac2544e61b62"
+  version "1.7.3"
+  sha256 "b299db297ee76c58f9e48aba29a5e306a0230f554c2824a8c718882e4ee3e03d"
 
   url "https://github.com/ixo-project/ixo/releases/download/v#{version}/Ixo-#{version}-macos-arm64.dmg"
   name "Ixo Browser"
