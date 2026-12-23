@@ -7,6 +7,22 @@ same pull request that changes the version in `Cargo.toml`.
 Versions follow `major.minor.patch`: new features raise the minor number, fixes only raise the
 patch number.
 
+## [1.7.3] - 2026-12-23
+
+Sleeping tabs and the max active tabs limit now pick the right tabs: idle time counts from when
+you leave a tab, and tabs that stay awake on their own no longer use up slots of the limit.
+
+### Fixes & Improvements
+
+- **Idle Time Starts When You Leave a Tab:** The hibernate timer used to count from when a tab was opened, so a tab you had been reading for 20 minutes fell asleep a few seconds after you switched away, and the max active tabs limit put the tab you just left to sleep before older background tabs. Idle time now starts the moment a tab stops being the one in front.
+- **Always-Awake Tabs No Longer Use Up the Limit:** Tabs on the never-hibernate list (such as WhatsApp), tabs kept awake, tabs playing audio and pinned tabs no longer count against **Max active tabs**, so adding a site to the never-hibernate list no longer means one fewer normal tab stays awake.
+- **Limit Follows Your Keep Awake Settings:** The max active tabs limit now respects the *keep audio tabs awake* and *keep pinned tabs awake* settings just like the idle timer does, and never puts the split-view pane to sleep.
+- **Lowering the Limit Applies Right Away:** Changing **Max active tabs** in Settings now sleeps extra tabs immediately instead of waiting for the next tab switch.
+
+### Contributors
+
+- [@iReexus](https://github.com/iReexus)
+
 ## [1.7.2] - 2026-12-22
 
 Native Linux Wayland high-refresh-rate display detection (Hyprland, wlroots, and KDE Plasma)

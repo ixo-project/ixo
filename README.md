@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.7.2</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
+  <strong>Status:</strong> <code>v1.7.3</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
 </p>
 
 <p align="center">
@@ -28,6 +28,11 @@
 </p>
 
 ---
+
+## What's New in v1.7.3
+
+- **Smarter Sleeping Tabs:** A tab's idle time now starts when you leave it, so the tab you were just reading no longer falls asleep first.
+- **Fairer Max Active Tabs:** Pinned, playing, kept-awake and never-hibernate tabs (such as WhatsApp) no longer use up slots of the limit, split view is never put to sleep, and lowering the limit applies right away.
 
 ## What's New in v1.7.2
 
