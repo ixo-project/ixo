@@ -7,6 +7,26 @@ same pull request that changes the version in `Cargo.toml`.
 Versions follow `major.minor.patch`: new features raise the minor number, fixes only raise the
 patch number.
 
+## [1.8.9] - 2026-12-24
+
+Single-process **Multi-Window** support (`Open Link in New Window`, `Move Tab to New Window`, `Ctrl+N`)
+sharing cookies, extensions, and one Chromium runtime, plus a deep **zero-UX-loss RAM, VRAM, and CPU
+optimization sweep** (27 audited fixes across CEF, `iced_wgpu`, adblock, ThreatDb, SQLite, and tab lifecycle).
+
+### New Features
+
+- **Single-Process Multi-Window (`iced::daemon`):** Open multiple windows sharing logins, cookies, bookmarks, extensions, and one CEF/GPU/Network/Adblock runtime (saving ~250–400 MB RAM per extra window compared to spawning a separate process). Includes right-click **"Open Link in New Window"**, tab menu **"Move Tab to New Window"**, and **"New Window" (`Ctrl+N`)** in App Menu & Command Palette.
+
+### Performance & Memory Fixes
+
+- **Two-Stage Tab Lifecycle (Chrome Native Freeze):** Background tabs freeze after 75s (120s for hidden Web Panels) via `Page.setWebLifecycleState("frozen")` + V8 GC and resume in `<30ms` with **0% reload** (preserving form text, scroll position, and paused YouTube timestamps). Strictly skips tabs with audio, granted `Notification` permission (WhatsApp Web, Discord, Gmail), active WebRTC/capture, `keep_awake`, `never_hibernate_hosts`, or duplicate-URL collisions with visible tabs.
+- **GPU & VRAM Leak Fixes:** Implemented `CefGpuPipeline::trim()` so evicted GPU/DMA-BUF textures free immediately on Startpage/Settings/minimize; fixed `iced_wgpu` `raster::Cache::trim()` & `StagingBelt` wallpaper leaks; added `Atlas::shrink()`; capped Linux DMA-BUF ring from `12` → `6`; cleared `fb.accelerated = None` in `release_frame_buffer()`; evicted GPU textures on Glance/OAuth popup close; auto-closed hidden DevTools after a 3-minute grace window; defaulted `WGPU_POWER_PREF="low"` across all OSes.
+- **Core Runtime & Storage Savings:** Compacted `ThreatDb` into sorted 128-bit SHA-256 `Vec<u128>` arrays (~25–45 MB saved); persisted compiled `adblock::Engine` cache to `filters/engine.dat` (keeping Strict Mode intact); converted bundled wallpapers to crisp 1920×1080 JPEGs (`ixo_bg1.jpg` / `ixo_bg2.jpg`, ~1.9 MB smaller); dropped unused `iced` `"svg"` feature (8 fewer crates incl. duplicate `resvg 0.45.1`); switched History/Bookmarks to incremental SQLite, cached `SitePrefsStore`, and added off-thread debounced `SessionState` saves; made `cdp_pipe` parse zero-copy and shrink after large DevTools payloads; added `FramePacer` for 24–60fps video, event-driven UI wakeups (1000ms idle tick), Task-Manager-gated `cdp_mem` polling, and C1/C2 tab-sleep fixes.
+
+### Contributors
+
+- [@ryhndastra](https://github.com/ryhndastra)
+
 ## [1.8.2] - 2026-12-23
 
 Editable Save Password form with Show/Hide reveal toggle, 54 distinct SVG file-type icons with

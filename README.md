@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.8.2</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
+  <strong>Status:</strong> <code>v1.8.9</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
 </p>
 
 <p align="center">
@@ -29,14 +29,16 @@
 
 ---
 
-## What's New in v1.8.2
+## What's New in v1.8.9
 
-- **Editable Save Password Form (`Show / Hide`):** Review or edit **Username / Email** and **Password** directly in the `Save Password?` prompt with a **Show / Hide** reveal toggle before saving.
-- **54 Distinct SVG File-Type Icons for Downloads:** Unique silhouettes + extension tags for archives (`zip`/`7z` zipper, `rar` stacked books, `tar` crate), installers (`deb`, `rpm`, `exe`, `iso`, `dmg`, `apk`, `app`), documents (`pdf`, `docx`, `xlsx`, `pptx`, `pbix`), media & `yt-dlp` (YouTube/TikTok/Instagram), and popular programming languages (`blade.php`, `php`, `rs`, `py`, `tsx`, `go`, `java`, `kt`, `dart`, `vue`, `svelte`, `nix`, `ipynb`, etc.).
-- **MPRIS Media Artwork Fallback (Linux):** Fills missing `mediaSession` artwork from `video.poster`, `og:image`, or site favicon so Linux media widgets stop falling back to the Chromium logo.
+- **Single-Process Multi-Window (`Ctrl+N`):** Right-click **"Open Link in New Window"**, tab menu **"Move Tab to New Window"**, and **`Ctrl+N`** open new windows sharing logins, cookies, extensions, and one Chromium runtime (~250–400 MB lighter per extra window).
+- **Two-Stage Tab Freeze (Zero Reload):** Idle background tabs freeze via Chromium's native lifecycle API after 75s (skipping audio, notifications, WebRTC, and pinned/whitelisted tabs) and resume in `<30ms` with forms, scroll position, and paused videos intact.
+- **27 Zero-UX-Loss RAM, VRAM & CPU Fixes:** Compact `ThreatDb`, binary `adblock` cache (`engine.dat`), `CefGpuPipeline::trim()`, `Atlas::shrink()`, DMA-BUF ring cap (`12 → 6`), zero-copy `cdp_pipe` shrink, 3-minute DevTools grace auto-close, compressed 1080p JPEG wallpapers, 8 fewer crates (dropped unused `iced` `"svg"`), incremental SQLite History, cross-OS `WGPU_POWER_PREF="low"`, and smarter video redraw pacing.
 
 <details>
-<summary>Previous releases (v1.8.1 – v1.3.5)</summary>
+<summary>Previous releases (v1.8.2 – v1.3.5)</summary>
+
+- **v1.8.2:** Editable Save Password form with `Show / Hide` reveal toggle, 54 distinct SVG file-type icons in Downloads, and Linux MPRIS media artwork fallback.
 
 - **v1.8.1:** Arch Linux (AUR) live upgrade detection & native **`Restart now / Later`** popup after `paru` / `yay` / `pacman` upgrades while Ixo is open.
 

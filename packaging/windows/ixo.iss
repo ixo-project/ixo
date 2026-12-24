@@ -2,10 +2,10 @@
 ; Bundles ONLY the clean release binary + CEF runtime (never any user profile data).
 
 #ifndef AppVersion
-  #define AppVersion "1.8.2"
+  #define AppVersion "1.8.9"
 #endif
 #ifndef AppNumVersion
-  #define AppNumVersion "1.8.2"
+  #define AppNumVersion "1.8.9"
 #endif
 #ifndef StageDir
   #define StageDir "..\..\dist\windows\stage"
