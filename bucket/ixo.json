@@ -1,12 +1,12 @@
 {
-  "version": "1.8.9",
+  "version": "1.8.10",
   "description": "Ultra-lightweight, privacy-first, GPU-accelerated native Rust web browser",
   "homepage": "https://github.com/ixo-project/ixo",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/ixo-project/ixo/releases/download/v1.8.9/ixo-1.8.9-windows-x86_64-portable.zip",
-      "hash": "3a59b3bb9cc4649abf2708724b90ade80ec8b25422ff49b2e9b903c29c446fec"
+      "url": "https://github.com/ixo-project/ixo/releases/download/v1.8.10/ixo-1.8.10-windows-x86_64-portable.zip",
+      "hash": "6000e794dd313a8a5a4fb47c94accd9c25f5c4a2990e46cf44fb4954e363739d"
     }
   },
   "bin": "ixo.exe",
