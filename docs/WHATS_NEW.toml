@@ -2,20 +2,12 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Single-process Multi-Window (Open in New Window & Ctrl+N), zero-reload native tab Freeze, and 27 RAM, VRAM, and CPU optimizations."
+tagline = "New Freeze Only Mode (1h Auto-Sleep) to prevent surprise tab reloads while keeping background CPU at 0%."
 
 [[new]]
-title = "Open in New Window (Single-Process Multi-Window)"
-summary = "Right-click any link ('Open Link in New Window'), tab ('Move Tab to New Window'), or press Ctrl+N to open new windows sharing logins and one lightweight Chromium runtime."
+title = "Freeze Only Mode (1h Auto-Sleep)"
+summary = "Toggle in Eco Popover (with warning confirmation) or Settings → Memory & Performance. Skips max-active-tab reloads, keeps 75s native Freeze (0% CPU, <30ms resume), and auto-hibernates untouched tabs after 1 hour."
 
 [[new]]
-title = "Zero-Reload Native Tab Freeze"
-summary = "Background tabs freeze cleanly after 75s (skipping audio, WhatsApp/Discord notifications, and whitelisted sites) and resume in <30ms with forms and paused videos intact."
-
-[[fixes]]
-title = "HTML <select> Dropdown & Picker Popups Fixed"
-summary = "Webpage <select> dropdown menus, <datalist>, date, and color pickers now render cleanly over the viewport in both Zero-Copy GPU and Compatibility modes."
-
-[[fixes]]
-title = "27 RAM, VRAM, Startup & CPU Optimizations"
-summary = "Compact ThreatDb, cached adblock engine.dat, incremental SQLite History, GPU/DMA-BUF/DevTools/WebPanel leak fixes, 1080p JPEG wallpapers, 8 fewer crates, and smarter video redraw pacing."
+title = "Instant Multi-Window Sync"
+summary = "Turning Freeze Only Mode on or off applies immediately across all open Ixo windows without restarting."

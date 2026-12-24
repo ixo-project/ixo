@@ -7,6 +7,19 @@ same pull request that changes the version in `Cargo.toml`.
 Versions follow `major.minor.patch`: new features raise the minor number, fixes only raise the
 patch number.
 
+## [1.8.10] - 2026-12-24
+
+Added **Freeze Only Mode (`1h Auto-Sleep`)** so users can stop frequent tab-switch reloads while
+keeping idle CPU at 0% and still auto-hibernating untouched tabs to 0 MB after 1 hour.
+
+### New Features
+
+- **Freeze Only Mode (1h Auto-Sleep):** Opt-in toggle in both the **Eco Popover** (with a confirmation warning popup before enabling; Cancel/Esc keeps it OFF) and **Settings → Tabs & Browsing → Memory & Performance** (with an inline amber RAM trade-off note). When enabled, switching tabs skips `max_active_tabs` eviction so forms, articles, and paused YouTube videos never reload unexpectedly, background tabs still freeze via Chrome Native Freeze after 75s (0% CPU, `<30ms` instant resume, skipping audio/notifications/capture/keep-awake/whitelisted hosts), and tabs untouched for **60 minutes** still auto-hibernate to 0 MB RAM. Takes effect immediately across all open windows without restarting.
+
+### Contributors
+
+- [@ryhndastra](https://github.com/ryhndastra)
+
 ## [1.8.9] - 2026-12-24
 
 Single-process **Multi-Window** support (`Open Link in New Window`, `Move Tab to New Window`, `Ctrl+N`)

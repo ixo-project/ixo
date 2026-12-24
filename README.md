@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.8.9</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
+  <strong>Status:</strong> <code>v1.8.10</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
 </p>
 
 <p align="center">
@@ -29,15 +29,14 @@
 
 ---
 
-## What's New in v1.8.9
+## What's New in v1.8.10
 
-- **Single-Process Multi-Window (`Ctrl+N`):** Right-click **"Open Link in New Window"**, tab menu **"Move Tab to New Window"**, and **`Ctrl+N`** open new windows sharing logins, cookies, extensions, and one Chromium runtime (~250–400 MB lighter per extra window).
-- **Two-Stage Tab Freeze (Zero Reload):** Idle background tabs freeze via Chromium's native lifecycle API after 75s (skipping audio, notifications, WebRTC, and pinned/whitelisted tabs) and resume in `<30ms` with forms, scroll position, and paused videos intact.
-- **HTML `<select>` Dropdown & Picker Fix:** Implemented CEF OSR `PaintElementType::POPUP` (`on_popup_show`/`on_popup_size`) GPU overlay rendering so webpage `<select>` dropdowns, date pickers, and `<datalist>` menus render cleanly.
-- **27 Zero-UX-Loss RAM, VRAM & CPU Fixes:** Compact `ThreatDb`, binary `adblock` cache (`engine.dat`), `CefGpuPipeline::trim()`, `Atlas::shrink()`, DMA-BUF ring cap (`12 → 6`), zero-copy `cdp_pipe` shrink, 3-minute DevTools grace auto-close, compressed 1080p JPEG wallpapers, 8 fewer crates (dropped unused `iced` `"svg"`), incremental SQLite History, cross-OS `WGPU_POWER_PREF="low"`, and smarter video redraw pacing.
+- **Freeze Only Mode (`1h Auto-Sleep`):** Opt-in toggle in the **Eco Popover** (with a confirmation warning popup before enabling) and **Settings → Tabs & Browsing → Memory & Performance** (with an inline RAM trade-off note). Skips `max_active_tabs` reloads while keeping 75s native Freeze (0% CPU, `<30ms` resume) and still auto-hibernates tabs untouched for 1 hour to 0 MB. Applies immediately across all open windows without restarting.
 
 <details>
-<summary>Previous releases (v1.8.2 – v1.3.5)</summary>
+<summary>Previous releases (v1.8.9 – v1.3.5)</summary>
+
+- **v1.8.9:** Single-process Multi-Window (`Ctrl+N`), zero-reload 75s native tab Freeze, HTML `<select>` dropdown popup rendering fix, Linux Wayland/X11 copy-paste fix, and 27 zero-UX-loss RAM, VRAM & CPU optimizations.
 
 - **v1.8.2:** Editable Save Password form with `Show / Hide` reveal toggle, 54 distinct SVG file-type icons in Downloads, and Linux MPRIS media artwork fallback.
 
