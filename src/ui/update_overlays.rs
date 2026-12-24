@@ -8,7 +8,7 @@ use crate::storage::{
 };
 use crate::ui::app::{
     is_internal_page, last_cursor_pos, ActiveDrawer, ChromeContextMenu, IxoApp, Message,
-    SettingsCategory, SuggestAction, TaskMgrContextTarget, TaskMgrRowId, WindowRequest,
+    SettingsCategory, SuggestAction, TaskMgrContextTarget, TaskMgrRowId,
 };
 
 impl IxoApp {
@@ -954,33 +954,6 @@ impl IxoApp {
                     self.cached_process_ram_bytes = crate::engine::process_tree_memory_bytes();
                     self.last_mem_poll = Instant::now();
                 }
-                Task::none()
-            }
-            Message::EcoToggleLowRamSharedRenderer => {
-                if self.config.performance.low_ram_shared_renderer {
-                    // Turning OFF returns to safer default immediately with no confirmation modal.
-                    self.config.performance.low_ram_shared_renderer = false;
-                    self.pending_confirm_low_ram_shared_renderer = false;
-                    self.persist_config();
-                    self.pending_window_requests
-                        .push(WindowRequest::SyncLowRamSharedRenderer(false));
-                } else {
-                    // Turning ON from Eco popover must show the warning confirmation modal first.
-                    self.eco_popover_open = false;
-                    self.pending_confirm_low_ram_shared_renderer = true;
-                }
-                Task::none()
-            }
-            Message::ConfirmEnableLowRamSharedRenderer => {
-                self.pending_confirm_low_ram_shared_renderer = false;
-                self.config.performance.low_ram_shared_renderer = true;
-                self.persist_config();
-                self.pending_window_requests
-                    .push(WindowRequest::SyncLowRamSharedRenderer(true));
-                Task::none()
-            }
-            Message::DismissConfirmLowRamSharedRenderer => {
-                self.pending_confirm_low_ram_shared_renderer = false;
                 Task::none()
             }
             Message::ToggleToolsPopover => {

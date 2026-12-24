@@ -469,7 +469,7 @@ impl IxoApp {
             ),
             (
                 "Tabs & Browsing — Layout, Hover Preview, Split View, Hibernation, Containers",
-                "horizontal vertical compact zen sidebar hover preview ctrl tab mru middle click mute hibernate memory eco performance low ram shared renderer site isolation process processes hardware acceleration smooth scrolling scroll speed trackpad sensitivity containers",
+                "horizontal vertical compact zen sidebar hover preview ctrl tab mru middle click mute hibernate memory hardware acceleration smooth scrolling scroll speed trackpad sensitivity containers",
                 SettingsCategory::TabsBrowsing,
             ),
             (
@@ -3009,123 +3009,6 @@ impl IxoApp {
                         },
                         ..container::Style::default()
                     }),
-                    {
-                        let low_ram_on = self.config.performance.low_ram_shared_renderer;
-                        let low_ram_restart =
-                            low_ram_on != crate::engine::low_ram_shared_renderer_active_at_boot();
-                        let amber_text = if p.is_light {
-                            Color::from_rgb8(0xb4, 0x53, 0x09)
-                        } else {
-                            Color::from_rgb8(0xfb, 0xbf, 0x24)
-                        };
-                        let amber_icon_hex = if p.is_light { "#b45309" } else { "#fbbf24" };
-                        let amber_bg = if p.is_light {
-                            Color::from_rgba(0.96, 0.62, 0.04, 0.10)
-                        } else {
-                            Color::from_rgba(0.96, 0.62, 0.04, 0.13)
-                        };
-                        let amber_border = Color::from_rgba(0.96, 0.62, 0.04, 0.42);
-
-                        let mut title_row = row![
-                            text("Low-RAM Shared Renderer Processes")
-                                .size(13)
-                                .color(p.text),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center);
-
-                        if low_ram_restart {
-                            title_row = title_row.push(
-                                container(
-                                    text("Restart Ixo to apply")
-                                        .size(10.5)
-                                        .color(amber_text),
-                                )
-                                .padding([2, 8])
-                                .style(move |_| container::Style {
-                                    background: Some(Background::Color(amber_bg)),
-                                    border: Border {
-                                        color: amber_border,
-                                        width: 1.0,
-                                        radius: 999.0.into(),
-                                    },
-                                    ..container::Style::default()
-                                }),
-                            );
-                        }
-
-                        let warning_note = container(
-                            column![
-                                row![
-                                    image(crate::ui::icons::icon_handle_colored(
-                                        crate::ui::icons::ICON_WARNING,
-                                        amber_icon_hex,
-                                        14,
-                                    ))
-                                    .width(Length::Fixed(14.0))
-                                    .height(Length::Fixed(14.0)),
-                                    text("Security, Stability & Restart Note")
-                                        .size(11.5)
-                                        .color(amber_text),
-                                ]
-                                .spacing(6)
-                                .align_y(Alignment::Center),
-                                text("Saves ~150–250 MB RAM across multiple open tabs by sharing 1–2 Chromium renderer processes, but disables Chromium Site Isolation — reducing cross-site security isolation against exploits (Spectre) and meaning a crash or freeze in one tab can crash or reload other tabs sharing the same renderer. Requires restarting Ixo to take effect.")
-                                    .size(11.5)
-                                    .color(p.text_muted),
-                            ]
-                            .spacing(4),
-                        )
-                        .padding([9, 11])
-                        .width(Length::Fill)
-                        .style(move |_| container::Style {
-                            background: Some(Background::Color(amber_bg)),
-                            border: Border {
-                                color: amber_border,
-                                width: 1.0,
-                                radius: 8.0.into(),
-                            },
-                            ..container::Style::default()
-                        });
-
-                        container(
-                            column![
-                                row![
-                                    column![
-                                        title_row,
-                                        text("Opt-in shared renderer mode for low-memory systems (default: off).")
-                                            .size(11.5)
-                                            .color(p.text_muted),
-                                    ]
-                                    .spacing(3)
-                                    .width(Length::Fill),
-                                    toggler(low_ram_on)
-                                        .on_toggle(Message::SettingLowRamSharedRenderer)
-                                        .size(20.0)
-                                        .style(Self::themed_toggler_style(accent, p.is_light)),
-                                ]
-                                .spacing(14)
-                                .align_y(Alignment::Center),
-                                warning_note,
-                            ]
-                            .spacing(10),
-                        )
-                        .padding([11, 12])
-                        .width(Length::Fill)
-                        .style(move |_| container::Style {
-                            background: Some(Background::Color(p.surface)),
-                            border: Border {
-                                color: if low_ram_on || low_ram_restart {
-                                    amber_border
-                                } else {
-                                    p.border
-                                },
-                                width: 1.0,
-                                radius: 8.0.into(),
-                            },
-                            ..container::Style::default()
-                        })
-                    },
                     self.toggle_row(
                         "Use smooth scrolling (applied on restart)",
                         "",

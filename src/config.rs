@@ -305,8 +305,6 @@ pub struct PerformanceConfig {
     #[serde(default = "default_true")]
     pub auto_eco_on_battery: bool,
     #[serde(default)]
-    pub low_ram_shared_renderer: bool,
-    #[serde(default)]
     pub never_hibernate_hosts: Vec<String>,
 }
 
@@ -355,7 +353,6 @@ impl Default for PerformanceConfig {
             scroll_speed: default_scroll_speed(),
             eco_mode: false,
             auto_eco_on_battery: true,
-            low_ram_shared_renderer: false,
             never_hibernate_hosts: Vec::new(),
         }
     }
@@ -1014,40 +1011,5 @@ mod tests {
         assert_eq!(clamp_scroll_speed(-1.0), SCROLL_SPEED_MIN);
         assert_eq!(clamp_scroll_speed(3.5), SCROLL_SPEED_MAX);
         assert_eq!(clamp_scroll_speed(1.2), 1.2);
-    }
-
-    #[test]
-    fn test_low_ram_shared_renderer_default_and_roundtrip() {
-        let mut cfg = Config::default();
-        assert!(!cfg.performance.low_ram_shared_renderer);
-
-        // Round-trip when enabled.
-        cfg.performance.low_ram_shared_renderer = true;
-        let toml_enabled = toml::to_string_pretty(&cfg).expect("Failed to serialize config");
-        let parsed_enabled: Config =
-            toml::from_str(&toml_enabled).expect("Failed to deserialize config");
-        assert!(parsed_enabled.performance.low_ram_shared_renderer);
-
-        // Round-trip when disabled.
-        cfg.performance.low_ram_shared_renderer = false;
-        let toml_disabled = toml::to_string_pretty(&cfg).expect("Failed to serialize config");
-        let parsed_disabled: Config =
-            toml::from_str(&toml_disabled).expect("Failed to deserialize config");
-        assert!(!parsed_disabled.performance.low_ram_shared_renderer);
-
-        // Backward compatibility with legacy config files lacking the field.
-        let legacy_toml = r#"
-            [performance]
-            max_active_tabs = 4
-            eco_mode = true
-        "#;
-        let parsed_legacy: Config =
-            toml::from_str(legacy_toml).expect("Failed to deserialize legacy config");
-        assert!(!parsed_legacy.performance.low_ram_shared_renderer);
-        assert!(parsed_legacy.performance.eco_mode);
-        assert_eq!(parsed_legacy.performance.max_active_tabs, 4);
-
-        let empty_parsed: Config = toml::from_str("").expect("Failed to parse empty TOML");
-        assert!(!empty_parsed.performance.low_ram_shared_renderer);
     }
 }
