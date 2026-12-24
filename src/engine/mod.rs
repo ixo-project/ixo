@@ -252,6 +252,14 @@ pub struct AcceleratedFrame {
     pub height: u32,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PopupRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
 /// Shared frame buffer written by CEF's `on_paint` or `on_accelerated_paint` and rendered to GPU texture.
 pub struct FrameBuffer {
     pub width: u32,
@@ -265,6 +273,13 @@ pub struct FrameBuffer {
     pub dirty_rects: Vec<(u32, u32, u32, u32)>,
     pub full_dirty: bool,
     skipped_blanks: u8,
+    pub popup_visible: bool,
+    pub popup_rect: PopupRect,
+    pub popup_bgra: Vec<u8>,
+    pub popup_width: u32,
+    pub popup_height: u32,
+    pub popup_accelerated: Option<AcceleratedFrame>,
+    pub popup_generation: u64,
 }
 
 impl Default for FrameBuffer {
@@ -281,6 +296,13 @@ impl Default for FrameBuffer {
             dirty_rects: Vec::new(),
             full_dirty: true,
             skipped_blanks: 0,
+            popup_visible: false,
+            popup_rect: PopupRect::default(),
+            popup_bgra: Vec::new(),
+            popup_width: 0,
+            popup_height: 0,
+            popup_accelerated: None,
+            popup_generation: 0,
         }
     }
 }
@@ -421,6 +443,39 @@ impl FrameBuffer {
         true
     }
 
+    fn update_popup_from_bgra(&mut self, buffer: *const u8, width: i32, height: i32) -> bool {
+        if buffer.is_null() || width <= 0 || height <= 0 {
+            return false;
+        }
+        let w = width as usize;
+        let h = height as usize;
+        let Some(byte_len) = w.checked_mul(h).and_then(|px| px.checked_mul(4)) else {
+            return false;
+        };
+        let src = unsafe { std::slice::from_raw_parts(buffer, byte_len) };
+        if self.popup_bgra.len() != byte_len {
+            self.popup_bgra.resize(byte_len, 0);
+        }
+        self.popup_bgra.copy_from_slice(src);
+        self.popup_width = width as u32;
+        self.popup_height = height as u32;
+        self.popup_accelerated = None;
+        self.popup_generation = self.popup_generation.wrapping_add(1);
+        self.generation = self.generation.wrapping_add(1);
+        true
+    }
+
+    fn clear_popup(&mut self) {
+        self.popup_visible = false;
+        self.popup_rect = PopupRect::default();
+        self.popup_bgra.clear();
+        self.popup_bgra.shrink_to_fit();
+        self.popup_width = 0;
+        self.popup_height = 0;
+        self.popup_accelerated = None;
+        self.popup_generation = self.popup_generation.wrapping_add(1);
+    }
+
     fn release(&mut self) {
         self.bgra.clear();
         self.bgra.shrink_to_fit();
@@ -432,6 +487,7 @@ impl FrameBuffer {
         self.dirty_rects.clear();
         self.dirty_rects.shrink_to_fit();
         self.full_dirty = true;
+        self.clear_popup();
     }
 }
 
@@ -3660,6 +3716,36 @@ wrap_render_handler! {
             0
         }
 
+        fn on_popup_show(&self, _browser: Option<&mut Browser>, show: c_int) {
+            if let Ok(mut fb) = self.frame.lock() {
+                if show != 0 {
+                    fb.popup_visible = true;
+                } else {
+                    fb.clear_popup();
+                }
+                fb.generation = fb.generation.wrapping_add(1);
+                self.frame_gen.store(fb.generation, Ordering::Release);
+                notify_cef_frame_painted();
+            }
+        }
+
+        fn on_popup_size(&self, _browser: Option<&mut Browser>, rect: Option<&Rect>) {
+            let Some(r) = rect else {
+                return;
+            };
+            if let Ok(mut fb) = self.frame.lock() {
+                fb.popup_rect = PopupRect {
+                    x: r.x,
+                    y: r.y,
+                    width: r.width.max(0) as u32,
+                    height: r.height.max(0) as u32,
+                };
+                fb.generation = fb.generation.wrapping_add(1);
+                self.frame_gen.store(fb.generation, Ordering::Release);
+                notify_cef_frame_painted();
+            }
+        }
+
         fn on_paint(
             &self,
             _browser: Option<&mut Browser>,
@@ -3698,6 +3784,26 @@ wrap_render_handler! {
                         }
                     }
                 }
+            } else if type_ == PaintElementType::POPUP {
+                if let Ok(mut fb) = self.frame.lock() {
+                    if fb.update_popup_from_bgra(buffer, width, height) {
+                        self.frame_gen.store(fb.generation, Ordering::Release);
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            notify_cef_frame_painted();
+                        }
+                        #[cfg(target_os = "macos")]
+                        {
+                            let in_pump = CEF_PUMP_BUSY.with(|b| b.get());
+                            if !in_pump {
+                                notify_cef_frame_painted();
+                            } else {
+                                CEF_FRAME_GEN.fetch_add(1, Ordering::Release);
+                                CEF_PAINT_COUNT.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -3708,7 +3814,9 @@ wrap_render_handler! {
             _dirty_rects: Option<&[Rect]>,
             info: Option<&AcceleratedPaintInfo>,
         ) {
-            if type_ != PaintElementType::VIEW || !is_zero_copy_gpu_enabled() {
+            if (type_ != PaintElementType::VIEW && type_ != PaintElementType::POPUP)
+                || !is_zero_copy_gpu_enabled()
+            {
                 return;
             }
             let Some(info) = info else {
@@ -3813,19 +3921,32 @@ wrap_render_handler! {
             let accel_opt: Option<AcceleratedFrame> = None;
 
             if let Some(accel) = accel_opt {
-                static LOGGED_FIRST: AtomicBool = AtomicBool::new(false);
-                if !LOGGED_FIRST.swap(true, Ordering::Relaxed) {
-                    eprintln!("[ixo][gpu] First Zero-Copy frame received from CEF ({w}x{h})");
+                if type_ == PaintElementType::VIEW {
+                    static LOGGED_FIRST: AtomicBool = AtomicBool::new(false);
+                    if !LOGGED_FIRST.swap(true, Ordering::Relaxed) {
+                        eprintln!("[ixo][gpu] First Zero-Copy frame received from CEF ({w}x{h})");
+                    }
+                    if let Ok(mut fb) = self.frame.lock() {
+                        fb.width = w;
+                        fb.height = h;
+                        fb.accelerated = Some(accel);
+                        fb.generation = fb.generation.wrapping_add(1);
+                        self.frame_gen.store(fb.generation, Ordering::Release);
+                        notify_cef_frame_painted();
+                    }
+                } else if type_ == PaintElementType::POPUP {
+                    if let Ok(mut fb) = self.frame.lock() {
+                        fb.popup_width = w;
+                        fb.popup_height = h;
+                        fb.popup_bgra.clear();
+                        fb.popup_accelerated = Some(accel);
+                        fb.popup_generation = fb.popup_generation.wrapping_add(1);
+                        fb.generation = fb.generation.wrapping_add(1);
+                        self.frame_gen.store(fb.generation, Ordering::Release);
+                        notify_cef_frame_painted();
+                    }
                 }
-                if let Ok(mut fb) = self.frame.lock() {
-                    fb.width = w;
-                    fb.height = h;
-                    fb.accelerated = Some(accel);
-                    fb.generation = fb.generation.wrapping_add(1);
-                    self.frame_gen.store(fb.generation, Ordering::Release);
-                    notify_cef_frame_painted();
-                }
-            } else {
+            } else if type_ == PaintElementType::VIEW {
                 trigger_zero_copy_fallback(
                     "CEF emitted invalid or empty Zero-Copy GPU texture handle",
                     true,
@@ -6148,6 +6269,18 @@ mod popup_tests {
             dirty_rects: vec![(0, 0, 100, 100)],
             full_dirty: false,
             skipped_blanks: 0,
+            popup_visible: true,
+            popup_rect: PopupRect {
+                x: 10,
+                y: 20,
+                width: 120,
+                height: 80,
+            },
+            popup_bgra: vec![9u8; 32],
+            popup_width: 120,
+            popup_height: 80,
+            popup_accelerated: None,
+            popup_generation: 3,
         };
         #[cfg(target_os = "linux")]
         {
@@ -6165,6 +6298,10 @@ mod popup_tests {
         assert_eq!((fb.width, fb.height), (0, 0));
         assert!(fb.dirty_rects.is_empty());
         assert!(fb.full_dirty);
+        assert!(!fb.popup_visible);
+        assert!(fb.popup_bgra.is_empty());
+        assert!(fb.popup_accelerated.is_none());
+        assert_eq!((fb.popup_width, fb.popup_height), (0, 0));
     }
 
     #[test]

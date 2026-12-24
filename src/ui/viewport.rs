@@ -7,7 +7,7 @@ use iced::wgpu;
 use iced::widget::shader::{self, Action, Pipeline, Primitive, Program};
 use iced::{window, Element, Event, Length, Rectangle};
 
-use crate::engine::{AcceleratedFrame, DirectInputHandle, FrameBuffer};
+use crate::engine::{AcceleratedFrame, DirectInputHandle, FrameBuffer, PopupRect};
 
 #[derive(Debug, Clone)]
 pub enum ViewportInput {
@@ -477,6 +477,49 @@ fn drain_gpu_evictions<T>(tabs: &mut HashMap<u64, T>) {
     }
 }
 
+struct PopupGpuEntry {
+    texture: wgpu::Texture,
+    _uniform_buf: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    is_cpu_texture: bool,
+    tex_size: (u32, u32),
+    tex_format: wgpu::TextureFormat,
+    last_gen: u64,
+    rect: PopupRect,
+}
+
+fn compute_popup_physical_rect(
+    clip_bounds: &Rectangle<u32>,
+    vp_logical: (f32, f32),
+    popup_rect: PopupRect,
+) -> Option<(f32, f32, f32, f32)> {
+    if clip_bounds.width == 0 || clip_bounds.height == 0 || popup_rect.width == 0 || popup_rect.height == 0 {
+        return None;
+    }
+    let scale_x = clip_bounds.width as f32 / vp_logical.0.max(1.0);
+    let scale_y = clip_bounds.height as f32 / vp_logical.1.max(1.0);
+    let clip_left = clip_bounds.x as f32;
+    let clip_top = clip_bounds.y as f32;
+    let clip_right = (clip_bounds.x + clip_bounds.width) as f32;
+    let clip_bottom = (clip_bounds.y + clip_bounds.height) as f32;
+
+    let raw_left = clip_left + (popup_rect.x as f32) * scale_x;
+    let raw_top = clip_top + (popup_rect.y as f32) * scale_y;
+    let raw_right = raw_left + (popup_rect.width as f32) * scale_x;
+    let raw_bottom = raw_top + (popup_rect.height as f32) * scale_y;
+
+    let left = raw_left.clamp(clip_left, clip_right);
+    let top = raw_top.clamp(clip_top, clip_bottom);
+    let right = raw_right.clamp(left, clip_right);
+    let bottom = raw_bottom.clamp(top, clip_bottom);
+    let w = right - left;
+    let h = bottom - top;
+    if w < 1.0 || h < 1.0 {
+        return None;
+    }
+    Some((left, top, w, h))
+}
+
 struct TabGpuEntry {
     texture: wgpu::Texture,
     uniform_buf: wgpu::Buffer,
@@ -586,6 +629,7 @@ pub struct CefGpuPipeline {
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     tabs: HashMap<u64, TabGpuEntry>,
+    popups: HashMap<u64, PopupGpuEntry>,
     tex_format: wgpu::TextureFormat,
     use_counter: u64,
 }
@@ -601,6 +645,7 @@ impl Pipeline for CefGpuPipeline {
 
     fn trim(&mut self) {
         drain_gpu_evictions(&mut self.tabs);
+        self.popups.retain(|id, _| self.tabs.contains_key(id));
     }
 }
 
@@ -693,8 +738,175 @@ impl CefGpuPipeline {
             bind_group_layout,
             sampler,
             tabs: HashMap::new(),
+            popups: HashMap::new(),
             tex_format,
             use_counter: 0,
+        }
+    }
+
+    fn upload_popup_if_needed(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        tab_id: u64,
+        fb: &mut FrameBuffer,
+    ) {
+        if !fb.popup_visible {
+            self.popups.remove(&tab_id);
+            return;
+        }
+        let rect = fb.popup_rect;
+        if let Some(accel) = fb.popup_accelerated.take() {
+            let desired_format = accel_wgpu_format(&accel, self.tex_format.is_srgb());
+            let (w, h) = (accel.width, accel.height);
+            if w > 0 && h > 0 {
+                if let Ok(tex) = import_zero_copy_texture(device, accel, desired_format) {
+                    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+                    let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("ixo_cef_popup_uniform"),
+                        size: std::mem::size_of::<UniformBytes>() as u64,
+                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("ixo_cef_popup_bg"),
+                        layout: &self.bind_group_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(&view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::Sampler(&self.sampler),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: uniform_buf.as_entire_binding(),
+                            },
+                        ],
+                    });
+                    let u = UniformBytes {
+                        vp_size: [w as f32, h as f32],
+                        tex_size: [w as f32, h as f32],
+                        edge_rgb: encode_edge_rgb([0.055, 0.067, 0.09], desired_format.is_srgb(), 0.0),
+                    };
+                    queue.write_buffer(&uniform_buf, 0, u.as_bytes());
+                    self.popups.insert(
+                        tab_id,
+                        PopupGpuEntry {
+                            texture: tex,
+                            _uniform_buf: uniform_buf,
+                            bind_group: bg,
+                            is_cpu_texture: false,
+                            tex_size: (w, h),
+                            tex_format: desired_format,
+                            last_gen: fb.popup_generation,
+                            rect,
+                        },
+                    );
+                }
+            }
+            return;
+        }
+
+        if fb.popup_width > 0 && fb.popup_height > 0 && !fb.popup_bgra.is_empty() {
+            let (w, h) = (fb.popup_width, fb.popup_height);
+            let needs_create = match self.popups.get(&tab_id) {
+                Some(entry) => {
+                    !entry.is_cpu_texture
+                        || entry.tex_size != (w, h)
+                        || entry.tex_format != self.tex_format
+                }
+                None => true,
+            };
+            if needs_create {
+                let tex = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("ixo_cef_popup_tex"),
+                    size: wgpu::Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.tex_format,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("ixo_cef_popup_uniform"),
+                    size: std::mem::size_of::<UniformBytes>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("ixo_cef_popup_bg"),
+                    layout: &self.bind_group_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&self.sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: uniform_buf.as_entire_binding(),
+                        },
+                    ],
+                });
+                let u = UniformBytes {
+                    vp_size: [w as f32, h as f32],
+                    tex_size: [w as f32, h as f32],
+                    edge_rgb: encode_edge_rgb([0.055, 0.067, 0.09], self.tex_format.is_srgb(), 0.0),
+                };
+                queue.write_buffer(&uniform_buf, 0, u.as_bytes());
+                self.popups.insert(
+                    tab_id,
+                    PopupGpuEntry {
+                        texture: tex,
+                        _uniform_buf: uniform_buf,
+                        bind_group: bg,
+                        is_cpu_texture: true,
+                        tex_size: (w, h),
+                        tex_format: self.tex_format,
+                        last_gen: 0,
+                        rect,
+                    },
+                );
+            }
+            if let Some(entry) = self.popups.get_mut(&tab_id) {
+                entry.rect = rect;
+                if entry.last_gen != fb.popup_generation || needs_create {
+                    queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &entry.texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        fb.popup_bgra.as_slice(),
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(w * 4),
+                            rows_per_image: Some(h),
+                        },
+                        wgpu::Extent3d {
+                            width: w,
+                            height: h,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                    entry.last_gen = fb.popup_generation;
+                }
+            }
+        } else if let Some(entry) = self.popups.get_mut(&tab_id) {
+            entry.rect = rect;
         }
     }
 
@@ -707,11 +919,13 @@ impl CefGpuPipeline {
         fb_arc: &Arc<Mutex<FrameBuffer>>,
     ) {
         drain_gpu_evictions(&mut self.tabs);
+        self.popups.retain(|id, _| self.tabs.contains_key(id));
         let zero_copy = crate::engine::is_zero_copy_gpu_enabled();
         let slide_px = workspace_slide_offset_px();
         let Ok(mut fb) = fb_arc.lock() else {
             return;
         };
+        self.upload_popup_if_needed(device, queue, tab_id, &mut fb);
         if zero_copy {
             let accel_opt = fb.accelerated.take();
             if accel_opt.is_none() && fb.bgra.is_empty() {
@@ -1272,6 +1486,23 @@ impl Primitive for CefPrimitive {
         pass.set_pipeline(&pipeline.pipeline);
         pass.set_bind_group(0, entry.active_bind_group(), &[]);
         pass.draw(0..6, 0..1);
+
+        if let Some(popup) = pipeline.popups.get(&self.tab_id) {
+            if let Some((px, py, pw, ph)) =
+                compute_popup_physical_rect(clip_bounds, entry.last_vp_size, popup.rect)
+            {
+                let sx = (px.floor() as u32).max(clip_bounds.x);
+                let sy = (py.floor() as u32).max(clip_bounds.y);
+                let sw = (pw.ceil() as u32).min(clip_bounds.x + clip_bounds.width - sx);
+                let sh = (ph.ceil() as u32).min(clip_bounds.y + clip_bounds.height - sy);
+                if sw > 0 && sh > 0 {
+                    pass.set_scissor_rect(sx, sy, sw, sh);
+                    pass.set_viewport(px, py, pw, ph, 0.0, 1.0);
+                    pass.set_bind_group(0, &popup.bind_group, &[]);
+                    pass.draw(0..6, 0..1);
+                }
+            }
+        }
     }
 }
 
@@ -3279,5 +3510,33 @@ mod tests {
                 .unwrap_or_else(|e| panic!("failed to decode {}: {e}", path.display()));
             assert_eq!((img.width(), img.height()), (1920, 1080), "{name} dimensions");
         }
+    }
+
+    #[test]
+    fn test_popup_physical_rect_scales_and_clamps() {
+        let clip = Rectangle {
+            x: 100,
+            y: 50,
+            width: 1000,
+            height: 800,
+        };
+        let popup = PopupRect {
+            x: 20,
+            y: 40,
+            width: 200,
+            height: 150,
+        };
+        // 2x HiDPI scale: logical 500x400 -> physical 1000x800
+        let got = compute_popup_physical_rect(&clip, (500.0, 400.0), popup);
+        assert_eq!(got, Some((140.0, 130.0, 400.0, 300.0)));
+
+        // Zero-sized popup is ignored cleanly
+        let empty = PopupRect {
+            x: 10,
+            y: 10,
+            width: 0,
+            height: 100,
+        };
+        assert_eq!(compute_popup_physical_rect(&clip, (500.0, 400.0), empty), None);
     }
 }

@@ -13,5 +13,9 @@ title = "Zero-Reload Native Tab Freeze"
 summary = "Background tabs freeze cleanly after 75s (skipping audio, WhatsApp/Discord notifications, and whitelisted sites) and resume in <30ms with forms and paused videos intact."
 
 [[fixes]]
+title = "HTML <select> Dropdown & Picker Popups Fixed"
+summary = "Webpage <select> dropdown menus, <datalist>, date, and color pickers now render cleanly over the viewport in both Zero-Copy GPU and Compatibility modes."
+
+[[fixes]]
 title = "27 RAM, VRAM, Startup & CPU Optimizations"
 summary = "Compact ThreatDb, cached adblock engine.dat, incremental SQLite History, GPU/DMA-BUF/DevTools/WebPanel leak fixes, 1080p JPEG wallpapers, 8 fewer crates, and smarter video redraw pacing."

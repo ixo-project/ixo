@@ -33,6 +33,7 @@
 
 - **Single-Process Multi-Window (`Ctrl+N`):** Right-click **"Open Link in New Window"**, tab menu **"Move Tab to New Window"**, and **`Ctrl+N`** open new windows sharing logins, cookies, extensions, and one Chromium runtime (~250–400 MB lighter per extra window).
 - **Two-Stage Tab Freeze (Zero Reload):** Idle background tabs freeze via Chromium's native lifecycle API after 75s (skipping audio, notifications, WebRTC, and pinned/whitelisted tabs) and resume in `<30ms` with forms, scroll position, and paused videos intact.
+- **HTML `<select>` Dropdown & Picker Fix:** Implemented CEF OSR `PaintElementType::POPUP` (`on_popup_show`/`on_popup_size`) GPU overlay rendering so webpage `<select>` dropdowns, date pickers, and `<datalist>` menus render cleanly.
 - **27 Zero-UX-Loss RAM, VRAM & CPU Fixes:** Compact `ThreatDb`, binary `adblock` cache (`engine.dat`), `CefGpuPipeline::trim()`, `Atlas::shrink()`, DMA-BUF ring cap (`12 → 6`), zero-copy `cdp_pipe` shrink, 3-minute DevTools grace auto-close, compressed 1080p JPEG wallpapers, 8 fewer crates (dropped unused `iced` `"svg"`), incremental SQLite History, cross-OS `WGPU_POWER_PREF="low"`, and smarter video redraw pacing.
 
 <details>
