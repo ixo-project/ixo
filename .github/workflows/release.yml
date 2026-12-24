@@ -532,6 +532,24 @@ jobs:
           name: github-pages-${{ github.run_attempt }}
           path: pages-out
 
+      - name: Wait for Pages artifact to appear in API
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+          ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
+        run: |
+          for i in $(seq 1 12); do
+            found=$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/artifacts" \
+              --jq "[.artifacts[] | select(.name == \"${ARTIFACT_NAME}\")] | length")
+            if [ "${found}" -ge 1 ]; then
+              echo "Artifact ${ARTIFACT_NAME} visible (attempt ${i})."
+              exit 0
+            fi
+            echo "Waiting for ${ARTIFACT_NAME} in API (attempt ${i}/12)..."
+            sleep 5
+          done
+
       - name: Deploy DNF repository to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
