@@ -5,302 +5,275 @@ use iced::{window, Event, Task};
 use crate::config::{SidebarMode, TabLayout};
 use crate::ui::app::{
     format_display_url, is_internal_page, last_cursor_pos, make_tab_thumbnail, ActiveDrawer,
-    Message, IxoApp, SIDEBAR_COMPACT_W,
+    IxoApp, Message, WindowRequest, SIDEBAR_COMPACT_W,
 };
 
 impl IxoApp {
     pub(super) fn try_update_events(&mut self, message: Message) -> Result<Task<Message>, Message> {
         match message {
-            Message::Tick => Ok(self.handle_tick()),
             Message::GlobalEvent(ev) => Ok(self.handle_global_event(ev)),
             other => Err(other),
         }
     }
 
-    fn handle_tick(&mut self) -> Task<Message> {
-                if crate::engine::take_direct_input_seen() {
-                    self.last_activity_at = Instant::now();
+    pub(super) fn handle_window_tick(
+        &mut self,
+        allow_fg_reclaim: bool,
+        any_live_web_across_windows: bool,
+    ) -> Task<Message> {
+        {
+            // First ticks of the window's event loop, so the run log shows it ran.
+            static TICKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n == 0 || n == 50 {
+                crate::diag::note(&format!(
+                    "Window running (tick {n}, {} tabs)",
+                    self.tabs.tab_count()
+                ));
+            }
+        }
+        if let Some(ref g) = self.glance {
+            if let Some(closed_at) = g.closing_at {
+                if closed_at.elapsed().as_millis() >= 160 {
+                    self.finalize_close_glance();
                 }
-                {
-                    // Every 20 s, close Chromium's camera/screen capture service if no tab uses it.
-                    static NEXT_CAPTURE_CHECK: std::sync::Mutex<Option<Instant>> =
-                        std::sync::Mutex::new(None);
-                    if let Ok(mut next) = NEXT_CAPTURE_CHECK.lock() {
-                        let now = Instant::now();
-                        if next.is_none_or(|t| now >= t) {
-                            *next = Some(now + std::time::Duration::from_secs(20));
-                            crate::engine::capture_idle::check_in_background();
-                        }
-                    }
-                }
-                {
-                    // First ticks of the window's event loop, so the run log shows it ran.
-                    static TICKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-                    let n = TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if n == 0 || n == 50 {
-                        crate::diag::note(&format!(
-                            "Window running (tick {n}, {} tabs)",
-                            self.tabs.tab_count()
-                        ));
-                    }
-                }
-                crate::engine::pump_cef_burst();
-                if let Some(ref g) = self.glance {
-                    if let Some(closed_at) = g.closing_at {
-                        if closed_at.elapsed().as_millis() >= 160 {
-                            self.finalize_close_glance();
-                        }
-                    }
-                }
-                self.drain_engine_events();
-                if self.update_apply_when_ready
-                    && matches!(
-                        self.update_status,
-                        crate::browser::updater::UpdateStatus::Ready(_)
-                    )
-                {
-                    self.update_apply_when_ready = false;
-                    return Task::done(Message::UpdaterApplyNow);
-                }
-                self.tick_sidebar_anim();
-                self.tick_workspace_slide();
+            }
+        }
+        self.drain_engine_events();
+        if self.update_apply_when_ready
+            && matches!(
+                self.update_status,
+                crate::browser::updater::UpdateStatus::Ready(_)
+            )
+        {
+            self.update_apply_when_ready = false;
+            return Task::done(Message::UpdaterApplyNow);
+        }
+        self.tick_sidebar_anim();
+        self.tick_workspace_slide();
 
-                // Debounced session persistence: coalesce rapid UI bursts briefly, then hand off
-                // to the off-thread debounced session writer (so fsync never stalls the UI thread).
-                self.maybe_schedule_debounced_session_save();
+        // Debounced session persistence: coalesce rapid UI bursts briefly, then hand off
+        // to the off-thread debounced session writer (so fsync never stalls the UI thread).
+        self.maybe_schedule_debounced_session_save();
 
-                // Auto-close hidden DevTools after the 180s grace window to free renderer RAM.
-                self.maybe_auto_close_hidden_devtools(Instant::now());
+        // Auto-close hidden DevTools after the 180s grace window to free renderer RAM.
+        self.maybe_auto_close_hidden_devtools(Instant::now());
 
-                // Pick up the newest completed off-thread process-tree memory sample.
-                let sampled = crate::engine::latest_process_tree_memory_bytes();
-                if sampled > 0 {
-                    self.cached_process_ram_bytes = sampled;
-                }
+        // Pick up the newest completed off-thread process-tree memory sample.
+        let sampled = crate::engine::latest_process_tree_memory_bytes();
+        if sampled > 0 {
+            self.cached_process_ram_bytes = sampled;
+        }
 
-                // Poll /proc memory every 4s ONLY while Eco popover or Task Manager is open;
-                // back off to every 30s when closed (still fresh for the 60-90s auto-reclaim check).
-                self.sync_task_manager_open();
-                let mem_monitor_open = self.eco_popover_open || self.is_task_manager_active();
-                let mem_poll_secs: u64 = if mem_monitor_open { 4 } else { 30 };
-                if self.last_mem_poll.elapsed().as_secs() >= mem_poll_secs
-                    && self.last_activity_at.elapsed().as_millis() >= 600
-                {
-                    self.last_mem_poll = Instant::now();
-                    crate::engine::request_process_tree_memory_refresh();
-                    for tab in self.tabs.tabs.iter_mut() {
-                        tab.mem_bytes = crate::engine::tab_js_heap(&tab.url);
-                    }
-                }
+        // Poll /proc memory every 4s ONLY while Eco popover or Task Manager is open;
+        // back off to every 30s when closed (still fresh for the 60-90s auto-reclaim check).
+        let mem_monitor_open = self.eco_popover_open || self.is_task_manager_active();
+        let mem_poll_secs: u64 = if mem_monitor_open { 4 } else { 30 };
+        if self.last_mem_poll.elapsed().as_secs() >= mem_poll_secs
+            && self.last_activity_at.elapsed().as_millis() >= 600
+        {
+            self.last_mem_poll = Instant::now();
+            crate::engine::request_process_tree_memory_refresh();
+            for tab in self.tabs.tabs.iter_mut() {
+                tab.mem_bytes = crate::engine::tab_js_heap(&tab.url);
+            }
+        }
 
-                // Run favicon housekeeping every 4s (never during active scroll/input bursts),
-                // touching disk ONLY for tabs/shortcuts/bookmarks missing an in-memory handle.
-                if self.last_favicon_poll.elapsed().as_secs() >= 4
-                    && self.last_activity_at.elapsed().as_millis() >= 600
-                {
-                    self.last_favicon_poll = Instant::now();
-                    let missing: Vec<String> = self
-                        .tabs
-                        .tabs
+        // Run favicon housekeeping every 4s (never during active scroll/input bursts),
+        // touching disk ONLY for tabs/shortcuts/bookmarks missing an in-memory handle.
+        if self.last_favicon_poll.elapsed().as_secs() >= 4
+            && self.last_activity_at.elapsed().as_millis() >= 600
+        {
+            self.last_favicon_poll = Instant::now();
+            let missing: Vec<String> = self
+                .tabs
+                .tabs
+                .iter()
+                .map(|t| t.url.as_str())
+                .chain(self.config.shortcuts.iter().map(|s| s.url.as_str()))
+                .chain(
+                    self.config
+                        .search
+                        .engines
                         .iter()
-                        .map(|t| t.url.as_str())
-                        .chain(self.config.shortcuts.iter().map(|s| s.url.as_str()))
-                        .chain(
-                            self.config
-                                .search
-                                .engines
-                                .iter()
-                                .map(|e| e.url_template.as_str()),
-                        )
-                        .chain(self.config.web_panels.iter().map(|w| w.url.as_str()))
-                        .chain(
-                            self.bookmarks
-                                .entries
-                                .iter()
-                                .filter(|b| b.folder == "Bookmarks Toolbar" && !b.is_separator())
-                                .map(|b| b.url.as_str()),
-                        )
-                        .filter(|u| !self.favicons.has_handle(u))
-                        .map(str::to_string)
-                        .collect();
-                    for u in missing {
-                        self.favicons.reload_if_cached(&u);
-                    }
-                    if self.favicons.len() > crate::ui::favicon_cache::MAX_FAVICON_HANDLES {
-                        self.prune_favicon_handles();
-                    }
-                }
-                if self.last_idle_hibernate_check.elapsed().as_secs() >= 15 {
-                    self.last_idle_hibernate_check = Instant::now();
-                    // Stage 1: Freeze eligible hidden tabs (>=75s) & Web Panels (>=120s) with 0 reload.
-                    self.freeze_eligible_background_tabs();
-                    self.freeze_eligible_web_panels();
-                    // Stage 2: Put long-idle tabs to sleep (0 MB RAM).
-                    let eco = self.effective_eco_mode();
-                    let mins = if eco {
-                        if self.config.performance.hibernate_after_minutes == 0 {
-                            2
-                        } else {
-                            self.config.performance.hibernate_after_minutes.min(2)
-                        }
-                    } else {
-                        self.config.performance.hibernate_after_minutes
-                    };
-                    if mins > 0 {
-                        let hibernated = self.tabs.hibernate_idle_older_than(
-                            mins,
-                            self.split_tab_id,
-                            self.config.performance.keep_audio_awake,
-                            self.config.performance.keep_pinned_awake,
-                        );
-                        self.handle_hibernated_tabs(&hibernated);
-                    }
-                }
-                if let Some(started) = self.whats_new_anim {
-                    if started.elapsed().as_millis() >= 440 {
-                        self.whats_new_anim = None;
-                    }
-                }
-                if self.last_battery_check.elapsed().as_secs() >= 30 {
-                    self.last_battery_check = Instant::now();
-                    crate::ui::favicon_cache::prune_failed_hosts();
-                    let batt = crate::engine::is_on_battery_power();
-                    if batt != self.on_battery {
-                        self.on_battery = batt;
-                        self.apply_performance_mode();
-                    }
-                }
-                if self.config.general.auto_check_updates
-                    && self.last_update_check.elapsed().as_secs()
-                        >= crate::browser::updater::background_check_interval_secs(
-                            self.update_check_failures,
-                        )
-                    && matches!(
-                        self.update_status,
-                        crate::browser::updater::UpdateStatus::Idle
-                            | crate::browser::updater::UpdateStatus::UpToDate { .. }
-                            | crate::browser::updater::UpdateStatus::Error(_)
-                    )
-                {
-                    self.last_update_check = Instant::now();
-                    crate::browser::updater::spawn_check_thread(
-                        self.config.general.auto_download_updates,
-                        std::time::Duration::ZERO,
-                        self.updater_tx.clone(),
-                    );
-                }
-                // One-shot startup working-set trim (~2 s after launch) strictly when Ixo opens
-                // onto Startpage / internal UI with zero live webviews. If session restore opened
-                // directly into a web page, skip so active page loading never page-faults.
-                if !self.startup_trim_done
-                    && self.started_at.elapsed() >= std::time::Duration::from_secs(2)
-                {
-                    self.startup_trim_done = true;
-                    let has_live_web = self.tabs.tabs.iter().any(|t| t.webview.is_some())
-                        || !self.web_panel_views.is_empty()
-                        || self.glance.is_some();
-                    if !has_live_web {
-                        let _ = std::thread::Builder::new()
-                            .name("ixo-startup-trim".to_string())
-                            .spawn(|| {
-                                crate::engine::trim_os_working_sets();
-                            });
-                    }
-                }
-                // Promptly reclaim RAM ~8s after minimizing (debounced to at most once every 30s)
-                // so switching away to heavy apps or games frees memory quickly.
-                if self.window_minimized
-                    && !self.minimized_reclaim_triggered
-                    && self
-                        .minimized_since
-                        .is_some_and(|t| t.elapsed().as_secs() >= 8)
-                    && self.last_auto_reclaim.elapsed().as_secs() >= 30
-                {
-                    self.minimized_reclaim_triggered = true;
-                    self.spawn_background_memory_reclaim(true);
-                }
-
-                // Automatic, notification-safe memory reclaim: gently flushes stale decoded
-                // image/GPU caches & compacts background V8 heaps during idle moments so heavy
-                // SPAs stay lean without manual "Free RAM Now" clicks and without disconnecting
-                // WebSockets or missing notifications.
-                let is_quiet = self.window_minimized
-                    || self.unfocused_since.is_some()
-                    || self.effective_eco_mode();
-                let reclaim_interval_secs = if is_quiet { 60 } else { 90 };
-                let reclaim_threshold_bytes = if is_quiet {
-                    420 * 1024 * 1024
+                        .map(|e| e.url_template.as_str()),
+                )
+                .chain(self.config.web_panels.iter().map(|w| w.url.as_str()))
+                .chain(
+                    self.bookmarks
+                        .entries
+                        .iter()
+                        .filter(|b| b.folder == "Bookmarks Toolbar" && !b.is_separator())
+                        .map(|b| b.url.as_str()),
+                )
+                .filter(|u| !self.favicons.has_handle(u))
+                .map(str::to_string)
+                .collect();
+            for u in missing {
+                self.favicons.reload_if_cached(&u);
+            }
+            if self.favicons.len() > crate::ui::favicon_cache::MAX_FAVICON_HANDLES {
+                self.prune_favicon_handles();
+            }
+        }
+        if self.last_idle_hibernate_check.elapsed().as_secs() >= 15 {
+            self.last_idle_hibernate_check = Instant::now();
+            // Stage 1: Freeze eligible hidden tabs (>=75s) & Web Panels (>=120s) with 0 reload.
+            self.freeze_eligible_background_tabs();
+            self.freeze_eligible_web_panels();
+            // Stage 2: Put long-idle tabs to sleep (0 MB RAM).
+            let eco = self.effective_eco_mode();
+            let mins = if eco {
+                if self.config.performance.hibernate_after_minutes == 0 {
+                    2
                 } else {
-                    600 * 1024 * 1024
-                };
-                if self.last_auto_reclaim.elapsed().as_secs() >= reclaim_interval_secs
-                    && (self.window_minimized || self.last_activity_at.elapsed().as_secs() >= 12)
-                    && self.cached_process_ram_bytes >= reclaim_threshold_bytes
-                {
-                    let include_fg = self.window_minimized
-                        || self
-                            .unfocused_since
-                            .map(|t| t.elapsed().as_secs() >= 20)
-                            .unwrap_or(false);
-                    self.spawn_background_memory_reclaim(include_fg);
+                    self.config.performance.hibernate_after_minutes.min(2)
                 }
+            } else {
+                self.config.performance.hibernate_after_minutes
+            };
+            if mins > 0 {
+                let hibernated = self.tabs.hibernate_idle_older_than(
+                    mins,
+                    self.split_tab_id,
+                    self.config.performance.keep_audio_awake,
+                    self.config.performance.keep_pinned_awake,
+                );
+                self.handle_hibernated_tabs(&hibernated);
+            }
+        }
+        if let Some(started) = self.whats_new_anim {
+            if started.elapsed().as_millis() >= 440 {
+                self.whats_new_anim = None;
+            }
+        }
+        if self.last_battery_check.elapsed().as_secs() >= 30 {
+            self.last_battery_check = Instant::now();
+            let batt = crate::engine::is_on_battery_power();
+            if batt != self.on_battery {
+                self.on_battery = batt;
+                self.apply_performance_mode();
+            }
+        }
+        if self.is_session_owner
+            && self.config.general.auto_check_updates
+            && self.last_update_check.elapsed().as_secs()
+                >= crate::browser::updater::background_check_interval_secs(
+                    self.update_check_failures,
+                )
+            && matches!(
+                self.update_status,
+                crate::browser::updater::UpdateStatus::Idle
+                    | crate::browser::updater::UpdateStatus::UpToDate { .. }
+                    | crate::browser::updater::UpdateStatus::Error(_)
+            )
+        {
+            self.last_update_check = Instant::now();
+            crate::browser::updater::spawn_check_thread(
+                self.config.general.auto_download_updates,
+                std::time::Duration::ZERO,
+                self.updater_tx.clone(),
+            );
+        }
+        // One-shot startup working-set trim (~2 s after launch) strictly when Ixo opens
+        // onto Startpage / internal UI with zero live webviews across all open windows.
+        if !self.startup_trim_done
+            && self.started_at.elapsed() >= std::time::Duration::from_secs(2)
+        {
+            self.startup_trim_done = true;
+            if !any_live_web_across_windows {
+                let _ = std::thread::Builder::new()
+                    .name("ixo-startup-trim".to_string())
+                    .spawn(|| {
+                        crate::engine::trim_os_working_sets();
+                    });
+            }
+        }
+        // Promptly reclaim RAM ~8s after minimizing (debounced to at most once every 30s)
+        // so switching away to heavy apps or games frees memory quickly.
+        if self.window_minimized
+            && !self.minimized_reclaim_triggered
+            && self
+                .minimized_since
+                .is_some_and(|t| t.elapsed().as_secs() >= 8)
+            && self.last_auto_reclaim.elapsed().as_secs() >= 30
+        {
+            self.minimized_reclaim_triggered = true;
+            self.spawn_background_memory_reclaim(allow_fg_reclaim);
+        }
 
-                if let Some(fs) = self.pending_fullscreen_mode.take() {
-                    if let Some(wid) = self.window_id {
-                        return window::set_mode(
-                            wid,
-                            if fs {
-                                window::Mode::Fullscreen
-                            } else {
-                                window::Mode::Windowed
-                            },
-                        );
+        // Automatic, notification-safe memory reclaim: gently flushes stale decoded
+        // image/GPU caches & compacts background V8 heaps during idle moments so heavy
+        // SPAs stay lean without manual "Free RAM Now" clicks and without disconnecting
+        // WebSockets or missing notifications.
+        let is_quiet = self.window_minimized
+            || self.unfocused_since.is_some()
+            || self.effective_eco_mode();
+        let reclaim_interval_secs = if is_quiet { 60 } else { 90 };
+        let reclaim_threshold_bytes = if is_quiet {
+            420 * 1024 * 1024
+        } else {
+            600 * 1024 * 1024
+        };
+        if self.last_auto_reclaim.elapsed().as_secs() >= reclaim_interval_secs
+            && (self.window_minimized || self.last_activity_at.elapsed().as_secs() >= 12)
+            && self.cached_process_ram_bytes >= reclaim_threshold_bytes
+        {
+            self.spawn_background_memory_reclaim(allow_fg_reclaim);
+        }
+
+        if let Some(fs) = self.pending_fullscreen_mode.take() {
+            if let Some(wid) = self.window_id {
+                return window::set_mode(
+                    wid,
+                    if fs {
+                        window::Mode::Fullscreen
+                    } else {
+                        window::Mode::Windowed
+                    },
+                );
+            }
+        }
+
+        if self.pending_focus_window {
+            if let Some(wid) = self.window_id {
+                self.pending_focus_window = false;
+                return Task::batch([window::minimize(wid, false), window::gain_focus(wid)]);
+            }
+        }
+
+        let animating_chrome = self.sidebar_anim.is_some() || self.drawer_anim.is_some();
+        if !animating_chrome {
+            if let Some((at, w, h)) = self.pending_resize {
+                if at.elapsed().as_millis() >= 24 {
+                    self.pending_resize = None;
+                    if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                        wv.resize(w, h);
                     }
                 }
-
-                if self.pending_focus_window {
-                    if let Some(wid) = self.window_id {
-                        self.pending_focus_window = false;
-                        return Task::batch([window::minimize(wid, false), window::gain_focus(wid)]);
-                    }
-                }
-
-                let animating_chrome =
-                    self.sidebar_anim.is_some() || self.drawer_anim.is_some();
-                if !animating_chrome {
-                    if let Some((at, w, h)) = self.pending_resize {
-                        if at.elapsed().as_millis() >= 24 {
-                            self.pending_resize = None;
-                            if let Some(wv) =
-                                self.tabs.active_tab().and_then(|t| t.webview.as_ref())
-                            {
-                                wv.resize(w, h);
-                            }
+            }
+            if let Some((at, w, h)) = self.pending_split_resize {
+                if at.elapsed().as_millis() >= 24 {
+                    self.pending_split_resize = None;
+                    if let Some(sid) = self.split_tab_id {
+                        if let Some(wv) =
+                            self.tabs.get_tab(sid).and_then(|t| t.webview.as_ref())
+                        {
+                            wv.resize(w, h);
                         }
                     }
-                    if let Some((at, w, h)) = self.pending_split_resize {
-                        if at.elapsed().as_millis() >= 24 {
-                            self.pending_split_resize = None;
-                            if let Some(sid) = self.split_tab_id {
-                                if let Some(wv) =
-                                    self.tabs.get_tab(sid).and_then(|t| t.webview.as_ref())
-                                {
-                                    wv.resize(w, h);
-                                }
-                            }
-                        }
-                    }
                 }
-                // Poll minimized state on a 2s wall-clock interval (and skip when actively scrolling)
-                // instead of every 10 ticks, which caused 14+ Wayland roundtrips/sec at 144Hz.
-                if self.last_minimized_poll.elapsed().as_secs() >= 2
-                    && self.last_activity_at.elapsed().as_millis() >= 800
-                {
-                    self.last_minimized_poll = Instant::now();
-                    self.update_efficiency();
-                    return self.query_window_minimized();
-                }
-                Task::none()
+            }
+        }
+        // Poll minimized state on a 2s wall-clock interval (and skip when actively scrolling)
+        // instead of every 10 ticks, which caused 14+ Wayland roundtrips/sec at 144Hz.
+        if self.last_minimized_poll.elapsed().as_secs() >= 2
+            && self.last_activity_at.elapsed().as_millis() >= 800
+        {
+            self.last_minimized_poll = Instant::now();
+            return self.query_window_minimized();
+        }
+        Task::none()
     }
 
     fn handle_global_event(&mut self, ev: Event) -> Task<Message> {
@@ -333,7 +306,6 @@ impl IxoApp {
                         self.set_window_minimized(false);
                         self.sync_viewport_after_layout_change();
                     }
-                    self.update_efficiency();
                     self.apply_performance_mode();
                     if focused {
                         let active = self.tabs.active_tab().and_then(|t| t.webview.as_ref());
@@ -348,17 +320,8 @@ impl IxoApp {
                     return Task::none();
                 }
                 if let Event::Window(window::Event::CloseRequested) = ev {
-                    crate::diag::note("Exit: the window was closed");
-                    if self.config.privacy.clear_cookies_on_close {
-                        crate::engine::clear_all_cookies();
-                    }
-                    if self.config.downloads.clear_on_exit {
-                        self.downloads.clear_completed();
-                    } else {
-                        self.downloads.save();
-                    }
-                    self.flush_session_save();
-                    return iced::exit();
+                    self.pending_window_requests.push(WindowRequest::CloseThisWindow);
+                    return Task::none();
                 }
                 if let Event::Window(window::Event::Resized(sz)) = ev {
                     if sz.width < 1.0 || sz.height < 1.0 {
@@ -1007,6 +970,9 @@ impl IxoApp {
                                 }
                                 "t" | "T" => {
                                     return self.update(Message::NewTab);
+                                }
+                                "n" | "N" => {
+                                    return self.update(Message::NewWindow);
                                 }
                                 "w" | "W" => {
                                     if let Some(id) = self.tabs.active_tab_id {

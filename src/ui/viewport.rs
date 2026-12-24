@@ -437,6 +437,23 @@ fn dmabuf_key_for(accel: &AcceleratedFrame, format: wgpu::TextureFormat) -> Opti
 
 static PENDING_GPU_EVICTIONS: std::sync::OnceLock<std::sync::Mutex<Vec<u64>>> =
     std::sync::OnceLock::new();
+static OPEN_WINDOW_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+
+/// Updates the active open-window count so `CefGpuPipeline`'s LRU texture cap scales cleanly
+/// with visible panes across multiple windows (strictly 3 textures when 1 window is open).
+pub fn set_open_window_count(count: usize) {
+    OPEN_WINDOW_COUNT.store(count.max(1), std::sync::atomic::Ordering::Relaxed);
+}
+
+#[inline]
+fn gpu_texture_lru_cap_for(open_windows: usize) -> usize {
+    open_windows.max(1).saturating_mul(3).min(24)
+}
+
+#[inline]
+fn gpu_texture_lru_cap() -> usize {
+    gpu_texture_lru_cap_for(OPEN_WINDOW_COUNT.load(std::sync::atomic::Ordering::Relaxed))
+}
 
 /// Schedules immediate release of GPU textures / Linux DMA-BUF ring slots for a closed,
 /// sleeping, or hidden tab so Ixo Browser Core never holds stale VRAM/RAM buffers.
@@ -726,7 +743,8 @@ impl CefGpuPipeline {
             }
 
             self.use_counter = self.use_counter.wrapping_add(1);
-            while self.tabs.len() >= 3 && !self.tabs.contains_key(&tab_id) {
+            let lru_cap = gpu_texture_lru_cap();
+            while self.tabs.len() >= lru_cap && !self.tabs.contains_key(&tab_id) {
                 if let Some((&oldest_id, _)) = self.tabs.iter().min_by_key(|(_, e)| e.last_used) {
                     self.tabs.remove(&oldest_id);
                 } else {
@@ -1023,9 +1041,10 @@ impl CefGpuPipeline {
             return;
         }
 
-        // Cap GPU textures strictly to visible panes (max 3: primary, split, devtools) via LRU
+        // Cap GPU textures strictly to visible panes (3 per open window: primary, split, devtools) via LRU
         self.use_counter = self.use_counter.wrapping_add(1);
-        while self.tabs.len() >= 3 && !self.tabs.contains_key(&tab_id) {
+        let lru_cap = gpu_texture_lru_cap();
+        while self.tabs.len() >= lru_cap && !self.tabs.contains_key(&tab_id) {
             if let Some((&oldest_id, _)) = self.tabs.iter().min_by_key(|(_, e)| e.last_used) {
                 self.tabs.remove(&oldest_id);
             } else {
@@ -3215,19 +3234,32 @@ mod tests {
 
     #[test]
     fn test_drain_gpu_evictions_removes_scheduled_tabs() {
-        let mut tabs: HashMap<u64, &'static str> = HashMap::new();
-        tabs.insert(101, "active");
-        tabs.insert(202, "closed");
-        tabs.insert(303, "minimized");
+        let active_id = crate::tab::allocate_global_tab_id();
+        let closed_id = crate::tab::allocate_global_tab_id();
+        let minimized_id = crate::tab::allocate_global_tab_id();
 
-        evict_gpu_tab(202);
-        evict_gpu_tab(303);
-        evict_gpu_tab(202); // duplicate should be deduplicated cleanly
+        let mut tabs: HashMap<u64, &'static str> = HashMap::new();
+        tabs.insert(active_id, "active");
+        tabs.insert(closed_id, "closed");
+        tabs.insert(minimized_id, "minimized");
+
+        evict_gpu_tab(closed_id);
+        evict_gpu_tab(minimized_id);
+        evict_gpu_tab(closed_id); // duplicate should be deduplicated cleanly
         drain_gpu_evictions(&mut tabs);
 
-        assert!(tabs.contains_key(&101));
-        assert!(!tabs.contains_key(&202));
-        assert!(!tabs.contains_key(&303));
+        assert!(tabs.contains_key(&active_id));
+        assert!(!tabs.contains_key(&closed_id));
+        assert!(!tabs.contains_key(&minimized_id));
+    }
+
+    #[test]
+    fn test_gpu_texture_lru_cap_scales_with_open_window_count() {
+        assert_eq!(gpu_texture_lru_cap_for(0), 3);
+        assert_eq!(gpu_texture_lru_cap_for(1), 3);
+        assert_eq!(gpu_texture_lru_cap_for(2), 6);
+        assert_eq!(gpu_texture_lru_cap_for(4), 12);
+        assert_eq!(gpu_texture_lru_cap_for(10), 24);
     }
 
     #[cfg(target_os = "linux")]

@@ -5,8 +5,8 @@ pub(crate) mod page_icon;
 mod screen_share;
 pub mod widevine;
 pub use cdp_mem::{
-    close_cdp_target, normalize_target_url, reclaim_browser_memory, set_foreground_urls,
-    set_tab_frozen_by_url, set_task_manager_open, CdpTargetInfo,
+    close_cdp_target, foreground_urls_snapshot, normalize_target_url, reclaim_browser_memory,
+    set_foreground_urls, set_tab_frozen_by_url, set_task_manager_open, CdpTargetInfo,
 };
 
 /// Live DevTools targets (pages, iframes, workers) in the `/json` shape.
@@ -3114,8 +3114,6 @@ static DEVTOOLS_MSG_ID: AtomicU64 = AtomicU64::new(1000);
 /// persisted site permissions only need to be synced once per process (live changes still sync
 /// immediately via `CefTabHandle::sync_site_permission`).
 static INITIAL_PERMS_SYNCED: AtomicBool = AtomicBool::new(false);
-/// Reserved synthetic `tab_id` used by the built-in F12 DevTools frontend (`devtools://`).
-const DEVTOOLS_FRONTEND_TAB_ID: u64 = u64::MAX - 1;
 
 fn dispatch_web_notification_payload(payload: &str) {
     #[derive(serde::Deserialize)]
@@ -3236,7 +3234,7 @@ fn send_cdp_permission_sync(
 fn install_early_document_scripts(tab_id: u64, host: &BrowserHost) {
     // Keep the built-in F12 DevTools frontend (`devtools://`) completely untouched; it never
     // needs web page shims or a recursive `Page.enable` observer attached to itself.
-    if tab_id == DEVTOOLS_FRONTEND_TAB_ID {
+    if crate::tab::is_devtools_tab_id(tab_id) {
         return;
     }
     let mut observer = IxoDevToolsObserver::new();

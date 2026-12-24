@@ -9,7 +9,8 @@ use crate::storage::{
 };
 use crate::ui::app::{
     check_is_default_browser, load_wallpaper_handle, make_custom_wallpaper_preview_for,
-    make_default_browser, ActiveDrawer, CachedIcons, Message, SettingsCategory, IxoApp,
+    make_default_browser, ActiveDrawer, CachedIcons, IxoApp, Message, SettingsCategory,
+    WindowRequest,
 };
 
 impl IxoApp {
@@ -132,16 +133,8 @@ impl IxoApp {
                     match crate::browser::updater::launch_ready_update(&pending) {
                         Ok(true) => {
                             crate::diag::note(&format!("Exit: installing update v{ver}"));
-                            if self.config.privacy.clear_cookies_on_close {
-                                crate::engine::clear_all_cookies();
-                            }
-                            if self.config.downloads.clear_on_exit {
-                                self.downloads.clear_completed();
-                            } else {
-                                self.downloads.save();
-                            }
-                            self.save_session();
-                            return Ok(iced::exit());
+                            self.pending_window_requests.push(WindowRequest::QuitApplication);
+                            return Ok(Task::none());
                         }
                         Ok(false) => {
                             self.update_status =

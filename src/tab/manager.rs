@@ -1,7 +1,33 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use super::tab_item::{default_workspace_id, default_workspaces, Tab, TabState, Workspace};
+
+static GLOBAL_NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
+
+/// High ID range reserved exclusively for built-in F12 DevTools frontend views (`devtools://`)
+/// so CEF skips web-page document script injection while giving every open window a globally
+/// unique, collision-free DevTools GPU / CEF tab ID.
+pub const DEVTOOLS_TAB_ID_BASE: u64 = 1u64 << 62;
+static GLOBAL_NEXT_DEVTOOLS_TAB_ID: AtomicU64 = AtomicU64::new(DEVTOOLS_TAB_ID_BASE);
+
+/// Allocates a process-global unique tab ID (starting at 1) shared across all open windows,
+/// Glance previews, and Web Panels so GPU textures, CEF registrations, and adblock counters
+/// never collide across windows.
+pub fn allocate_global_tab_id() -> u64 {
+    GLOBAL_NEXT_TAB_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Allocates a process-global unique DevTools frontend tab ID for a window.
+pub fn allocate_global_devtools_tab_id() -> u64 {
+    GLOBAL_NEXT_DEVTOOLS_TAB_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Returns `true` if `tab_id` belongs to a built-in DevTools frontend view.
+pub fn is_devtools_tab_id(tab_id: u64) -> bool {
+    tab_id >= DEVTOOLS_TAB_ID_BASE
+}
 
 pub const ACTIVE_WORK_GRACE_SECS: u64 = 30 * 60;
 pub const MAX_AUTO_ACTIVE_WORK_TABS: usize = 2;
@@ -19,7 +45,6 @@ pub enum TabWakeStatus {
 pub struct TabManager {
     pub tabs: Vec<Tab>,
     pub active_tab_id: Option<u64>,
-    next_id: u64,
     pub max_active_tabs: usize,
     pub never_hibernate_hosts: Vec<String>,
     /// Settings mirrored from the config: audio-playing and pinned tabs stay awake and do not
@@ -38,7 +63,6 @@ impl TabManager {
         Self {
             tabs: Vec::new(),
             active_tab_id: None,
-            next_id: 1,
             max_active_tabs: max_active_tabs.max(1),
             never_hibernate_hosts: Vec::new(),
             keep_audio_awake: true,
@@ -381,9 +405,7 @@ impl TabManager {
     }
 
     pub fn reserve_tab_id(&mut self) -> u64 {
-        let id = self.next_id;
-        self.next_id += 1;
-        id
+        allocate_global_tab_id()
     }
 
     /// Promotes a live Glance preview directly into the tab list next to the active tab
@@ -398,9 +420,6 @@ impl TabManager {
         can_go_forward: bool,
         is_loading: bool,
     ) -> (u64, Vec<u64>) {
-        if self.next_id <= id {
-            self.next_id = id + 1;
-        }
         if let Some(active_id) = self.active_tab_id {
             if let Some(active_tab) = self.get_tab_mut(active_id) {
                 active_tab.mark_idle();
@@ -443,8 +462,7 @@ impl TabManager {
         open_next_to_active: bool,
         switch_immediately: bool,
     ) -> (u64, Vec<u64>) {
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = allocate_global_tab_id();
 
         let mut new_tab = Tab::new(id, url);
         new_tab.workspace_id = self.active_workspace_id.clone();
@@ -1050,8 +1068,7 @@ impl TabManager {
 
     /// Adds a restored tab directly in Sleeping state (0 MB RAM until clicked).
     pub fn add_sleeping_tab(&mut self, url: &str, title: &str, is_pinned: bool) -> u64 {
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = allocate_global_tab_id();
         let mut tab = Tab::new(id, url);
         tab.workspace_id = self.active_workspace_id.clone();
         if !title.is_empty() {
@@ -1266,8 +1283,10 @@ mod tests {
         let mut manager = TabManager::new(3);
 
         // Open 50 tabs sequentially
+        let mut created_ids = Vec::with_capacity(50);
         for i in 1..=50 {
-            manager.create_tab(format!("https://benchmark-site-{}.com", i));
+            let (id, _) = manager.create_tab(format!("https://benchmark-site-{}.com", i));
+            created_ids.push(id);
         }
 
         assert_eq!(manager.tab_count(), 50);
@@ -1275,7 +1294,7 @@ mod tests {
         assert_eq!(manager.sleeping_tab_count(), 47);
 
         // Verify that jumping to any older sleeping tab wakes it up while keeping total RAM count <= 3
-        let target_tab = 15;
+        let target_tab = created_ids[14];
         let (success, hibernated) = manager.switch_to_tab(target_tab);
         assert!(success);
         assert_eq!(manager.active_memory_count(), 3);
@@ -1880,5 +1899,46 @@ mod tests {
         let slept = manager.get_tab(t_active).unwrap();
         assert!(!slept.is_frozen);
         assert!(slept.hidden_since.is_none());
+    }
+
+    #[test]
+    fn test_global_unique_tab_panel_glance_and_devtools_ids_across_managers() {
+        use std::collections::HashSet;
+
+        let mut win1 = TabManager::new(5);
+        let mut win2 = TabManager::new(5);
+
+        let (w1_t1, _) = win1.create_tab("https://win1-a.example/");
+        let (w2_t1, _) = win2.create_tab("https://win2-a.example/");
+        let w1_glance = win1.reserve_tab_id();
+        let w2_glance = win2.reserve_tab_id();
+        let w1_panel = win1.reserve_tab_id();
+        let w2_panel = win2.reserve_tab_id();
+        let w1_sleep = win1.add_sleeping_tab("https://win1-sleep.example/", "Sleep", false);
+        let w2_sleep = win2.add_sleeping_tab("https://win2-sleep.example/", "Sleep", false);
+        let w1_dt = allocate_global_devtools_tab_id();
+        let w2_dt = allocate_global_devtools_tab_id();
+
+        let all = [
+            w1_t1, w2_t1, w1_glance, w2_glance, w1_panel, w2_panel, w1_sleep, w2_sleep, w1_dt,
+            w2_dt,
+        ];
+        let unique: HashSet<u64> = all.into_iter().collect();
+        assert_eq!(
+            unique.len(),
+            all.len(),
+            "all tab, glance, panel, and devtools IDs across windows must be globally unique"
+        );
+
+        for id in [w1_t1, w2_t1, w1_glance, w2_glance, w1_panel, w2_panel, w1_sleep, w2_sleep] {
+            assert!(id >= 1, "global tab IDs must start at >= 1");
+            assert!(
+                !is_devtools_tab_id(id),
+                "regular/glance/panel ID {id} must never overlap DevTools range"
+            );
+        }
+        assert!(is_devtools_tab_id(w1_dt));
+        assert!(is_devtools_tab_id(w2_dt));
+        assert_ne!(w1_dt, w2_dt);
     }
 }

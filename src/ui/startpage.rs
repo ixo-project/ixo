@@ -576,7 +576,7 @@ impl IxoApp {
 
         let vp: Element<'_, Message> = if let Some(ref wv) = self.devtools_webview {
             CefViewport::view(
-                u64::MAX - 1,
+                self.devtools_tab_id,
                 Some(wv.frame_buffer()),
                 Some(wv.direct_input()),
                 self.cef_modifiers(),

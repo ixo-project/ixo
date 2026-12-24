@@ -10,8 +10,7 @@ pub mod storage;
 pub mod tab;
 pub mod ui;
 
-use iced::{window, Size};
-use ui::IxoApp;
+use ui::IxoDaemon;
 
 fn has_private_flag_in_args<I, S>(args: I) -> bool
 where
@@ -112,15 +111,6 @@ mod file_url_tests {
         assert!(!super::has_private_flag_in_args(["--private-other"]));
         assert!(!super::has_private_flag_in_args(std::iter::empty::<&str>()));
     }
-}
-
-fn load_window_icon() -> Option<window::Icon> {
-    const LOGO_BYTES: &[u8] = include_bytes!("../assets/icon.png");
-    let dyn_img = image::load_from_memory(LOGO_BYTES).ok()?;
-    let resized = dyn_img
-        .resize_exact(128, 128, image::imageops::FilterType::Lanczos3)
-        .to_rgba8();
-    window::icon::from_rgba(resized.into_raw(), 128, 128).ok()
 }
 
 fn ensure_runtime_working_dir() {
@@ -279,42 +269,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(err);
     }
 
-    let saved_session = storage::SessionState::load_raw();
-    let init_w = saved_session
-        .as_ref()
-        .and_then(|s| s.window_width)
-        .filter(|&w| w >= 640.0 && w <= 7680.0)
-        .unwrap_or(1280.0);
-    let init_h = saved_session
-        .as_ref()
-        .and_then(|s| s.window_height)
-        .filter(|&h| h >= 420.0 && h <= 4320.0)
-        .unwrap_or(820.0);
-
     diag::note("Chromium started; opening the window");
-    let res = iced::application(move || IxoApp::boot(cli_url.clone()), IxoApp::update, IxoApp::view)
-        .title(IxoApp::title)
-        .theme(IxoApp::theme)
-        .subscription(IxoApp::subscription)
-        .antialiasing(false)
-        .window(window::Settings {
-            size: Size::new(init_w, init_h),
-            min_size: Some(Size::new(640.0, 420.0)),
-            // Never open maximized: on Windows a window created maximized while still hidden
-            // could stay invisible for good (Ixo kept running with no window). The saved
-            // maximized state is applied once the window is on screen.
-            maximized: false,
-            decorations: false,
-            exit_on_close_request: false,
-            icon: load_window_icon(),
-            #[cfg(target_os = "linux")]
-            platform_specific: window::settings::PlatformSpecific {
-                application_id: "ixo".to_string(),
-                ..Default::default()
-            },
-            ..window::Settings::default()
-        })
-        .run();
+    let res = iced::daemon(
+        move || IxoDaemon::boot(cli_url.clone()),
+        IxoDaemon::update,
+        IxoDaemon::view,
+    )
+    .title(IxoDaemon::title)
+    .theme(IxoDaemon::theme)
+    .subscription(IxoDaemon::subscription)
+    .antialiasing(false)
+    .run();
 
     diag::note(&format!("Window loop ended: {res:?}"));
     engine::shutdown_cef();

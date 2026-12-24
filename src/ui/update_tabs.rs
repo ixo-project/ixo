@@ -4,7 +4,8 @@ use iced::{clipboard, window, Task};
 
 use crate::config::{SidebarMode, TabLayout};
 use crate::ui::app::{
-    format_display_url, is_internal_page, make_tab_thumbnail, Message, SettingsCategory, IxoApp,
+    format_display_url, is_internal_page, make_tab_thumbnail, IxoApp, Message, SettingsCategory,
+    WindowRequest,
 };
 use crate::ui::viewport::ViewportInput;
 
@@ -271,18 +272,10 @@ impl IxoApp {
                 clipboard::write(s)
             }
             Message::ConfirmQuitNow => {
-                crate::diag::note("Exit: quit confirmed");
+                crate::diag::note("Window close confirmed");
                 self.pending_confirm_quit = false;
-                if self.config.privacy.clear_cookies_on_close {
-                    crate::engine::clear_all_cookies();
-                }
-                if self.config.downloads.clear_on_exit {
-                    self.downloads.clear_completed();
-                } else {
-                    self.downloads.save();
-                }
-                self.flush_session_save();
-                iced::exit()
+                self.pending_window_requests.push(WindowRequest::CloseThisWindow);
+                Task::none()
             }
             Message::DismissConfirmQuit => {
                 self.pending_confirm_quit = false;
@@ -333,7 +326,7 @@ impl IxoApp {
                         wv.set_hidden(true);
                         wv.release_frame_buffer();
                     }
-                    crate::ui::viewport::evict_gpu_tab(u64::MAX - 1);
+                    crate::ui::viewport::evict_gpu_tab(self.devtools_tab_id);
                     crate::ui::app::trim_process_heap();
                     self.sync_viewport_after_layout_change();
                 } else {
@@ -506,6 +499,89 @@ impl IxoApp {
                 self.url_focused = true;
                 iced::widget::operation::focus(self.url_input_id.clone())
             }
+            Message::NewWindow => {
+                self.clear_tab_hover();
+                self.chrome_ctx_menu = None;
+                self.app_menu_open = false;
+                self.cmd_palette_open = false;
+                self.tab_menu_id = None;
+                self.web_panel_menu = None;
+                self.web_ctx_menu = None;
+                self.pending_window_requests.push(WindowRequest::OpenNewWindow {
+                    url: "ixo://start".to_string(),
+                    title: None,
+                });
+                Task::none()
+            }
+            Message::OpenLinkInNewWindow(url) => {
+                self.clear_tab_hover();
+                self.web_ctx_menu = None;
+                self.chrome_ctx_menu = None;
+                self.app_menu_open = false;
+                self.cmd_palette_open = false;
+                self.tab_menu_id = None;
+                self.web_panel_menu = None;
+                let trimmed = url.trim().to_string();
+                if !trimmed.is_empty() {
+                    self.pending_window_requests.push(WindowRequest::OpenNewWindow {
+                        url: trimmed,
+                        title: None,
+                    });
+                }
+                Task::none()
+            }
+            Message::MoveTabToNewWindow(id) => {
+                self.clear_tab_hover();
+                self.tab_menu_id = None;
+                self.web_panel_menu = None;
+                self.app_menu_open = false;
+                self.cmd_palette_open = false;
+                if let Some((url, title)) = self
+                    .tabs
+                    .get_tab(id)
+                    .map(|t| (t.url.clone(), t.title.clone()))
+                {
+                    self.pending_window_requests.push(WindowRequest::OpenNewWindow {
+                        url,
+                        title: Some(title),
+                    });
+                    if self.tabs.tab_count() > 1 {
+                        crate::ui::viewport::evict_gpu_tab(id);
+                        self.frozen_tabs.remove(&id);
+                        self.hover_thumbs.remove(&id);
+                        if self.split_tab_id == Some(id) {
+                            self.split_tab_id = None;
+                        }
+                        if self.devtools_target_tab == Some(id) {
+                            if let Some(dt) = self.devtools_webview.take() {
+                                dt.close_now();
+                            }
+                            crate::ui::viewport::evict_gpu_tab(self.devtools_tab_id);
+                            self.devtools_target_tab = None;
+                            self.devtools_hidden_since = None;
+                        }
+                        let _ = self.tabs.close_tab(id);
+                        if self.tabs.active_tab_id.is_none() {
+                            let url = self.config.general.new_tab_url.clone();
+                            let (new_id, _) = self.tabs.create_tab(&url);
+                            if let Some(t) = self.tabs.get_tab_mut(new_id) {
+                                t.title = if url == "ixo://start" {
+                                    "New Tab".to_string()
+                                } else {
+                                    url
+                                };
+                            }
+                        }
+                        if let Some(t) = self.tabs.active_tab() {
+                            self.url_input = format_display_url(&t.url);
+                            self.viewport_focused = !is_internal_page(&t.url);
+                        }
+                        self.ensure_active_webview();
+                        self.save_session();
+                    }
+                }
+                Task::none()
+            }
             Message::NewPrivateWindow => {
                 self.chrome_ctx_menu = None;
                 self.app_menu_open = false;
@@ -569,6 +645,8 @@ impl IxoApp {
                 }
                 self.tab_menu_id = None;
                 self.web_panel_menu = None;
+                self.frozen_tabs.remove(&id);
+                self.hover_thumbs.remove(&id);
                 if self.split_tab_id == Some(id) {
                     self.split_tab_id = None;
                 }
@@ -576,18 +654,15 @@ impl IxoApp {
                     if let Some(dt) = self.devtools_webview.take() {
                         dt.close_now();
                     }
-                    crate::ui::viewport::evict_gpu_tab(u64::MAX - 1);
+                    crate::ui::viewport::evict_gpu_tab(self.devtools_tab_id);
                     self.devtools_target_tab = None;
                     self.devtools_hidden_since = None;
                 }
                 let _ = self.tabs.close_tab(id);
                 if self.tabs.tab_count() == 0 {
-                    crate::diag::note(&format!("Exit: the last tab ({id}) was closed"));
-                    self.flush_session_save();
-                    if let Some(wid) = self.window_id {
-                        return Ok(window::close(wid));
-                    }
-                    return Ok(iced::exit());
+                    crate::diag::note(&format!("Window close: the last tab ({id}) was closed"));
+                    self.pending_window_requests.push(WindowRequest::CloseThisWindow);
+                    return Ok(Task::none());
                 }
                 if self.tabs.active_tab_id.is_none() {
                     let url = self.config.general.new_tab_url.clone();
@@ -1492,22 +1567,14 @@ impl IxoApp {
                 Task::none()
             }
             Message::CloseWindow => {
-                crate::diag::note("Exit requested: close button or menu");
+                crate::diag::note("Window close requested: close button or menu");
                 self.app_menu_open = false;
                 if self.config.tabs.confirm_quit && self.tabs.tab_count() > 1 {
                     self.pending_confirm_quit = true;
                     return Ok(Task::none());
                 }
-                if self.config.privacy.clear_cookies_on_close {
-                    crate::engine::clear_all_cookies();
-                }
-                if self.config.downloads.clear_on_exit {
-                    self.downloads.clear_completed();
-                } else {
-                    self.downloads.save();
-                }
-                self.flush_session_save();
-                iced::exit()
+                self.pending_window_requests.push(WindowRequest::CloseThisWindow);
+                Task::none()
             }
             other => return Err(other),
         };

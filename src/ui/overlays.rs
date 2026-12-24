@@ -1412,11 +1412,17 @@ impl IxoApp {
             }
         }
 
-        items = items.push(menu_item(
-            "Duplicate Tab".to_string(),
-            false,
-            Message::DuplicateTab(tid),
-        ));
+        items = items
+            .push(menu_item(
+                "Duplicate Tab".to_string(),
+                false,
+                Message::DuplicateTab(tid),
+            ))
+            .push(menu_item(
+                "Move Tab to New Window".to_string(),
+                false,
+                Message::MoveTabToNewWindow(tid),
+            ));
 
         if self.tabs.workspaces.len() > 1 {
             items = items.push(sep());
@@ -3601,6 +3607,12 @@ impl IxoApp {
                 Message::OpenAllWorkspacesModal,
             ),
             ("New Tab", "Open a new tab in current Space", "Ctrl+T", Message::NewTab),
+            (
+                "New Window",
+                "Open a new browser window sharing this profile",
+                "Ctrl+N",
+                Message::NewWindow,
+            ),
             (
                 "New Private Window",
                 "Open an isolated private window",

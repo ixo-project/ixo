@@ -5,7 +5,7 @@ use std::sync::{mpsc, Arc};
 use std::time::Instant;
 
 use iced::widget::{column, container, image, mouse_area, row, stack, Space};
-use iced::{window, Background, Color, Element, Event, Length, Subscription, Task, Theme};
+use iced::{window, Background, Color, Element, Event, Length, Task, Theme};
 
 use crate::browser::navigation;
 use crate::config::{Config, SidebarMode, TabLayout};
@@ -252,9 +252,32 @@ pub(crate) fn open_file_dialog(
     })
 }
 
+/// Window-level lifecycle requests emitted by an individual [`IxoApp`] window and handled by
+/// [`crate::ui::IxoDaemon`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WindowRequest {
+    OpenNewWindow {
+        url: String,
+        title: Option<String>,
+    },
+    CloseThisWindow,
+    QuitApplication,
+}
+
+/// Distinguishes how an [`IxoApp`] window is initialized by [`crate::ui::IxoDaemon`].
+#[derive(Debug, Clone)]
+pub enum WindowBootMode {
+    Primary {
+        cli_url: Option<String>,
+    },
+    Secondary {
+        url: String,
+        title: Option<String>,
+    },
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
-    Tick,
     GlobalEvent(Event),
     UrlInputChanged(String),
     UrlBarFocused,
@@ -467,6 +490,9 @@ pub enum Message {
     OpenInExternalBrowser,
     ToggleBookmarksToolbar,
     ReopenClosedTab,
+    NewWindow,
+    OpenLinkInNewWindow(String),
+    MoveTabToNewWindow(u64),
     NewPrivateWindow,
     NewTabInContainer(String),
     OpenAddContainerModal,
@@ -840,7 +866,6 @@ pub struct IxoApp {
     pub(super) favicons: FaviconCache,
     pub(super) engine_tx: mpsc::Sender<EngineEvent>,
     pub(super) engine_rx: mpsc::Receiver<EngineEvent>,
-    pub(super) ipc_rx: Option<mpsc::Receiver<crate::ipc::Forwarded>>,
     pub(super) devtools_tx: mpsc::Sender<Option<String>>,
     pub(super) devtools_rx: mpsc::Receiver<Option<String>>,
     pub(super) suggest_tx: mpsc::Sender<(String, Vec<String>)>,
@@ -995,6 +1020,7 @@ pub struct IxoApp {
     pub(super) pending_confirm_close_others: Option<u64>,
     pub(super) devtools_open: bool,
     pub(super) devtools_bottom: bool,
+    pub(super) devtools_tab_id: u64,
     pub(super) devtools_webview: Option<CefTabHandle>,
     pub(super) devtools_target_tab: Option<u64>,
     pub(super) devtools_hidden_since: Option<Instant>,
@@ -1022,6 +1048,8 @@ pub struct IxoApp {
     pub(super) mouse_buttons_mask: u32,
     pub(super) last_mouse_click: Option<(Instant, i32, i32, u8, i32)>,
     pub(super) window_id: Option<window::Id>,
+    pub(super) is_session_owner: bool,
+    pub(super) pending_window_requests: Vec<WindowRequest>,
     pub(super) sidebar_width: f32,
     pub(super) sidebar_anim: Option<(Instant, f32, f32)>,
     pub(super) resizing_sidebar: bool,
@@ -1041,7 +1069,6 @@ pub struct IxoApp {
     pub(super) minimized_reclaim_triggered: bool,
     pub(super) window_maximized: bool,
     pub(super) unfocused_since: Option<Instant>,
-    pub(super) efficiency_on: bool,
     pub(super) session_dirty_since: Option<Instant>,
     pub(super) frozen_tabs: HashMap<u64, String>,
     pub(super) pending_resize: Option<(Instant, i32, i32)>,
@@ -1491,6 +1518,19 @@ pub(super) fn last_cursor_pos() -> (f32, f32) {
     )
 }
 
+pub(super) fn store_last_cursor_pos(x: f32, y: f32) {
+    LAST_CURSOR_X.store(x.to_bits(), Ordering::Relaxed);
+    LAST_CURSOR_Y.store(y.to_bits(), Ordering::Relaxed);
+}
+
+pub(super) fn set_track_cursor_live(track: bool) {
+    TRACK_CURSOR_LIVE.store(track, Ordering::Relaxed);
+}
+
+pub(super) fn track_cursor_live() -> bool {
+    TRACK_CURSOR_LIVE.load(Ordering::Relaxed)
+}
+
 pub(super) fn is_internal_page(url: &str) -> bool {
     url.starts_with("ixo://")
 }
@@ -1888,24 +1928,58 @@ fn fetch_web_search_suggestions(query: &str, use_ddg: bool) -> Vec<String> {
 }
 
 impl IxoApp {
-    pub fn boot(initial_cli_url: Option<String>) -> (Self, Task<Message>) {
-        crate::diag::note("Window created; restoring tabs");
+    pub fn boot_primary(
+        window_id: window::Id,
+        initial_cli_url: Option<String>,
+        init_size: (f32, f32),
+    ) -> (Self, Task<Message>) {
+        Self::boot_window(
+            window_id,
+            WindowBootMode::Primary {
+                cli_url: initial_cli_url,
+            },
+            init_size,
+        )
+    }
+
+    pub fn boot_secondary(
+        window_id: window::Id,
+        url: String,
+        title: Option<String>,
+        init_size: (f32, f32),
+    ) -> (Self, Task<Message>) {
+        Self::boot_window(window_id, WindowBootMode::Secondary { url, title }, init_size)
+    }
+
+    pub fn boot_window(
+        window_id: window::Id,
+        mode: WindowBootMode,
+        init_size: (f32, f32),
+    ) -> (Self, Task<Message>) {
+        let is_primary = matches!(mode, WindowBootMode::Primary { .. });
+        if is_primary {
+            crate::diag::note("Window created; restoring tabs");
+        } else {
+            crate::diag::note("Secondary window created");
+        }
         let mut config = Config::load();
-        crate::filter::set_global_shield_enabled(config.privacy.adblock_enabled);
-        crate::filter::set_tracking_level(&config.privacy.tracking_protection);
-        crate::filter::set_send_dnt_gpc(config.privacy.send_dnt_gpc);
-        crate::filter::threats::set_enabled(config.privacy.threat_protection);
-        crate::filter::threats::warm_up();
-        crate::storage::set_custom_downloads_dir(&config.downloads.directory);
-        crate::storage::set_ask_where_to_save(config.downloads.ask_where_to_save);
-        crate::browser::turbo_download::set_turbo_config(
-            config.downloads.turbo_download,
-            config.downloads.turbo_segments,
-        );
-        crate::engine::set_min_font_size(config.appearance.min_font_size);
-        crate::engine::set_website_color_scheme(&config.appearance.website_color_scheme);
-        crate::ui::viewport::set_smooth_scroll_enabled(config.performance.smooth_scrolling);
-        crate::ui::viewport::set_scroll_speed(config.performance.scroll_speed);
+        if is_primary {
+            crate::filter::set_global_shield_enabled(config.privacy.adblock_enabled);
+            crate::filter::set_tracking_level(&config.privacy.tracking_protection);
+            crate::filter::set_send_dnt_gpc(config.privacy.send_dnt_gpc);
+            crate::filter::threats::set_enabled(config.privacy.threat_protection);
+            crate::filter::threats::warm_up();
+            crate::storage::set_custom_downloads_dir(&config.downloads.directory);
+            crate::storage::set_ask_where_to_save(config.downloads.ask_where_to_save);
+            crate::browser::turbo_download::set_turbo_config(
+                config.downloads.turbo_download,
+                config.downloads.turbo_segments,
+            );
+            crate::engine::set_min_font_size(config.appearance.min_font_size);
+            crate::engine::set_website_color_scheme(&config.appearance.website_color_scheme);
+            crate::ui::viewport::set_smooth_scroll_enabled(config.performance.smooth_scrolling);
+            crate::ui::viewport::set_scroll_speed(config.performance.scroll_speed);
+        }
 
         let wp_custom_previews = HashMap::new();
         let init_icon_theme_key = (
@@ -1920,7 +1994,7 @@ impl IxoApp {
         let (scan_tx, scan_rx) = mpsc::channel();
         let is_private = crate::storage::is_private_mode();
         let saved_raw = SessionState::load_raw();
-        let init_closed_tabs = if is_private {
+        let init_closed_tabs = if !is_primary || is_private {
             Vec::new()
         } else {
             saved_raw
@@ -1928,20 +2002,16 @@ impl IxoApp {
                 .map(|s| s.closed_tabs.clone())
                 .unwrap_or_default()
         };
-        let init_maximized = saved_raw
-            .as_ref()
-            .map(|s| s.window_maximized)
-            .unwrap_or(false);
-        let init_win_w = saved_raw
-            .as_ref()
-            .and_then(|s| s.window_width)
-            .filter(|&w| w >= 640.0 && w <= 7680.0)
-            .unwrap_or(1280.0);
-        let init_win_h = saved_raw
-            .as_ref()
-            .and_then(|s| s.window_height)
-            .filter(|&h| h >= 420.0 && h <= 4320.0)
-            .unwrap_or(820.0);
+        let init_maximized = if is_primary {
+            saved_raw
+                .as_ref()
+                .map(|s| s.window_maximized)
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        let init_win_w = init_size.0.clamp(640.0, 7680.0);
+        let init_win_h = init_size.1.clamp(420.0, 4320.0);
 
         let mut tabs = TabManager::new(config.performance.max_active_tabs);
         tabs.keep_audio_awake = config.performance.keep_audio_awake;
@@ -1958,13 +2028,8 @@ impl IxoApp {
         };
         let devtools_bottom_init = config.general.devtools_bottom;
 
-        let had_cli_url = initial_cli_url
-            .as_ref()
-            .map(|u| !u.trim().is_empty())
-            .unwrap_or(false);
-        let mut restored_active_id: Option<u64> = None;
-
-        // Always restore saved Workspaces & last active Workspace ID across restarts
+        // Always restore saved Workspace definitions (names/colors/icons) so every window
+        // shares the user's configured Spaces.
         let saved_active_ws = saved_raw
             .as_ref()
             .map(|s| s.active_workspace_id.clone())
@@ -1980,109 +2045,152 @@ impl IxoApp {
             }
         }
 
-        if !is_private && config.general.restore_session {
-            if let Some(sess) = SessionState::load() {
-                for (i, st) in sess.tabs.iter().enumerate() {
-                    let (id, _) = tabs.create_tab(&st.url);
-                    let valid_ws = tabs.workspaces.iter().any(|w| w.id == st.workspace_id);
-                    if let Some(t) = tabs.get_tab_mut(id) {
-                        t.title = if st.title.is_empty() {
-                            if st.url == "ixo://start" {
-                                "New Tab".to_string()
-                            } else {
-                                st.url.clone()
+        let mut restored_active_id: Option<u64> = None;
+        let start_url = match mode {
+            WindowBootMode::Primary {
+                cli_url: initial_cli_url,
+            } => {
+                let had_cli_url = initial_cli_url
+                    .as_ref()
+                    .map(|u| !u.trim().is_empty())
+                    .unwrap_or(false);
+
+                if !is_private && config.general.restore_session {
+                    if let Some(sess) = SessionState::load() {
+                        for (i, st) in sess.tabs.iter().enumerate() {
+                            let (id, _) = tabs.create_tab(&st.url);
+                            let valid_ws =
+                                tabs.workspaces.iter().any(|w| w.id == st.workspace_id);
+                            if let Some(t) = tabs.get_tab_mut(id) {
+                                t.title = if st.title.is_empty() {
+                                    if st.url == "ixo://start" {
+                                        "New Tab".to_string()
+                                    } else {
+                                        st.url.clone()
+                                    }
+                                } else {
+                                    st.title.clone()
+                                };
+                                t.is_pinned = st.is_pinned;
+                                if valid_ws {
+                                    t.workspace_id = st.workspace_id.clone();
+                                }
                             }
-                        } else {
-                            st.title.clone()
-                        };
-                        t.is_pinned = st.is_pinned;
-                        if valid_ws {
-                            t.workspace_id = st.workspace_id.clone();
+                            if i == sess.active_index {
+                                restored_active_id = Some(id);
+                            }
+                        }
+                        if let Some(act_id) = restored_active_id {
+                            let _ = tabs.switch_to_tab(act_id);
+                        }
+                        // Keep the exact last active workspace remembered by OS session
+                        if let Some(ref target_ws) = saved_active_ws {
+                            if tabs.active_workspace_id != *target_ws
+                                && tabs.workspaces.iter().any(|w| w.id == *target_ws)
+                            {
+                                let (ws_tab, _) = tabs.switch_workspace(
+                                    target_ws,
+                                    config.performance.keep_audio_awake,
+                                    config.performance.keep_pinned_awake,
+                                );
+                                restored_active_id = ws_tab;
+                            }
                         }
                     }
-                    if i == sess.active_index {
-                        restored_active_id = Some(id);
+                }
+
+                let start_url = if let Some(u) = initial_cli_url.filter(|u| !u.trim().is_empty()) {
+                    // Launching Ixo by clicking an external link (Discord, terminal, etc.) keeps all
+                    // restored session tabs sleeping (0 MB) and opens the clicked URL as the active tab.
+                    let (cli_id, _) = tabs.create_tab(&u);
+                    if let Some(t) = tabs.get_tab_mut(cli_id) {
+                        t.title = if u == "ixo://start" {
+                            "New Tab".to_string()
+                        } else {
+                            u.clone()
+                        };
                     }
+                    let _ = tabs.switch_to_tab(cli_id);
+                    restored_active_id = Some(cli_id);
+                    u
+                } else if tabs.tab_count() == 0 || tabs.active_tab_id.is_none() {
+                    let u = config.general.homepage.clone();
+                    let (first_id, _) = tabs.create_tab(&u);
+                    if let Some(t) = tabs.get_tab_mut(first_id) {
+                        t.title = if u == "ixo://start" {
+                            "New Tab".to_string()
+                        } else {
+                            u.clone()
+                        };
+                    }
+                    restored_active_id = Some(first_id);
+                    u
+                } else {
+                    tabs.active_tab()
+                        .map(|t| t.url.clone())
+                        .unwrap_or_else(|| "ixo://start".to_string())
+                };
+
+                // Firefox-style What's New tab: ONLY appears once on startup AFTER restarting into
+                // a newer Ixo version (never pops up mid-session while browsing, and never interrupts
+                // first-run Onboarding on fresh installs).
+                let should_show_whats_new = !is_private
+                    && crate::browser::updater::should_show_whats_new_on_startup(
+                        &config.general.last_seen_version,
+                        crate::browser::updater::CURRENT_VERSION,
+                        config.general.onboarding_completed,
+                    );
+                if !is_private
+                    && config.general.last_seen_version != crate::browser::updater::CURRENT_VERSION
+                {
+                    config.general.last_seen_version =
+                        crate::browser::updater::CURRENT_VERSION.to_string();
+                    let _ = config.save();
                 }
-                if let Some(act_id) = restored_active_id {
-                    let _ = tabs.switch_to_tab(act_id);
-                }
-                // Keep the exact last active workspace remembered by OS session
-                if let Some(ref target_ws) = saved_active_ws {
-                    if tabs.active_workspace_id != *target_ws
-                        && tabs.workspaces.iter().any(|w| w.id == *target_ws)
-                    {
-                        let (ws_tab, _) = tabs.switch_workspace(
-                            target_ws,
-                            config.performance.keep_audio_awake,
-                            config.performance.keep_pinned_awake,
+                if should_show_whats_new && !had_cli_url {
+                    let (wn_id, _) = tabs.create_tab("ixo://whats-new");
+                    if let Some(t) = tabs.get_tab_mut(wn_id) {
+                        t.title = format!(
+                            "What's New in Ixo v{}",
+                            crate::browser::updater::CURRENT_VERSION
                         );
-                        restored_active_id = ws_tab;
                     }
+                    let _ = tabs.switch_to_tab(wn_id);
+                    restored_active_id = Some(wn_id);
+                    "ixo://whats-new".to_string()
+                } else {
+                    start_url
                 }
             }
-        }
-
-        let start_url = if let Some(u) = initial_cli_url.filter(|u| !u.trim().is_empty()) {
-            // Launching Ixo by clicking an external link (Discord, terminal, etc.) keeps all
-            // restored session tabs sleeping (0 MB) and opens the clicked URL as the active tab.
-            let (cli_id, _) = tabs.create_tab(&u);
-            if let Some(t) = tabs.get_tab_mut(cli_id) {
-                t.title = if u == "ixo://start" {
-                    "New Tab".to_string()
+            WindowBootMode::Secondary { url, title } => {
+                // Secondary windows start cleanly with a single tab at `url` (or `ixo://start`)
+                // and NEVER duplicate the primary window's restored session tabs.
+                let target_url = if url.trim().is_empty() {
+                    "ixo://start".to_string()
                 } else {
-                    u.clone()
+                    url
                 };
+                let (first_id, _) = tabs.create_tab(&target_url);
+                if let Some(t) = tabs.get_tab_mut(first_id) {
+                    t.title = title
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| match target_url.as_str() {
+                            "ixo://start" => "New Tab".to_string(),
+                            "ixo://whats-new" => format!(
+                                "What's New in Ixo v{}",
+                                crate::browser::updater::CURRENT_VERSION
+                            ),
+                            "ixo://settings" => "Settings".to_string(),
+                            "ixo://downloads" => "Downloads".to_string(),
+                            "ixo://extensions" => "Extensions".to_string(),
+                            "ixo://history" => "History".to_string(),
+                            _ => target_url.clone(),
+                        });
+                }
+                let _ = tabs.switch_to_tab(first_id);
+                restored_active_id = Some(first_id);
+                target_url
             }
-            let _ = tabs.switch_to_tab(cli_id);
-            restored_active_id = Some(cli_id);
-            u
-        } else if tabs.tab_count() == 0 || tabs.active_tab_id.is_none() {
-            let u = config.general.homepage.clone();
-            let (first_id, _) = tabs.create_tab(&u);
-            if let Some(t) = tabs.get_tab_mut(first_id) {
-                t.title = if u == "ixo://start" {
-                    "New Tab".to_string()
-                } else {
-                    u.clone()
-                };
-            }
-            restored_active_id = Some(first_id);
-            u
-        } else {
-            tabs.active_tab()
-                .map(|t| t.url.clone())
-                .unwrap_or_else(|| "ixo://start".to_string())
-        };
-
-        // Firefox-style What's New tab: ONLY appears once on startup AFTER restarting into
-        // a newer Ixo version (never pops up mid-session while browsing, and never interrupts
-        // first-run Onboarding on fresh installs).
-        let should_show_whats_new = !is_private
-            && crate::browser::updater::should_show_whats_new_on_startup(
-                &config.general.last_seen_version,
-                crate::browser::updater::CURRENT_VERSION,
-                config.general.onboarding_completed,
-            );
-        if !is_private && config.general.last_seen_version != crate::browser::updater::CURRENT_VERSION
-        {
-            config.general.last_seen_version =
-                crate::browser::updater::CURRENT_VERSION.to_string();
-            let _ = config.save();
-        }
-        let start_url = if should_show_whats_new && !had_cli_url {
-            let (wn_id, _) = tabs.create_tab("ixo://whats-new");
-            if let Some(t) = tabs.get_tab_mut(wn_id) {
-                t.title = format!(
-                    "What's New in Ixo v{}",
-                    crate::browser::updater::CURRENT_VERSION
-                );
-            }
-            let _ = tabs.switch_to_tab(wn_id);
-            restored_active_id = Some(wn_id);
-            "ixo://whats-new".to_string()
-        } else {
-            start_url
         };
 
         let mut expanded_bm_folders = HashSet::new();
@@ -2098,11 +2206,9 @@ impl IxoApp {
         for wp in &config.web_panels {
             let _ = favicons.get_or_fetch(&wp.url);
         }
-        let ipc_rx = if crate::ipc::should_use_single_instance_ipc(is_private) {
-            Some(crate::ipc::start_ipc_server())
-        } else {
-            None
-        };
+        if !is_internal_page(&start_url) {
+            let _ = favicons.get_or_fetch(&start_url);
+        }
 
         let (logo_tab_handle, logo_start_handle) = load_crisp_logo_handles();
         let wallpaper_handle = if start_url == "ixo://start" {
@@ -2137,22 +2243,23 @@ impl IxoApp {
         let ai_model_input = config.ai.model.clone();
         let ai_ntfy_input = config.ai.ntfy_topic.clone();
         let mut reminders = crate::storage::ReminderStore::load();
-        let missed_reminders = reminders.take_due_reminders(chrono::Utc::now().timestamp());
-        if !missed_reminders.is_empty() {
-            let summary = if missed_reminders.len() == 1 {
-                missed_reminders[0].title.clone()
-            } else {
-                format!(
-                    "{} (+{} more)",
-                    missed_reminders[0].title,
-                    missed_reminders.len() - 1
-                )
-            };
-            crate::engine::send_os_notification(
-                &format!("Missed {} reminder(s)", missed_reminders.len()),
-                &summary,
-            );
-        }
+        let missed_reminders = if is_primary {
+            let missed = reminders.take_due_reminders(chrono::Utc::now().timestamp());
+            if !missed.is_empty() {
+                let summary = if missed.len() == 1 {
+                    missed[0].title.clone()
+                } else {
+                    format!("{} (+{} more)", missed[0].title, missed.len() - 1)
+                };
+                crate::engine::send_os_notification(
+                    &format!("Missed {} reminder(s)", missed.len()),
+                    &summary,
+                );
+            }
+            missed
+        } else {
+            Vec::new()
+        };
         let (task_mgr_tx, task_mgr_rx) = mpsc::channel();
         let mut task_mgr_expanded = HashSet::new();
         task_mgr_expanded.insert("group:os".to_string());
@@ -2163,9 +2270,9 @@ impl IxoApp {
         } else {
             crate::browser::updater::UpdateStatus::Idle
         };
-        // Always check for newer releases on startup when enabled, even if an older update
-        // was previously cached on disk, so stale pending.json entries can be superseded.
-        if config.general.auto_check_updates {
+        // Always check for newer releases on startup when enabled (primary window only so
+        // opening secondary windows doesn't spawn redundant update checks).
+        if is_primary && config.general.auto_check_updates {
             crate::browser::updater::spawn_check_thread(
                 config.general.auto_download_updates,
                 std::time::Duration::from_secs(4),
@@ -2173,6 +2280,7 @@ impl IxoApp {
             );
         }
         let init_zoom = config.appearance.default_zoom;
+        let devtools_tab_id = crate::tab::allocate_global_devtools_tab_id();
         let mut app = Self {
             config,
             tabs,
@@ -2185,7 +2293,6 @@ impl IxoApp {
             favicons,
             engine_tx,
             engine_rx,
-            ipc_rx,
             devtools_tx,
             devtools_rx,
             suggest_tx,
@@ -2229,7 +2336,7 @@ impl IxoApp {
             url_input: format_display_url(&start_url),
             url_focused: false,
             startpage_query: String::new(),
-            url_input_id: iced::widget::Id::new("ixo-url-input"),
+            url_input_id: iced::widget::Id::unique(),
             url_selected_all: false,
             viewport_size: (1024, 720),
             split_viewport_size: (512, 720),
@@ -2296,7 +2403,7 @@ impl IxoApp {
             shield_pulse_at: None,
             find_bar_open: false,
             find_query: String::new(),
-            find_input_id: iced::widget::Id::new("ixo-find-input"),
+            find_input_id: iced::widget::Id::unique(),
             pending_focus_window: false,
             web_fullscreen: false,
             web_fullscreen_tab: None,
@@ -2337,6 +2444,7 @@ impl IxoApp {
             pending_confirm_close_others: None,
             devtools_open: false,
             devtools_bottom: devtools_bottom_init,
+            devtools_tab_id,
             devtools_webview: None,
             devtools_target_tab: None,
             devtools_hidden_since: None,
@@ -2363,7 +2471,9 @@ impl IxoApp {
             modifiers: iced::keyboard::Modifiers::empty(),
             mouse_buttons_mask: 0,
             last_mouse_click: None,
-            window_id: None,
+            window_id: Some(window_id),
+            is_session_owner: is_primary,
+            pending_window_requests: Vec::new(),
             sidebar_width: init_sb_w,
             sidebar_anim: None,
             resizing_sidebar: false,
@@ -2383,7 +2493,6 @@ impl IxoApp {
             minimized_reclaim_triggered: false,
             window_maximized: init_maximized,
             unfocused_since: None,
-            efficiency_on: false,
             session_dirty_since: None,
             frozen_tabs: HashMap::new(),
             pending_resize: None,
@@ -2445,7 +2554,7 @@ impl IxoApp {
             cmd_palette_open: false,
             cmd_palette_query: String::new(),
             cmd_palette_selected: 0,
-            cmd_palette_input_id: iced::widget::Id::new("ixo_cmd_palette_input"),
+            cmd_palette_input_id: iced::widget::Id::unique(),
             onboarding_step: 0,
             onboarding_started_at: Instant::now(),
             onboarding_anim_at: Instant::now(),
@@ -2462,7 +2571,7 @@ impl IxoApp {
             update_apply_when_ready: false,
             last_auto_reclaim: Instant::now(),
             started_at: Instant::now(),
-            startup_trim_done: false,
+            startup_trim_done: !is_primary,
             mem_reclaim_in_flight: Arc::new(AtomicBool::new(false)),
             on_battery: crate::engine::is_on_battery_power(),
         };
@@ -2471,7 +2580,9 @@ impl IxoApp {
         app.refresh_workspace_icons();
         app.sync_internal_assets_memory();
         app.zoom_level = app.zoom_for_url(&start_url);
-        crate::filter::start_filter_list_sync();
+        if is_primary {
+            crate::filter::start_filter_list_sync();
+        }
 
         if app.config.general.onboarding_completed && !is_internal_page(&start_url) {
             if let Some(act_id) = restored_active_id {
@@ -2479,8 +2590,7 @@ impl IxoApp {
             }
         }
 
-        let task = window::oldest().map(Message::WindowIdLoaded);
-        (app, task)
+        (app, Task::none())
     }
 
     pub fn title(&self) -> String {
@@ -2555,15 +2665,161 @@ impl IxoApp {
                 .is_some_and(|t| t.url == "ixo://task-manager")
     }
 
-    pub(super) fn sync_task_manager_open(&self) {
-        crate::engine::set_task_manager_open(self.is_task_manager_active());
+    pub(super) fn set_task_mgr_open(&mut self, open: bool) {
+        self.task_mgr_open = open;
     }
 
-    pub(super) fn set_task_mgr_open(&mut self, open: bool) {
-        if self.task_mgr_open != open {
-            self.task_mgr_open = open;
-            self.sync_task_manager_open();
+    pub(super) fn set_session_owner(&mut self, owner: bool) {
+        self.is_session_owner = owner;
+        if !owner {
+            self.session_dirty_since = None;
         }
+    }
+
+    pub(super) fn is_session_owner(&self) -> bool {
+        self.is_session_owner
+    }
+
+    pub(super) fn take_window_requests(&mut self) -> Vec<WindowRequest> {
+        std::mem::take(&mut self.pending_window_requests)
+    }
+
+    /// Collects all visible foreground URLs in this window (active tab, split pane, open Glance,
+    /// and currently visible Web Panel). Returns empty when this window is minimized.
+    pub(super) fn visible_foreground_urls(&self) -> Vec<String> {
+        if self.window_minimized {
+            return Vec::new();
+        }
+        let mut urls = Vec::new();
+        for tid in [self.tabs.active_tab_id, self.split_tab_id]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(tab) = self.tabs.get_tab(tid) {
+                if !tab.url.is_empty() && !is_internal_page(&tab.url) {
+                    urls.push(tab.url.clone());
+                }
+            }
+        }
+        if let Some(g_url) = self.live_glance_url() {
+            if !g_url.is_empty() && !is_internal_page(&g_url) {
+                urls.push(g_url);
+            }
+        }
+        if let ActiveDrawer::WebPanel(idx) = self.active_drawer {
+            if let Some(live) = self.web_panel_views.get(&idx) {
+                let url = live
+                    .webview
+                    .current_url()
+                    .or_else(|| self.config.web_panels.get(idx).map(|c| c.url.clone()))
+                    .unwrap_or_default();
+                if !url.is_empty() && !is_internal_page(&url) {
+                    urls.push(url);
+                }
+            }
+        }
+        urls
+    }
+
+    pub(super) fn wants_efficiency_mode(&self) -> bool {
+        let idle = self
+            .unfocused_since
+            .is_some_and(|t| t.elapsed() >= std::time::Duration::from_secs(30));
+        self.window_minimized || idle
+    }
+
+    pub(super) fn has_audible_tab(&self) -> bool {
+        self.tabs.tabs.iter().any(|t| t.is_audio_playing)
+            || self.web_panel_views.values().any(|wp| wp.is_audio_playing)
+    }
+
+    pub(super) fn has_live_webview(&self) -> bool {
+        self.tabs.tabs.iter().any(|t| t.webview.is_some())
+            || !self.web_panel_views.is_empty()
+            || self.glance.is_some()
+            || self.devtools_webview.is_some()
+    }
+
+    pub(super) fn wants_live_cursor_tracking(&self) -> bool {
+        self.dragging_tab.is_some()
+            || self.web_drag_preview.is_some()
+            || self.resizing_sidebar
+            || self.resizing_devtools
+            || self.resizing_web_panel
+    }
+
+    pub(super) fn wants_medium_tick_rate(&self) -> bool {
+        self.is_medium_rate_needed()
+            || (cfg!(target_os = "macos") && self.has_live_webview())
+    }
+
+    pub(super) fn apply_direct_typed_chars(&mut self, typed: u32) {
+        if typed > 0
+            && (self.viewport_focused || self.split_focused)
+            && !self.web_panel_focused
+            && self.glance.is_none()
+        {
+            let target_tid = if self.split_focused {
+                self.split_tab_id
+            } else {
+                self.tabs.active_tab_id
+            };
+            if let Some(tid) = target_tid {
+                let is_web_tab = self
+                    .tabs
+                    .get_tab(tid)
+                    .is_some_and(|t| !is_internal_page(&t.url));
+                if is_web_tab {
+                    for _ in 0..typed.min(8) {
+                        self.tabs.note_tab_typed_char(tid);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Cleanly closes every CEF webview owned by this window (`tabs`, `glance`, `devtools`,
+    /// `web_panel_views`), evicts all of their GPU textures, clears per-tab adblock & capture
+    /// state, and trims the process heap.
+    pub(super) fn shutdown_all_webviews(&mut self) {
+        for tab in &mut self.tabs.tabs {
+            if let Some(wv) = tab.webview.take() {
+                wv.close_now();
+            }
+            crate::ui::viewport::evict_gpu_tab(tab.id);
+            crate::filter::clear_tab_blocked_count(tab.id);
+            crate::engine::capture_idle::set_tab_capturing(tab.id, false);
+        }
+        if let Some(mut g) = self.glance.take() {
+            if let Some(wv) = g.webview.take() {
+                wv.close_now();
+            }
+            crate::ui::viewport::evict_gpu_tab(g.tab_id);
+            crate::filter::clear_tab_blocked_count(g.tab_id);
+            crate::engine::capture_idle::set_tab_capturing(g.tab_id, false);
+        }
+        if let Some(dt) = self.devtools_webview.take() {
+            dt.close_now();
+        }
+        crate::ui::viewport::evict_gpu_tab(self.devtools_tab_id);
+        crate::filter::clear_tab_blocked_count(self.devtools_tab_id);
+        self.devtools_open = false;
+        self.devtools_target_tab = None;
+        self.devtools_hidden_since = None;
+
+        for (_, live) in self.web_panel_views.drain() {
+            crate::ui::viewport::evict_gpu_tab(live.tab_id);
+            crate::filter::clear_tab_blocked_count(live.tab_id);
+            crate::engine::capture_idle::set_tab_capturing(live.tab_id, false);
+            live.webview.close_now();
+        }
+        self.hover_thumbs.clear();
+        self.frozen_tabs.clear();
+        self.wallpaper_handle = None;
+        self.wp_preview_bg1 = None;
+        self.wp_preview_bg2 = None;
+        self.wp_custom_previews.clear();
+        trim_process_heap();
     }
 
     pub(super) fn handle_hibernated_tabs(&mut self, hibernated: &[u64]) {
@@ -2678,7 +2934,13 @@ impl IxoApp {
             &wp_candidates,
             glance_url.as_deref(),
         );
+        let global_fg: HashSet<String> = crate::engine::foreground_urls_snapshot()
+            .into_iter()
+            .collect();
         for (id, url) in to_freeze {
+            if global_fg.contains(&crate::engine::normalize_target_url(&url)) {
+                continue;
+            }
             if let Some(tab) = self.tabs.get_tab_mut(id) {
                 tab.is_frozen = true;
             }
@@ -2739,7 +3001,13 @@ impl IxoApp {
             &wp_candidates,
             glance_url.as_deref(),
         );
+        let global_fg: HashSet<String> = crate::engine::foreground_urls_snapshot()
+            .into_iter()
+            .collect();
         for (idx, url) in to_freeze {
+            if global_fg.contains(&crate::engine::normalize_target_url(&url)) {
+                continue;
+            }
             if let Some(live) = self.web_panel_views.get_mut(&idx) {
                 live.is_frozen = true;
             }
@@ -2754,7 +3022,7 @@ impl IxoApp {
         if let Some(wv) = self.devtools_webview.take() {
             wv.close_now();
         }
-        crate::ui::viewport::evict_gpu_tab(u64::MAX - 1);
+        crate::ui::viewport::evict_gpu_tab(self.devtools_tab_id);
         self.devtools_target_tab = None;
         self.devtools_hidden_since = None;
         trim_process_heap();
@@ -2783,82 +3051,6 @@ impl IxoApp {
         } else {
             0.0
         }
-    }
-
-    pub fn subscription(&self) -> Subscription<Message> {
-        TRACK_CURSOR_LIVE.store(
-            self.dragging_tab.is_some()
-                || self.web_drag_preview.is_some()
-                || self.resizing_sidebar
-                || self.resizing_devtools
-                || self.resizing_web_panel,
-            Ordering::Relaxed,
-        );
-        let high_rate = self.is_high_rate_needed();
-        let tick_sub = if high_rate {
-            // Keep the 100ms fallback timer alongside window::frames() so IPC URL forwarding
-            // (e.g. clicking links in Discord while Ixo is minimized or behind a fullscreen game
-            // on Windows) still drains and ACKs within 100ms even when VSync frames pause.
-            Subscription::batch([
-                window::frames().map(|_| Message::Tick),
-                iced::time::every(std::time::Duration::from_millis(100)).map(|_| Message::Tick),
-            ])
-        } else {
-            let idle_ms = if self.is_medium_rate_needed()
-                || (cfg!(target_os = "macos")
-                    && (self.tabs.tabs.iter().any(|t| t.webview.is_some())
-                        || !self.web_panel_views.is_empty()
-                        || self.glance.is_some()
-                        || self.devtools_webview.is_some()))
-            {
-                100
-            } else {
-                1000
-            };
-            Subscription::batch([
-                iced::time::every(std::time::Duration::from_millis(idle_ms)).map(|_| Message::Tick),
-                Subscription::run(|| {
-                    iced::futures::StreamExt::map(crate::engine::frame_ready_stream(), |_| {
-                        Message::Tick
-                    })
-                }),
-            ])
-        };
-        Subscription::batch([
-            tick_sub,
-            iced::event::listen_with(|ev, status, _| match &ev {
-                Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
-                    LAST_CURSOR_X.store(position.x.to_bits(), Ordering::Relaxed);
-                    LAST_CURSOR_Y.store(position.y.to_bits(), Ordering::Relaxed);
-                    if TRACK_CURSOR_LIVE.load(Ordering::Relaxed) {
-                        Some(Message::GlobalEvent(ev))
-                    } else {
-                        None
-                    }
-                }
-                Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left))
-                | Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left))
-                | Event::Window(window::Event::Resized(_))
-                | Event::Window(window::Event::Focused)
-                | Event::Window(window::Event::Unfocused)
-                | Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                    key:
-                        iced::keyboard::Key::Named(
-                            iced::keyboard::key::Named::Escape
-                                | iced::keyboard::key::Named::ArrowUp
-                                | iced::keyboard::key::Named::ArrowDown,
-                        ),
-                    ..
-                }) => Some(Message::GlobalEvent(ev)),
-                Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                    key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab),
-                    modifiers,
-                    ..
-                }) if modifiers.control() => Some(Message::GlobalEvent(ev)),
-                _ if status == iced::event::Status::Ignored => Some(Message::GlobalEvent(ev)),
-                _ => None,
-            }),
-        ])
     }
 
     pub(super) fn popover_top_y(&self) -> f32 {
@@ -3548,7 +3740,12 @@ impl IxoApp {
     /// Marks the session dirty for a debounced off-thread disk write (coalesced briefly on the
     /// UI thread before being scheduled on `storage::session::schedule_debounced_save`, or
     /// flushed immediately on quit via `flush_session_save()`).
+    ///
+    /// Secondary windows (`!self.is_session_owner`) never overwrite the main saved `SessionState`.
     pub(super) fn save_session(&mut self) {
+        if !self.is_session_owner {
+            return;
+        }
         if !crate::storage::should_persist_session(
             crate::storage::is_private_mode(),
             &self.config.privacy.history_mode,
@@ -3559,6 +3756,10 @@ impl IxoApp {
     }
 
     pub(super) fn maybe_schedule_debounced_session_save(&mut self) {
+        if !self.is_session_owner {
+            self.session_dirty_since = None;
+            return;
+        }
         let ready = self
             .session_dirty_since
             .is_some_and(|t| t.elapsed().as_millis() >= SESSION_SAVE_COALESCE_MS as u128);
@@ -3578,6 +3779,9 @@ impl IxoApp {
 
     pub(super) fn flush_session_save(&mut self) {
         self.session_dirty_since = None;
+        if !self.is_session_owner {
+            return;
+        }
         if !crate::storage::should_persist_session(
             crate::storage::is_private_mode(),
             &self.config.privacy.history_mode,
@@ -3588,6 +3792,11 @@ impl IxoApp {
         let state = self.build_session_state();
         crate::storage::session::schedule_debounced_save(state);
         crate::storage::session::flush_debounced_save();
+    }
+
+    #[cfg(test)]
+    pub(super) fn session_state_if_owner(&self) -> Option<SessionState> {
+        self.is_session_owner.then(|| self.build_session_state())
     }
 
     pub(super) fn zoom_for_url(&self, url: &str) -> f64 {
@@ -3819,7 +4028,6 @@ impl IxoApp {
         } else {
             None
         };
-        self.update_efficiency();
 
         let visible_ids: [Option<u64>; 2] = [self.tabs.active_tab_id, self.split_tab_id];
         if minimized {
@@ -3845,7 +4053,7 @@ impl IxoApp {
                     wv.set_hidden(true);
                     wv.release_frame_buffer();
                 }
-                crate::ui::viewport::evict_gpu_tab(u64::MAX - 1);
+                crate::ui::viewport::evict_gpu_tab(self.devtools_tab_id);
             }
             self.sync_web_panel_visibility();
             trim_process_heap();
@@ -3919,21 +4127,6 @@ impl IxoApp {
         self.extensions_list
             .iter()
             .any(|e| e.id == id && e.kind == crate::browser::extensions::ExtensionKind::Chrome)
-    }
-
-    pub(super) fn update_efficiency(&mut self) {
-        let idle = self
-            .unfocused_since
-            .is_some_and(|t| t.elapsed() >= std::time::Duration::from_secs(30));
-        // Never drop to Idle priority/EcoQoS while something is audible: music or a
-        // WhatsApp/Discord call in the background would crackle or cut out whenever another
-        // program uses the CPU, which is common on low-end laptops.
-        let audible = self.tabs.tabs.iter().any(|t| t.is_audio_playing);
-        let want = (self.window_minimized || idle) && !audible;
-        if want != self.efficiency_on {
-            self.efficiency_on = want;
-            crate::engine::set_efficiency_mode(want);
-        }
     }
 
     /// Drops HTML5 fullscreen: asks the page that owns it to exit (so the video player does
@@ -4045,14 +4238,6 @@ impl IxoApp {
         if released_any {
             trim_process_heap();
         }
-        let foreground: Vec<String> = [active_id, split_id]
-            .into_iter()
-            .flatten()
-            .filter_map(|id| self.tabs.get_tab(id).map(|t| t.url.clone()))
-            .filter(|u| !u.is_empty())
-            .collect();
-        crate::engine::set_foreground_urls(&foreground);
-        self.sync_task_manager_open();
         self.sync_internal_assets_memory();
     }
 
@@ -4404,7 +4589,7 @@ impl IxoApp {
             return;
         }
         self.last_auto_reclaim = Instant::now();
-        let mut exclude_urls = Vec::new();
+        let mut exclude_urls = crate::engine::foreground_urls_snapshot();
         if let Some(tab) = self.tabs.active_tab() {
             if !tab.url.is_empty() {
                 exclude_urls.push(tab.url.clone());
@@ -4693,7 +4878,7 @@ impl IxoApp {
 
         if let Some(wv) = self.devtools_webview.take() {
             wv.close_now();
-            crate::ui::viewport::evict_gpu_tab(u64::MAX - 1);
+            crate::ui::viewport::evict_gpu_tab(self.devtools_tab_id);
             self.devtools_open = false;
             self.devtools_target_tab = None;
             self.devtools_hidden_since = None;
@@ -4703,29 +4888,6 @@ impl IxoApp {
     }
 
     pub(super) fn drain_engine_events(&mut self) {
-        let typed = crate::engine::take_direct_typed_chars();
-        if typed > 0
-            && (self.viewport_focused || self.split_focused)
-            && !self.web_panel_focused
-            && self.glance.is_none()
-        {
-            let target_tid = if self.split_focused {
-                self.split_tab_id
-            } else {
-                self.tabs.active_tab_id
-            };
-            if let Some(tid) = target_tid {
-                let is_web_tab = self
-                    .tabs
-                    .get_tab(tid)
-                    .is_some_and(|t| !is_internal_page(&t.url));
-                if is_web_tab {
-                    for _ in 0..typed.min(8) {
-                        self.tabs.note_tab_typed_char(tid);
-                    }
-                }
-            }
-        }
         if crate::engine::is_zero_copy_gpu_enabled()
             && crate::engine::cef_frame_generation() == 0
             && !self.window_minimized
@@ -4767,9 +4929,6 @@ impl IxoApp {
             self.zero_copy_watchdog_loaded_since = None;
         }
 
-        if let Some((_reason, needs_recreate)) = crate::engine::take_zero_copy_fallback_pending() {
-            self.apply_zero_copy_fallback(needs_recreate);
-        }
         if self.hovered_tab.is_some() {
             let (cx, cy) = self.live_cursor_pos();
             let in_strip = self.is_pos_in_tab_strip(cx, cy);
@@ -4783,19 +4942,6 @@ impl IxoApp {
             if !in_strip || moved_off_tab {
                 self.clear_tab_hover();
             }
-        }
-        let mut forwarded_items = Vec::new();
-        if let Some(ref rx) = self.ipc_rx {
-            while let Ok(fwd) = rx.try_recv() {
-                forwarded_items.push(fwd);
-            }
-        }
-        for fwd in forwarded_items {
-            if fwd.target != crate::ipc::FOCUS_WINDOW_SIGNAL {
-                self.open_tab_with_url(&fwd.target);
-            }
-            self.pending_focus_window = true;
-            fwd.done();
         }
         while let Ok(scan) = self.scan_rx.try_recv() {
             if matches!(
@@ -4813,7 +4959,7 @@ impl IxoApp {
                         wv.load_url(&dt_url);
                         wv.resize(self.devtools_size.0, self.devtools_size.1);
                     } else if let Ok(wv) = CefTabHandle::create(
-                        u64::MAX - 1,
+                        self.devtools_tab_id,
                         &dt_url,
                         self.devtools_size.0,
                         self.devtools_size.1,
@@ -4829,7 +4975,9 @@ impl IxoApp {
                 self.suggest_web = items;
             }
         }
-        if self.last_reminder_check.elapsed() >= std::time::Duration::from_secs(30) {
+        if self.is_session_owner
+            && self.last_reminder_check.elapsed() >= std::time::Duration::from_secs(30)
+        {
             self.last_reminder_check = Instant::now();
             let due = self.reminders.take_due_reminders(chrono::Utc::now().timestamp());
             for r in due {
@@ -5058,9 +5206,6 @@ impl IxoApp {
                     }
                     let hibernated = self.tabs.set_tab_audio_playing(tab_id, playing);
                     self.handle_hibernated_tabs(&hibernated);
-                    if playing {
-                        self.update_efficiency();
-                    }
                 }
                 EngineEvent::FullscreenModeChanged { tab_id, fullscreen } => {
                     if fullscreen {

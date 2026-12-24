@@ -2355,6 +2355,10 @@ impl IxoApp {
                     Message::OpenShortcut(ctx.link_url.clone()),
                 ))
                 .push(item(
+                    "Open Link in New Window",
+                    Message::OpenLinkInNewWindow(ctx.link_url.clone()),
+                ))
+                .push(item(
                     "Copy Link Address",
                     Message::CopyText(ctx.link_url.clone()),
                 ))
@@ -3507,6 +3511,7 @@ impl IxoApp {
         col = col
             .push(row_btn("Command Palette", "Ctrl+K", Message::OpenCommandPalette))
             .push(row_btn("New Tab", "Ctrl+T", Message::NewTab))
+            .push(row_btn("New Window", "Ctrl+N", Message::NewWindow))
             .push(row_btn(
                 "New Private Window",
                 "Ctrl+Shift+N",

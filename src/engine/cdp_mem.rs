@@ -68,6 +68,15 @@ pub fn set_foreground_urls(urls: &[String]) {
     }
 }
 
+/// Returns a snapshot of normalized foreground URLs aggregated across all open windows.
+pub fn foreground_urls_snapshot() -> Vec<String> {
+    FOREGROUND_URLS
+        .get()
+        .and_then(|m| m.lock().ok())
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
 fn is_foreground_url(normalized_url: &str) -> bool {
     FOREGROUND_URLS
         .get()

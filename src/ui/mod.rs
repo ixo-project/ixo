@@ -1,5 +1,6 @@
 pub mod app;
 pub mod chrome;
+pub mod daemon;
 pub mod favicon_cache;
 pub mod file_icons;
 pub mod icons;
@@ -19,4 +20,5 @@ pub mod update_tabs;
 pub mod viewport;
 
 pub use app::IxoApp;
+pub use daemon::{DaemonMessage, IxoDaemon};
 pub use layout::UiLayout;
