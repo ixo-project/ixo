@@ -25,7 +25,7 @@ impl IxoApp {
     fn wake_star_color(&self, tab: &Tab) -> Option<Color> {
         let status = self.tabs.tab_wake_status(
             tab.id,
-            self.config.performance.hibernate_after_minutes,
+            self.effective_hibernate_after_minutes(),
             self.config.performance.keep_audio_awake,
             self.config.performance.keep_pinned_awake,
         );

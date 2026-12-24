@@ -571,6 +571,15 @@ impl IxoDaemon {
                 WindowRequest::OpenNewWindow { url, title } => {
                     tasks.push(self.open_secondary_window(Some(source_wid), url, title));
                 }
+                WindowRequest::SyncFreezeOnlyMode(enabled) => {
+                    for (&wid, app) in &mut self.windows {
+                        if wid != source_wid {
+                            app.config.performance.freeze_only_mode = enabled;
+                            app.pending_confirm_freeze_only = false;
+                            app.apply_performance_mode();
+                        }
+                    }
+                }
                 WindowRequest::CloseThisWindow => {
                     tasks.push(self.close_window(source_wid));
                     break;
@@ -863,5 +872,82 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn eco_popover_freeze_only_requires_confirmation_and_settings_applies_directly() {
+        let w1_id = window::Id::unique();
+        let w2_id = window::Id::unique();
+        let mut app = make_test_window(w1_id, true, "ixo://start");
+        let mut other = make_test_window(w2_id, false, "ixo://start");
+        app.config.performance.freeze_only_mode = false;
+        app.config.performance.hibernate_after_minutes = 5;
+        app.apply_performance_mode();
+        other.config.performance.freeze_only_mode = false;
+        other.config.performance.hibernate_after_minutes = 5;
+        other.apply_performance_mode();
+        assert_eq!(app.effective_hibernate_after_minutes(), 5);
+        assert!(!app.tabs.freeze_only_mode);
+
+        // Eco popover click ON -> opens warning modal, does NOT enable yet.
+        app.eco_popover_open = true;
+        let _ = app.update(Message::RequestEnableFreezeOnlyMode);
+        assert!(!app.eco_popover_open);
+        assert!(app.pending_confirm_freeze_only);
+        assert!(!app.config.performance.freeze_only_mode);
+
+        // Cancel keeps OFF.
+        let _ = app.update(Message::DismissConfirmFreezeOnlyMode);
+        assert!(!app.pending_confirm_freeze_only);
+        assert!(!app.config.performance.freeze_only_mode);
+
+        // Confirm enables immediately (60m auto-sleep, skips max_active_tabs) & syncs across windows.
+        let _ = app.update(Message::RequestEnableFreezeOnlyMode);
+        let _ = app.update(Message::ConfirmEnableFreezeOnlyMode);
+        assert!(!app.pending_confirm_freeze_only);
+        assert!(app.config.performance.freeze_only_mode);
+        assert!(app.tabs.freeze_only_mode);
+        assert_eq!(app.effective_hibernate_after_minutes(), 60);
+        let enable_reqs = app.take_window_requests();
+        assert_eq!(enable_reqs, vec![WindowRequest::SyncFreezeOnlyMode(true)]);
+
+        // Daemon propagates SyncFreezeOnlyMode(true) to all other open windows.
+        let mut windows = HashMap::new();
+        windows.insert(w1_id, app);
+        windows.insert(w2_id, other);
+        let mut daemon = IxoDaemon {
+            windows,
+            window_order: vec![w1_id, w2_id],
+            primary_window_id: Some(w1_id),
+            focused_window_id: Some(w1_id),
+            last_focused_window_id: Some(w1_id),
+            ipc_rx: None,
+            last_synced_foreground_urls: Vec::new(),
+            last_synced_task_mgr_open: false,
+            last_synced_efficiency: false,
+            last_capture_check: Instant::now(),
+            last_failed_hosts_prune: Instant::now(),
+        };
+        let _ = daemon.process_window_requests(w1_id, enable_reqs);
+        let synced = daemon.windows.get(&w2_id).unwrap();
+        assert!(synced.config.performance.freeze_only_mode);
+        assert!(synced.tabs.freeze_only_mode);
+        assert_eq!(synced.effective_hibernate_after_minutes(), 60);
+
+        // Turning OFF applies immediately without confirmation modal & syncs OFF to other windows.
+        let _ = daemon
+            .windows
+            .get_mut(&w1_id)
+            .unwrap()
+            .update(Message::SettingFreezeOnlyMode(false));
+        let disable_reqs = daemon.windows.get_mut(&w1_id).unwrap().take_window_requests();
+        assert_eq!(disable_reqs, vec![WindowRequest::SyncFreezeOnlyMode(false)]);
+        let _ = daemon.process_window_requests(w1_id, disable_reqs);
+        for wid in [w1_id, w2_id] {
+            let win = daemon.windows.get(&wid).unwrap();
+            assert!(!win.config.performance.freeze_only_mode);
+            assert!(!win.tabs.freeze_only_mode);
+            assert_eq!(win.effective_hibernate_after_minutes(), 5);
+        }
     }
 }

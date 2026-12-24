@@ -887,6 +887,35 @@ impl IxoApp {
                 let _ = self.config.save();
                 Task::none()
             }
+            Message::SettingFreezeOnlyMode(enabled) => {
+                self.pending_confirm_freeze_only = false;
+                self.config.performance.freeze_only_mode = enabled;
+                self.apply_performance_mode();
+                let _ = self.config.save();
+                self.pending_window_requests
+                    .push(WindowRequest::SyncFreezeOnlyMode(enabled));
+                Task::none()
+            }
+            Message::RequestEnableFreezeOnlyMode => {
+                self.eco_popover_open = false;
+                if !self.config.performance.freeze_only_mode {
+                    self.pending_confirm_freeze_only = true;
+                }
+                Task::none()
+            }
+            Message::ConfirmEnableFreezeOnlyMode => {
+                self.pending_confirm_freeze_only = false;
+                self.config.performance.freeze_only_mode = true;
+                self.apply_performance_mode();
+                let _ = self.config.save();
+                self.pending_window_requests
+                    .push(WindowRequest::SyncFreezeOnlyMode(true));
+                Task::none()
+            }
+            Message::DismissConfirmFreezeOnlyMode => {
+                self.pending_confirm_freeze_only = false;
+                Task::none()
+            }
             Message::SettingNeverHibernateInputChanged(v) => {
                 self.settings_never_hibernate_input = v;
                 Task::none()

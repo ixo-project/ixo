@@ -51,6 +51,8 @@ pub struct TabManager {
     /// count toward `max_active_tabs`, for the tab limit just as for the idle timer.
     pub keep_audio_awake: bool,
     pub keep_pinned_awake: bool,
+    /// When true, skips `max_active_tabs` eviction (relying on Stage-1 Chrome Freeze + 1h idle sleep).
+    pub freeze_only_mode: bool,
     /// The tab shown in the second split-view pane; the tab limit never puts it to sleep.
     pub split_tab_id: Option<u64>,
     pub workspaces: Vec<Workspace>,
@@ -67,6 +69,7 @@ impl TabManager {
             never_hibernate_hosts: Vec::new(),
             keep_audio_awake: true,
             keep_pinned_awake: true,
+            freeze_only_mode: false,
             split_tab_id: None,
             workspaces: default_workspaces(),
             active_workspace_id: default_workspace_id(),
@@ -765,8 +768,12 @@ impl TabManager {
 
     /// Keeps at most `max_active_tabs` ordinary tabs awake, putting the least recently used to
     /// sleep first. Tabs that stay awake on their own do not count; the active tab and the split
-    /// pane are never put to sleep. Returns the IDs put to sleep.
+    /// pane are never put to sleep. In `freeze_only_mode`, skips the count cap so tabs stay
+    /// frozen until the 1-hour idle timeout. Returns the IDs put to sleep.
     pub fn enforce_hibernation_limit(&mut self) -> Vec<u64> {
+        if self.freeze_only_mode {
+            return Vec::new();
+        }
         let counted: Vec<&Tab> = self
             .tabs
             .iter()
@@ -1940,5 +1947,29 @@ mod tests {
         assert!(is_devtools_tab_id(w1_dt));
         assert!(is_devtools_tab_id(w2_dt));
         assert_ne!(w1_dt, w2_dt);
+    }
+
+    #[test]
+    fn test_freeze_only_mode_skips_max_active_tabs_and_re_enforces_when_disabled() {
+        let mut mgr = TabManager::new(2);
+        mgr.freeze_only_mode = true;
+
+        let (t1, h1) = mgr.create_tab("https://a.example/");
+        let (t2, h2) = mgr.create_tab("https://b.example/");
+        let (t3, h3) = mgr.create_tab("https://c.example/");
+        let (t4, h4) = mgr.create_tab("https://d.example/");
+        assert!(h1.is_empty() && h2.is_empty() && h3.is_empty() && h4.is_empty());
+        assert!(!mgr.get_tab(t1).unwrap().is_sleeping());
+        assert!(!mgr.get_tab(t2).unwrap().is_sleeping());
+        assert!(!mgr.get_tab(t3).unwrap().is_sleeping());
+        assert!(!mgr.get_tab(t4).unwrap().is_sleeping());
+
+        // Turning Freeze Only off immediately enforces max_active_tabs = 2.
+        mgr.freeze_only_mode = false;
+        let hibernated = mgr.enforce_hibernation_limit();
+        assert_eq!(hibernated.len(), 2);
+        assert!(mgr.get_tab(t1).unwrap().is_sleeping());
+        assert!(mgr.get_tab(t2).unwrap().is_sleeping());
+        assert!(!mgr.get_tab(t4).unwrap().is_sleeping());
     }
 }

@@ -260,6 +260,7 @@ pub enum WindowRequest {
         url: String,
         title: Option<String>,
     },
+    SyncFreezeOnlyMode(bool),
     CloseThisWindow,
     QuitApplication,
 }
@@ -616,6 +617,10 @@ pub enum Message {
     SettingScrollSpeed(f32),
     SettingEcoMode(bool),
     SettingAutoEcoOnBattery(bool),
+    SettingFreezeOnlyMode(bool),
+    RequestEnableFreezeOnlyMode,
+    ConfirmEnableFreezeOnlyMode,
+    DismissConfirmFreezeOnlyMode,
     SettingNeverHibernateInputChanged(String),
     SettingAddNeverHibernateHost,
     SettingRemoveNeverHibernateHost(String),
@@ -1018,6 +1023,7 @@ pub struct IxoApp {
     pub(super) wp_custom_previews: HashMap<String, image::Handle>,
     pub(super) pending_confirm_quit: bool,
     pub(super) pending_confirm_close_others: Option<u64>,
+    pub(super) pending_confirm_freeze_only: bool,
     pub(super) devtools_open: bool,
     pub(super) devtools_bottom: bool,
     pub(super) devtools_tab_id: u64,
@@ -2016,6 +2022,7 @@ impl IxoApp {
         let mut tabs = TabManager::new(config.performance.max_active_tabs);
         tabs.keep_audio_awake = config.performance.keep_audio_awake;
         tabs.keep_pinned_awake = config.performance.keep_pinned_awake;
+        tabs.freeze_only_mode = config.performance.freeze_only_mode;
         let layout = UiLayout::new(config.general.sidebar_mode);
         let init_sb_w = if config.tabs.tab_layout == TabLayout::Horizontal {
             if layout.mode == SidebarMode::Hidden {
@@ -2442,6 +2449,7 @@ impl IxoApp {
             wp_custom_previews,
             pending_confirm_quit: false,
             pending_confirm_close_others: None,
+            pending_confirm_freeze_only: false,
             devtools_open: false,
             devtools_bottom: devtools_bottom_init,
             devtools_tab_id,
@@ -3894,6 +3902,20 @@ impl IxoApp {
             || (self.config.performance.auto_eco_on_battery && self.on_battery)
     }
 
+    pub(super) fn effective_hibernate_after_minutes(&self) -> u64 {
+        if self.config.performance.freeze_only_mode {
+            60
+        } else if self.effective_eco_mode() {
+            if self.config.performance.hibernate_after_minutes == 0 {
+                2
+            } else {
+                self.config.performance.hibernate_after_minutes.min(2)
+            }
+        } else {
+            self.config.performance.hibernate_after_minutes
+        }
+    }
+
     pub(super) fn apply_performance_mode(&mut self) {
         let eco = self.effective_eco_mode();
         let base_fps = if eco {
@@ -3933,6 +3955,7 @@ impl IxoApp {
         self.tabs.never_hibernate_hosts = self.config.performance.never_hibernate_hosts.clone();
         self.tabs.keep_audio_awake = self.config.performance.keep_audio_awake;
         self.tabs.keep_pinned_awake = self.config.performance.keep_pinned_awake;
+        self.tabs.freeze_only_mode = self.config.performance.freeze_only_mode;
         self.tabs.split_tab_id = self.split_tab_id;
         // Apply a lower limit right away instead of at the next tab switch.
         self.enforce_tab_hibernation_limit();

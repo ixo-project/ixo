@@ -2930,6 +2930,39 @@ impl IxoApp {
                         self.config.performance.auto_eco_on_battery,
                         Message::SettingAutoEcoOnBattery,
                     ),
+                    {
+                        let freeze_on = self.config.performance.freeze_only_mode;
+                        let amber_fg = Color::from_rgb8(0xf5, 0x9e, 0x0b);
+                        let amber_bg = Color::from_rgba(0.96, 0.62, 0.04, 0.10);
+                        let amber_border = Color::from_rgba(0.96, 0.62, 0.04, 0.45);
+                        column![
+                            self.toggle_row(
+                                "Freeze Only Mode (1h Auto-Sleep)",
+                                "Freeze background tabs after 75s (0% CPU, 0% reload) and skip Max Active Tabs until 1 hour idle",
+                                freeze_on,
+                                Message::SettingFreezeOnlyMode,
+                            ),
+                            container(
+                                text(
+                                    "Warning: Freeze Only keeps frozen tab processes in memory for up to 1 hour (overriding Max Active Tabs and the idle sleep timer), so RAM usage is noticeably higher than normal Hibernate mode when many heavy tabs are open. Tabs untouched for 1 full hour still auto-hibernate to 0 MB."
+                                )
+                                .size(11.5)
+                                .color(if freeze_on { amber_fg } else { p.text_muted }),
+                            )
+                            .padding([8, 12])
+                            .width(Length::Fill)
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(amber_bg)),
+                                border: Border {
+                                    color: amber_border,
+                                    width: 1.0,
+                                    radius: 8.0.into(),
+                                },
+                                ..container::Style::default()
+                            }),
+                        ]
+                        .spacing(6)
+                    },
                     self.stepper_row(
                         "Max Active Tabs in RAM",
                         format!("{}", max_t),

@@ -589,3 +589,14 @@
 - [x] **39.2 — Right-Click Context Menu & Shortcuts (`src/ui/panels.rs`, `src/ui/overlays.rs`, `src/ui/update_tabs.rs`, `src/ui/update_overlays.rs`, `src/ui/update_events.rs`)**
   - [x] Added **"Open Link in New Window"** to the webpage right-click context menu (`view_web_context_menu_overlay`)
   - [x] Added **"Move Tab to New Window"** to the tab right-click context menu, plus **"New Window" (`Ctrl+N`)** in App Menu & Command Palette (distinct from `Ctrl+Shift+N` Private Window)
+
+---
+
+### Phase 40: Freeze-First Mode (`Freeze Only · 1h Sleep`)
+- [x] **40.1 — Config & Two-Stage Freeze-Only Lifecycle (`src/config.rs`, `src/tab/manager.rs`, `src/ui/app.rs`, `src/ui/update_events.rs`, `src/ui/chrome.rs`)**
+  - [x] Add `PerformanceConfig::freeze_only_mode: bool` (default `false`, backward-compatible) and sync to `TabManager::freeze_only_mode`
+  - [x] When enabled: skip `max_active_tabs` eviction so switching tabs never triggers surprise reloads, keep Stage-1 Chrome Native Freeze at 75s (0% CPU, `<30ms` zero-reload resume), and auto-hibernate only after 60 minutes (1 hour) idle
+  - [x] When disabled: immediately re-enforce `max_active_tabs` and restore configured idle timeout; sync across all open `IxoDaemon` windows
+- [x] **40.2 — Eco Popover Confirmation Modal & Settings Warning Card (`src/ui/overlays.rs`, `src/ui/settings_view.rs`, `src/ui/update_overlays.rs`, `src/ui/update_settings.rs`, `src/ui/daemon.rs`)**
+  - [x] In **Eco Popover**: add **"Freeze Only (1h Sleep)"** toggle switch that opens a warning confirmation dialog when turning ON (`Cancel`/Escape/backdrop keeps OFF; `OK, Enable` enables immediately); turning OFF switches directly without popup
+  - [x] In **Settings → Memory & Performance**: add direct **"Freeze Only Mode (1h Auto-Sleep)"** toggle card with an inline amber warning box explaining the higher RAM usage trade-off vs normal Hibernate mode

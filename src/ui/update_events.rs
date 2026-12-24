@@ -122,16 +122,7 @@ impl IxoApp {
             self.freeze_eligible_background_tabs();
             self.freeze_eligible_web_panels();
             // Stage 2: Put long-idle tabs to sleep (0 MB RAM).
-            let eco = self.effective_eco_mode();
-            let mins = if eco {
-                if self.config.performance.hibernate_after_minutes == 0 {
-                    2
-                } else {
-                    self.config.performance.hibernate_after_minutes.min(2)
-                }
-            } else {
-                self.config.performance.hibernate_after_minutes
-            };
+            let mins = self.effective_hibernate_after_minutes();
             if mins > 0 {
                 let hibernated = self.tabs.hibernate_idle_older_than(
                     mins,
@@ -855,6 +846,7 @@ impl IxoApp {
                         self.pending_external_protocol = None;
                         self.pending_confirm_quit = false;
                         self.pending_confirm_close_others = None;
+                        self.pending_confirm_freeze_only = false;
                         self.workspace_modal_open = false;
                         self.workspace_popover_open = false;
                         self.workspace_menu_open = false;

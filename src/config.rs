@@ -304,6 +304,10 @@ pub struct PerformanceConfig {
     pub eco_mode: bool,
     #[serde(default = "default_true")]
     pub auto_eco_on_battery: bool,
+    /// When enabled, background tabs freeze at 75s (0% CPU, 0% reload), ignore the
+    /// `max_active_tabs` cap, and only auto-hibernate to 0 MB after 1 full hour idle.
+    #[serde(default)]
+    pub freeze_only_mode: bool,
     #[serde(default)]
     pub never_hibernate_hosts: Vec<String>,
 }
@@ -353,6 +357,7 @@ impl Default for PerformanceConfig {
             scroll_speed: default_scroll_speed(),
             eco_mode: false,
             auto_eco_on_battery: true,
+            freeze_only_mode: false,
             never_hibernate_hosts: Vec::new(),
         }
     }
@@ -895,8 +900,15 @@ impl Config {
     }
 
     pub fn save(&self) -> Result<(), Box<dyn std::error::Error>> {
-        let path = Self::default_config_path();
-        self.save_to_file(&path)
+        #[cfg(test)]
+        {
+            return Ok(());
+        }
+        #[cfg(not(test))]
+        {
+            let path = Self::default_config_path();
+            self.save_to_file(&path)
+        }
     }
 
     /// Serializes and writes the current configuration to a given file path.
@@ -1011,5 +1023,21 @@ mod tests {
         assert_eq!(clamp_scroll_speed(-1.0), SCROLL_SPEED_MIN);
         assert_eq!(clamp_scroll_speed(3.5), SCROLL_SPEED_MAX);
         assert_eq!(clamp_scroll_speed(1.2), 1.2);
+    }
+
+    #[test]
+    fn test_freeze_only_mode_default_and_roundtrip() {
+        let cfg = Config::default();
+        assert!(!cfg.performance.freeze_only_mode);
+
+        let mut enabled = Config::default();
+        enabled.performance.freeze_only_mode = true;
+        let serialized = toml::to_string_pretty(&enabled).expect("serialize");
+        let parsed: Config = toml::from_str(&serialized).expect("deserialize");
+        assert!(parsed.performance.freeze_only_mode);
+
+        // Legacy config without freeze_only_mode defaults cleanly to false.
+        let legacy: Config = toml::from_str("[performance]\nmax_active_tabs = 4\n").expect("legacy");
+        assert!(!legacy.performance.freeze_only_mode);
     }
 }

@@ -1162,9 +1162,10 @@ impl IxoApp {
                 format!("{}m", secs / 60)
             }
         };
+        let eff_idle_mins = self.effective_hibernate_after_minutes();
         let wake_status = self.tabs.tab_wake_status(
             tid,
-            self.config.performance.hibernate_after_minutes,
+            eff_idle_mins,
             self.config.performance.keep_audio_awake,
             self.config.performance.keep_pinned_awake,
         );
@@ -1187,8 +1188,17 @@ impl IxoApp {
                 ))
             }
             TabWakeStatus::NormalLive { remaining_secs } => {
-                if self.config.performance.hibernate_after_minutes == 0 {
-                    None
+                if eff_idle_mins == 0 {
+                    if tab.is_frozen {
+                        Some(("Frozen · 0% CPU".to_string(), p.text_muted))
+                    } else {
+                        None
+                    }
+                } else if tab.is_frozen {
+                    Some((
+                        format!("Frozen · sleeps in {}", format_mins(remaining_secs)),
+                        p.text_muted,
+                    ))
                 } else {
                     Some((format!("Sleeps in {}", format_mins(remaining_secs)), p.text_muted))
                 }
@@ -1526,7 +1536,7 @@ impl IxoApp {
     pub(super) fn view_confirm_dialog_overlay(&self) -> Option<Element<'_, Message>> {
         let p = self.palette();
         let accent = self.ui_accent();
-        let (title, body, cancel_msg, ok_label, ok_msg) = if self.pending_confirm_quit {
+        let (title, body, cancel_msg, ok_label, ok_msg, is_warning) = if self.pending_confirm_quit {
             (
                 "Quit Ixo?".to_string(),
                 format!(
@@ -1536,6 +1546,7 @@ impl IxoApp {
                 Message::DismissConfirmQuit,
                 "Quit",
                 Message::ConfirmQuitNow,
+                false,
             )
         } else if let Some(keep_id) = self.pending_confirm_close_others {
             let count = self
@@ -1550,53 +1561,112 @@ impl IxoApp {
                 Message::DismissConfirmCloseOthers,
                 "Close Tabs",
                 Message::ConfirmCloseOthersNow(keep_id),
+                false,
+            )
+        } else if self.pending_confirm_freeze_only {
+            (
+                "Enable Freeze Only Mode?".to_string(),
+                "• Background tabs freeze after 75s (0% CPU, instant resume, no reloads) and ignore the Max Active Tabs cap.\n• Tabs left untouched for 1 full hour still auto-hibernate to 0 MB.\n• Warning: Keeping frozen tab processes alive uses noticeably more RAM than normal Hibernate mode when many heavy tabs are open.".to_string(),
+                Message::DismissConfirmFreezeOnlyMode,
+                "OK, Enable",
+                Message::ConfirmEnableFreezeOnlyMode,
+                true,
             )
         } else {
             return None;
         };
 
-        let card = container(
-            column![
+        let amber_border = Color::from_rgba(0.96, 0.62, 0.04, 0.55);
+        let amber_bg = Color::from_rgba(0.96, 0.62, 0.04, 0.12);
+        let amber_fg = Color::from_rgb8(0xf5, 0x9e, 0x0b);
+
+        let mut card_col = column![
+            row![
                 text(title).size(15).color(p.text),
-                text(body).size(12.5).color(p.text_muted),
-                row![
-                    Space::new().width(Length::Fill),
-                    button(text("Cancel").size(12.5).color(p.text))
-                        .on_press(cancel_msg.clone())
-                        .padding([7, 16])
-                        .style(move |_, status| button::Style {
-                            background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
-                                p.card_hover
-                            } else {
-                                p.pill_bg
-                            })),
-                            border: Border {
-                                color: p.border_strong,
-                                width: 1.0,
-                                radius: 999.0.into(),
-                            },
-                            ..button::Style::default()
-                        }),
-                    button(text(ok_label).size(12.5).color(Color::BLACK))
-                        .on_press(ok_msg)
-                        .padding([7, 18])
-                        .style(move |_, status| Self::themed_accent_btn_style(accent, status, 999.0)),
-                ]
-                .spacing(8),
+                Space::new().width(Length::Fill),
+                if is_warning {
+                    Element::from(
+                        container(text("Higher RAM").size(10.5).color(amber_fg))
+                            .padding([3, 8])
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(amber_bg)),
+                                border: Border {
+                                    color: amber_border,
+                                    width: 1.0,
+                                    radius: 999.0.into(),
+                                },
+                                ..container::Style::default()
+                            }),
+                    )
+                } else {
+                    Space::new().width(Length::Fixed(0.0)).into()
+                },
             ]
-            .spacing(12)
-            .padding(20),
-        )
-        .width(Length::Fixed(380.0))
-        .style(move |_| container::Style {
-            background: Some(Background::Color(p.menu)),
-            border: Border {
-                color: p.border,
-                width: 1.0,
-                radius: 14.0.into(),
-            },
-            ..container::Style::default()
-        });
+            .align_y(Alignment::Center),
+        ]
+        .spacing(12)
+        .padding(20);
+
+        if is_warning {
+            card_col = card_col.push(
+                container(text(body).size(12.2).color(p.text))
+                    .padding([10, 12])
+                    .width(Length::Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(amber_bg)),
+                        border: Border {
+                            color: amber_border,
+                            width: 1.0,
+                            radius: 10.0.into(),
+                        },
+                        ..container::Style::default()
+                    }),
+            );
+        } else {
+            card_col = card_col.push(text(body).size(12.5).color(p.text_muted));
+        }
+
+        card_col = card_col.push(
+            row![
+                Space::new().width(Length::Fill),
+                button(text("Cancel").size(12.5).color(p.text))
+                    .on_press(cancel_msg.clone())
+                    .padding([7, 16])
+                    .style(move |_, status| button::Style {
+                        background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                            p.card_hover
+                        } else {
+                            p.pill_bg
+                        })),
+                        border: Border {
+                            color: p.border_strong,
+                            width: 1.0,
+                            radius: 999.0.into(),
+                        },
+                        ..button::Style::default()
+                    }),
+                button(text(ok_label).size(12.5).color(Color::BLACK))
+                    .on_press(ok_msg)
+                    .padding([7, 18])
+                    .style(move |_, status| {
+                        let btn_color = if is_warning { amber_fg } else { accent };
+                        Self::themed_accent_btn_style(btn_color, status, 999.0)
+                    }),
+            ]
+            .spacing(8),
+        );
+
+        let card = container(card_col)
+            .width(Length::Fixed(if is_warning { 420.0 } else { 380.0 }))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.menu)),
+                border: Border {
+                    color: if is_warning { amber_border } else { p.border },
+                    width: 1.0,
+                    radius: 14.0.into(),
+                },
+                ..container::Style::default()
+            });
 
         Some(
             mouse_area(
@@ -3054,6 +3124,73 @@ impl IxoApp {
                 stat_box("Side Panels", format!("{live_panels}"), p.text_muted),
             ]
             .spacing(6),
+            {
+                let freeze_on = self.config.performance.freeze_only_mode;
+                let amber = Color::from_rgb8(0xf5, 0x9e, 0x0b);
+                container(
+                    row![
+                        column![
+                            text("Freeze Only (1h Sleep)").size(12.0).color(p.text),
+                            text(if freeze_on {
+                                "Active · freeze at 75s, sleep after 1h"
+                            } else {
+                                "No reload on tab switch · higher RAM"
+                            })
+                            .size(10.5)
+                            .color(if freeze_on { amber } else { p.text_muted }),
+                        ]
+                        .spacing(1),
+                        Space::new().width(Length::Fill),
+                        button(
+                            text(if freeze_on { "ON" } else { "OFF" })
+                                .size(11.0)
+                                .color(if freeze_on { Color::BLACK } else { p.text_muted }),
+                        )
+                        .on_press(if freeze_on {
+                            Message::SettingFreezeOnlyMode(false)
+                        } else {
+                            Message::RequestEnableFreezeOnlyMode
+                        })
+                        .padding([5, 11])
+                        .style(move |_, status| button::Style {
+                            background: Some(Background::Color(if freeze_on {
+                                amber
+                            } else if matches!(status, button::Status::Hovered) {
+                                p.surface_hover
+                            } else {
+                                p.pill_bg
+                            })),
+                            border: Border {
+                                color: if freeze_on { amber } else { p.border },
+                                width: 1.0,
+                                radius: 8.0.into(),
+                            },
+                            ..button::Style::default()
+                        }),
+                    ]
+                    .align_y(Alignment::Center)
+                    .spacing(8),
+                )
+                .padding([8, 10])
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(if freeze_on {
+                        Color::from_rgba(0.96, 0.62, 0.04, 0.10)
+                    } else {
+                        p.surface
+                    })),
+                    border: Border {
+                        color: if freeze_on {
+                            Color::from_rgba(0.96, 0.62, 0.04, 0.45)
+                        } else {
+                            p.border
+                        },
+                        width: 1.0,
+                        radius: 9.0.into(),
+                    },
+                    ..container::Style::default()
+                })
+            },
             button(
                 container(
                     text("Free RAM Now (Hibernate Idle Tabs)")
