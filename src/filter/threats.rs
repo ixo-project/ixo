@@ -8,8 +8,13 @@
 //!
 //! Matching covers whole hosts (and their subdomains) and host + path prefixes. A match on a top
 //! level navigation shows a warning; a match inside an iframe is cancelled silently.
+//!
+//! Memory layout: hosts are stored as sorted, deduplicated 128-bit truncated SHA-256 hashes in
+//! flat `Vec<u128>` buffers (16 bytes/host, zero per-entry heap `String`s) and path prefixes are
+//! packed into a single contiguous string arena, queried via `binary_search` / `partition_point`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 
@@ -26,18 +31,158 @@ impl ThreatKind {
             ThreatKind::Malware => "malware",
         }
     }
+
+    /// Lower rank takes precedence when the same host/path appears in both lists.
+    #[inline]
+    fn precedence_rank(self) -> u8 {
+        match self {
+            ThreatKind::Malware => 0,
+            ThreatKind::Phishing => 1,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PathSpan {
+    offset: u32,
+    len: u32,
+    kind: ThreatKind,
 }
 
 #[derive(Default)]
 struct ThreatDb {
-    hosts: HashMap<String, ThreatKind>,
-    /// host -> lowercase path prefixes (starting with '/') listed for that host.
-    paths: HashMap<String, Vec<(String, ThreatKind)>>,
+    /// Sorted 128-bit hashes of lowercase malware hosts (takes precedence over phishing).
+    malware_hosts: Vec<u128>,
+    /// Sorted 128-bit hashes of lowercase phishing hosts (disjoint from `malware_hosts`).
+    phishing_hosts: Vec<u128>,
+    /// Sorted 128-bit host hashes parallel to `path_spans`; for equal hashes, malware rules
+    /// appear before phishing rules.
+    path_hosts: Vec<u128>,
+    path_spans: Vec<PathSpan>,
+    /// Contiguous UTF-8 arena storing all lowercase path prefixes (each starting with '/').
+    path_arena: String,
 }
 
 impl ThreatDb {
     fn len(&self) -> usize {
-        self.hosts.len() + self.paths.values().map(Vec::len).sum::<usize>()
+        self.malware_hosts.len() + self.phishing_hosts.len() + self.path_hosts.len()
+    }
+}
+
+#[derive(Default)]
+struct ThreatDbBuilder {
+    malware_hosts: Vec<u128>,
+    phishing_hosts: Vec<u128>,
+    paths: Vec<(u128, u8, String)>,
+}
+
+impl ThreatDbBuilder {
+    fn build(mut self) -> ThreatDb {
+        self.malware_hosts.sort_unstable();
+        self.malware_hosts.dedup();
+        self.malware_hosts.shrink_to_fit();
+
+        self.phishing_hosts.sort_unstable();
+        self.phishing_hosts.dedup();
+        if !self.malware_hosts.is_empty() {
+            // Two-pointer O(P + M) removal of any host already present in `malware_hosts`
+            // so Malware strictly takes precedence and `len()` never double-counts.
+            let malware = &self.malware_hosts;
+            let mut mi = 0;
+            self.phishing_hosts.retain(|&h| {
+                while mi < malware.len() && malware[mi] < h {
+                    mi += 1;
+                }
+                mi >= malware.len() || malware[mi] != h
+            });
+        }
+        self.phishing_hosts.shrink_to_fit();
+
+        // Deduplicate identical (host_hash, path) pairs keeping the highest-precedence kind.
+        self.paths
+            .sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)).then_with(|| a.1.cmp(&b.1)));
+        self.paths
+            .dedup_by(|later, earlier| later.0 == earlier.0 && later.2 == earlier.2);
+        // Order by (host_hash, precedence_rank, path) so malware path rules match before phishing.
+        self.paths
+            .sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+
+        let total_arena_bytes: usize = self.paths.iter().map(|(_, _, p)| p.len()).sum();
+        let mut path_hosts = Vec::with_capacity(self.paths.len());
+        let mut path_spans = Vec::with_capacity(self.paths.len());
+        let mut path_arena = String::with_capacity(total_arena_bytes);
+
+        for (host_hash, rank, prefix) in self.paths {
+            let Ok(offset) = u32::try_from(path_arena.len()) else {
+                break;
+            };
+            let Ok(len) = u32::try_from(prefix.len()) else {
+                continue;
+            };
+            let kind = if rank == 0 {
+                ThreatKind::Malware
+            } else {
+                ThreatKind::Phishing
+            };
+            path_arena.push_str(&prefix);
+            path_hosts.push(host_hash);
+            path_spans.push(PathSpan { offset, len, kind });
+        }
+
+        path_hosts.shrink_to_fit();
+        path_spans.shrink_to_fit();
+        path_arena.shrink_to_fit();
+
+        ThreatDb {
+            malware_hosts: self.malware_hosts,
+            phishing_hosts: self.phishing_hosts,
+            path_hosts,
+            path_spans,
+            path_arena,
+        }
+    }
+}
+
+/// Deterministic 128-bit truncated SHA-256 hash of a lowercase host string.
+#[inline]
+fn hash_host(host_lower: &str) -> u128 {
+    let digest = ring::digest::digest(&ring::digest::SHA256, host_lower.as_bytes());
+    let bytes: [u8; 16] = digest.as_ref()[..16]
+        .try_into()
+        .expect("SHA-256 digest is always 32 bytes");
+    u128::from_le_bytes(bytes)
+}
+
+/// Hashes an ASCII host case-insensitively without heap allocation for normal DNS lengths.
+#[inline]
+fn hash_host_ascii_ci(host: &str) -> u128 {
+    if !host.bytes().any(|b| b.is_ascii_uppercase()) {
+        return hash_host(host);
+    }
+    if host.len() <= 256 {
+        let mut buf = [0u8; 256];
+        for (dst, &src) in buf[..host.len()].iter_mut().zip(host.as_bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        let digest = ring::digest::digest(&ring::digest::SHA256, &buf[..host.len()]);
+        let bytes: [u8; 16] = digest.as_ref()[..16]
+            .try_into()
+            .expect("SHA-256 digest is always 32 bytes");
+        return u128::from_le_bytes(bytes);
+    }
+    let lowered = host.to_ascii_lowercase();
+    hash_host(&lowered)
+}
+
+fn trim_heap_after_load() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        extern "C" {
+            fn malloc_trim(pad: usize) -> std::os::raw::c_int;
+        }
+        unsafe {
+            let _ = malloc_trim(0);
+        }
     }
 }
 
@@ -84,13 +229,26 @@ fn kind_for_file(name: &str) -> ThreatKind {
 }
 
 fn load_from_disk() -> ThreatDb {
-    let mut db = ThreatDb::default();
+    let mut builder = ThreatDbBuilder::default();
     let dir = crate::storage::data_dir().join("filters");
+    let mut line = String::new();
     for (name, _) in SOURCES {
-        if let Ok(text) = std::fs::read_to_string(dir.join(name)) {
-            parse_list_into(&text, kind_for_file(name), &mut db);
+        let Ok(file) = std::fs::File::open(dir.join(name)) else {
+            continue;
+        };
+        let kind = kind_for_file(name);
+        let mut reader = BufReader::new(file);
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => parse_line_into(&line, kind, &mut builder),
+            }
         }
     }
+    drop(line);
+    let db = builder.build();
+    trim_heap_after_load();
     db
 }
 
@@ -98,9 +256,12 @@ fn load_from_disk() -> ThreatDb {
 pub fn reload() {
     let fresh = load_from_disk();
     let count = fresh.len();
-    if let Ok(mut guard) = db().write() {
-        *guard = fresh;
-    }
+    let old = db()
+        .write()
+        .ok()
+        .map(|mut guard| std::mem::replace(&mut *guard, fresh));
+    drop(old);
+    trim_heap_after_load();
     println!("[Shield] Loaded {count} phishing/malware entries");
 }
 
@@ -123,62 +284,73 @@ fn is_host_char(c: char) -> bool {
         || c == ']'
 }
 
+fn parse_line_into(raw: &str, kind: ThreatKind, builder: &mut ThreatDbBuilder) {
+    let line = raw.trim();
+    if line.is_empty()
+        || line.starts_with('!')
+        || line.starts_with('#')
+        || line.starts_with('[')
+        || line.starts_with("@@")
+        || line.contains("##")
+        || line.contains("#@#")
+        || line.contains("#?#")
+    {
+        return;
+    }
+    let mut entry = line;
+    if let Some((first, rest)) = entry.split_once(char::is_whitespace) {
+        // hosts-file format: "0.0.0.0 example.com"
+        if matches!(first, "0.0.0.0" | "127.0.0.1" | "::") {
+            entry = rest.trim();
+        }
+    }
+    let entry = entry
+        .trim_start_matches("||")
+        .trim_start_matches('|')
+        .split('$')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('|')
+        .trim_end_matches('^');
+    let entry = entry
+        .strip_prefix("https://")
+        .or_else(|| entry.strip_prefix("http://"))
+        .unwrap_or(entry);
+    if entry.contains('*') || entry.is_empty() {
+        return;
+    }
+    let (host, path) = match entry.find('/') {
+        Some(i) => (&entry[..i], &entry[i..]),
+        None => (entry, ""),
+    };
+    let host = host.trim_end_matches('.');
+    // A bare TLD or a host without a dot (except IPv6) would block far too much.
+    if host.is_empty()
+        || !host.chars().all(is_host_char)
+        || (!host.contains('.') && !host.contains(':'))
+    {
+        return;
+    }
+    let host_hash = hash_host_ascii_ci(host);
+    let path = path.trim_end_matches('^');
+    if path.is_empty() || path == "/" {
+        match kind {
+            ThreatKind::Malware => builder.malware_hosts.push(host_hash),
+            ThreatKind::Phishing => builder.phishing_hosts.push(host_hash),
+        }
+    } else {
+        builder
+            .paths
+            .push((host_hash, kind.precedence_rank(), path.to_ascii_lowercase()));
+    }
+}
+
 /// Parses uBlock/ABP network lines (`||host^`, `||host/path`), hosts-file lines
 /// (`0.0.0.0 host`) and plain domains. Cosmetic rules, exceptions and comments are ignored.
-fn parse_list_into(text: &str, kind: ThreatKind, db: &mut ThreatDb) {
+#[cfg(test)]
+fn parse_list_into(text: &str, kind: ThreatKind, builder: &mut ThreatDbBuilder) {
     for raw in text.lines() {
-        let line = raw.trim();
-        if line.is_empty()
-            || line.starts_with('!')
-            || line.starts_with('#')
-            || line.starts_with('[')
-            || line.starts_with("@@")
-            || line.contains("##")
-            || line.contains("#@#")
-            || line.contains("#?#")
-        {
-            continue;
-        }
-        let mut entry = line;
-        if let Some((first, rest)) = entry.split_once(char::is_whitespace) {
-            // hosts-file format: "0.0.0.0 example.com"
-            if matches!(first, "0.0.0.0" | "127.0.0.1" | "::") {
-                entry = rest.trim();
-            }
-        }
-        let entry = entry
-            .trim_start_matches("||")
-            .trim_start_matches('|')
-            .split('$')
-            .next()
-            .unwrap_or("")
-            .trim_end_matches('|')
-            .trim_end_matches('^');
-        let entry = entry
-            .strip_prefix("https://")
-            .or_else(|| entry.strip_prefix("http://"))
-            .unwrap_or(entry);
-        if entry.contains('*') || entry.is_empty() {
-            continue;
-        }
-        let (host, path) = match entry.find('/') {
-            Some(i) => (&entry[..i], &entry[i..]),
-            None => (entry, ""),
-        };
-        let host = host.trim_end_matches('.').to_ascii_lowercase();
-        // A bare TLD or a host without a dot (except IPv6) would block far too much.
-        if host.is_empty()
-            || !host.chars().all(is_host_char)
-            || (!host.contains('.') && !host.contains(':'))
-        {
-            continue;
-        }
-        let path = path.trim_end_matches('^').to_ascii_lowercase();
-        if path.is_empty() || path == "/" {
-            db.hosts.insert(host, kind);
-        } else {
-            db.paths.entry(host).or_default().push((path, kind));
-        }
+        parse_line_into(raw, kind, builder);
     }
 }
 
@@ -218,15 +390,23 @@ fn lookup(db: &ThreatDb, url: &str) -> Option<ThreatKind> {
     let (host, path) = split_url(url)?;
     let mut candidate: &str = &host;
     loop {
-        if let Some(kind) = db.hosts.get(candidate) {
-            return Some(*kind);
+        let hash = hash_host(candidate);
+        if db.malware_hosts.binary_search(&hash).is_ok() {
+            return Some(ThreatKind::Malware);
         }
-        if let Some(prefixes) = db.paths.get(candidate) {
-            for (prefix, kind) in prefixes {
-                if path.starts_with(prefix.as_str()) {
-                    return Some(*kind);
-                }
+        if db.phishing_hosts.binary_search(&hash).is_ok() {
+            return Some(ThreatKind::Phishing);
+        }
+        let start = db.path_hosts.partition_point(|&h| h < hash);
+        let mut i = start;
+        while i < db.path_hosts.len() && db.path_hosts[i] == hash {
+            let span = db.path_spans[i];
+            let prefix =
+                &db.path_arena[span.offset as usize..(span.offset + span.len) as usize];
+            if path.starts_with(prefix) {
+                return Some(span.kind);
             }
+            i += 1;
         }
         match candidate.split_once('.') {
             Some((_, parent)) if parent.contains('.') => candidate = parent,
@@ -278,7 +458,7 @@ mod tests {
     use super::*;
 
     fn sample_db() -> ThreatDb {
-        let mut db = ThreatDb::default();
+        let mut builder = ThreatDbBuilder::default();
         parse_list_into(
             "! Title: Phishing URL Blocklist\n\
              ||login-paypa1.example^$all\n\
@@ -290,14 +470,14 @@ mod tests {
              ||com^\n\
              ||*.wild.test^\n",
             ThreatKind::Phishing,
-            &mut db,
+            &mut builder,
         );
         parse_list_into(
             "||203.0.113.9/bins/x86\n||malware-cdn.test^\n",
             ThreatKind::Malware,
-            &mut db,
+            &mut builder,
         );
-        db
+        builder.build()
     }
 
     #[test]
@@ -367,5 +547,98 @@ mod tests {
         );
         assert_eq!(host_of("http://[::1]:80/").as_deref(), Some("[::1]"));
         assert_eq!(host_of("about:blank"), None);
+    }
+
+    #[test]
+    fn threat_kind_precedence_and_subdomain_specificity() {
+        // Order-independent precedence: Malware overrides Phishing for the same host or path.
+        let mut builder = ThreatDbBuilder::default();
+        parse_list_into(
+            "||both-a.test^\n\
+             ||both-b.test^\n\
+             ||parent-mal.test^\n\
+             ||shared.test/drop\n\
+             ||shared.test/drop/payload\n",
+            ThreatKind::Malware,
+            &mut builder,
+        );
+        parse_list_into(
+            "||BOTH-A.test^\n\
+             ||both-b.test^\n\
+             ||sub.parent-mal.test^\n\
+             ||shared.test/drop\n",
+            ThreatKind::Phishing,
+            &mut builder,
+        );
+        let db = builder.build();
+
+        assert_eq!(lookup(&db, "https://both-a.test/"), Some(ThreatKind::Malware));
+        assert_eq!(lookup(&db, "https://both-b.test/"), Some(ThreatKind::Malware));
+        // More specific subdomain match wins over parent domain's threat kind.
+        assert_eq!(
+            lookup(&db, "https://sub.parent-mal.test/login"),
+            Some(ThreatKind::Phishing)
+        );
+        assert_eq!(
+            lookup(&db, "https://deep.sub.parent-mal.test/"),
+            Some(ThreatKind::Phishing)
+        );
+        // Sibling subdomain falls back to parent Malware rule.
+        assert_eq!(
+            lookup(&db, "https://other.parent-mal.test/"),
+            Some(ThreatKind::Malware)
+        );
+        // Path prefix precedence: Malware wins over Phishing on the same host+path.
+        assert_eq!(
+            lookup(&db, "https://shared.test/drop/payload/exe"),
+            Some(ThreatKind::Malware)
+        );
+        // Deduplication ensures overlapping entries aren't double-counted.
+        assert_eq!(db.malware_hosts.len(), 3);
+        assert_eq!(db.phishing_hosts.len(), 1);
+        assert_eq!(db.path_hosts.len(), 2);
+        assert_eq!(db.len(), 6);
+    }
+
+    #[test]
+    fn compact_table_has_no_false_negatives_across_thousands_of_entries() {
+        let mut builder = ThreatDbBuilder::default();
+        let mut phishing_list = String::new();
+        let mut malware_list = String::new();
+        for i in 0..2000 {
+            use std::fmt::Write as _;
+            let _ = writeln!(phishing_list, "||Phish-{i}.bad-example.test^");
+            let _ = writeln!(malware_list, "||mal-{i}.evil-example.test^");
+        }
+        for i in 0..500 {
+            use std::fmt::Write as _;
+            let _ = writeln!(phishing_list, "||cdn-host-{i}.test/fake/login/{i}");
+        }
+        parse_list_into(&phishing_list, ThreatKind::Phishing, &mut builder);
+        parse_list_into(&malware_list, ThreatKind::Malware, &mut builder);
+        let db = builder.build();
+
+        assert_eq!(db.len(), 4500);
+        for i in 0..2000 {
+            let p_url = format!("https://phish-{i}.bad-example.test/auth");
+            let p_sub = format!("https://a.b.phish-{i}.bad-example.test/");
+            assert_eq!(lookup(&db, &p_url), Some(ThreatKind::Phishing));
+            assert_eq!(lookup(&db, &p_sub), Some(ThreatKind::Phishing));
+
+            let m_url = format!("http://mal-{i}.evil-example.test/bin");
+            let m_sub = format!("https://dl.mal-{i}.evil-example.test/x");
+            assert_eq!(lookup(&db, &m_url), Some(ThreatKind::Malware));
+            assert_eq!(lookup(&db, &m_sub), Some(ThreatKind::Malware));
+        }
+        for i in 0..500 {
+            let hit = format!("https://cdn-host-{i}.test/fake/login/{i}/submit");
+            let miss = format!("https://cdn-host-{i}.test/clean");
+            assert_eq!(lookup(&db, &hit), Some(ThreatKind::Phishing));
+            assert_eq!(lookup(&db, &miss), None);
+        }
+        for i in 0..500 {
+            let clean = format!("https://safe-site-{i}.example.org/");
+            assert_eq!(lookup(&db, &clean), None);
+        }
     }
 }

@@ -500,7 +500,13 @@ pub fn load_cached_ready_update() -> Option<PendingUpdate> {
     Some(pending)
 }
 
+static INSTALL_KIND: std::sync::OnceLock<InstallKind> = std::sync::OnceLock::new();
+
 pub fn detect_install_kind() -> InstallKind {
+    *INSTALL_KIND.get_or_init(detect_install_kind_uncached)
+}
+
+fn detect_install_kind_uncached() -> InstallKind {
     #[cfg(target_os = "windows")]
     {
         if let Ok(exe) = std::env::current_exe() {
@@ -1405,33 +1411,50 @@ fn build_pacman_ready_update(version: String, info: Option<&UpdateInfo>) -> Pend
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn try_acquire_throttle(
+    last_secs: &std::sync::atomic::AtomicU64,
+    now_secs: u64,
+    min_interval_secs: u64,
+) -> bool {
+    use std::sync::atomic::Ordering;
+    let prev = last_secs.load(Ordering::Relaxed);
+    if prev != 0 && now_secs.saturating_sub(prev) < min_interval_secs {
+        return false;
+    }
+    last_secs
+        .compare_exchange(prev, now_secs.max(1), Ordering::SeqCst, Ordering::Relaxed)
+        .is_ok()
+}
+
 /// Lightweight focus-triggered check for Arch AUR installs (throttled to once every 5s,
 /// complete no-op on non-AUR / Windows / macOS).
 pub fn spawn_pacman_disk_check(tx: mpsc::Sender<UpdaterEvent>) {
     #[cfg(target_os = "linux")]
     {
-        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::atomic::AtomicU64;
         static LAST_CHECK_SECS: AtomicU64 = AtomicU64::new(0);
-        if detect_install_kind() != InstallKind::LinuxPacman {
-            return;
+        // Fast-path when install kind is already cached as non-AUR: zero clock/thread overhead.
+        if let Some(&kind) = INSTALL_KIND.get() {
+            if kind != InstallKind::LinuxPacman {
+                return;
+            }
         }
+        // Check the 5s throttle BEFORE querying package databases / resolving install kind so
+        // Alt-Tab focus never forks `pacman`/`rpm`/`dpkg-query` synchronously on the UI thread.
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let prev = LAST_CHECK_SECS.load(Ordering::Relaxed);
-        if now.saturating_sub(prev) < 5 {
-            return;
-        }
-        if LAST_CHECK_SECS
-            .compare_exchange(prev, now, Ordering::SeqCst, Ordering::Relaxed)
-            .is_err()
-        {
+        if !try_acquire_throttle(&LAST_CHECK_SECS, now, 5) {
             return;
         }
         std::thread::Builder::new()
             .name("ixo-pacman-check".into())
             .spawn(move || {
+                if detect_install_kind() != InstallKind::LinuxPacman {
+                    return;
+                }
                 if let Some(ver) = detect_pacman_upgraded_version() {
                     let _ = tx.send(UpdaterEvent::Ready(build_pacman_ready_update(ver, None)));
                 }
@@ -2716,5 +2739,25 @@ mod tests {
                 "/relaunch=1",
             ]
         );
+    }
+
+    #[test]
+    fn test_detect_install_kind_is_cached_in_oncelock() {
+        let first = detect_install_kind();
+        assert_eq!(INSTALL_KIND.get().copied(), Some(first));
+        let second = detect_install_kind();
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn test_pacman_disk_check_throttle_enforces_five_second_window() {
+        use std::sync::atomic::AtomicU64;
+        let last = AtomicU64::new(0);
+        assert!(try_acquire_throttle(&last, 100, 5));
+        assert!(!try_acquire_throttle(&last, 100, 5));
+        assert!(!try_acquire_throttle(&last, 104, 5));
+        assert!(try_acquire_throttle(&last, 105, 5));
+        assert!(!try_acquire_throttle(&last, 109, 5));
+        assert!(try_acquire_throttle(&last, 110, 5));
     }
 }

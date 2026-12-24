@@ -312,10 +312,18 @@ pub fn extract_host_lower(url: &str) -> Option<String> {
 }
 
 pub fn is_shield_enabled_for_host(host: &str) -> bool {
-    let key = host.to_lowercase();
     runtime()
         .read()
-        .map(|rt| !rt.disabled_hosts.contains(&key))
+        .map(|rt| {
+            if rt.disabled_hosts.is_empty() {
+                return true;
+            }
+            if !host.bytes().any(|b| b.is_ascii_uppercase()) {
+                !rt.disabled_hosts.contains(host)
+            } else {
+                !rt.disabled_hosts.contains(&host.to_ascii_lowercase())
+            }
+        })
         .unwrap_or(true)
 }
 
@@ -333,6 +341,12 @@ pub fn set_shield_enabled_for_host(host: &str, enabled: bool) {
 pub fn reset_tab_blocked_count(tab_id: u64) {
     if let Ok(mut rt) = runtime().write() {
         rt.tab_blocked_counts.insert(tab_id, 0);
+    }
+}
+
+pub fn clear_tab_blocked_count(tab_id: u64) {
+    if let Ok(mut rt) = runtime().write() {
+        rt.tab_blocked_counts.remove(&tab_id);
     }
 }
 
@@ -423,7 +437,63 @@ const CURATED_ABP_RULES: &[&str] = &[
     "||adsafeprotected.com^$third-party",
 ];
 
-fn build_adblock_engine() -> adblock::Engine {
+const ENGINE_CACHE_FILE: &str = "engine.dat";
+const ENGINE_CACHE_META_FILE: &str = "engine.dat.meta";
+const ENGINE_CACHE_VERSION: &str = "ixo-adblock-cache-v1";
+const EXTERNAL_FILTER_FILES: &[&str] = &["easylist.txt", "easyprivacy.txt", "custom.txt"];
+
+fn compute_filter_fingerprint(filters_dir: &std::path::Path) -> String {
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    ctx.update(ENGINE_CACHE_VERSION.as_bytes());
+    ctx.update(&[0]);
+    ctx.update(env!("CARGO_PKG_VERSION").as_bytes());
+    ctx.update(&[0]);
+
+    for &suffix in BLOCKED_HOST_SUFFIXES {
+        ctx.update(suffix.as_bytes());
+        ctx.update(&[0]);
+    }
+    ctx.update(&[1]);
+    for &pat in BLOCKED_URL_PATTERNS {
+        ctx.update(pat.as_bytes());
+        ctx.update(&[0]);
+    }
+    ctx.update(&[2]);
+    for &rule in CURATED_ABP_RULES {
+        ctx.update(rule.as_bytes());
+        ctx.update(&[0]);
+    }
+    ctx.update(&[3]);
+
+    for &fname in EXTERNAL_FILTER_FILES {
+        ctx.update(fname.as_bytes());
+        ctx.update(&[0]);
+        let fpath = filters_dir.join(fname);
+        if let Ok(meta) = std::fs::metadata(&fpath) {
+            ctx.update(b"present");
+            ctx.update(&meta.len().to_le_bytes());
+            if let Ok(modified) = meta.modified() {
+                if let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH) {
+                    ctx.update(&dur.as_secs().to_le_bytes());
+                    ctx.update(&dur.subsec_nanos().to_le_bytes());
+                }
+            }
+        } else {
+            ctx.update(b"missing");
+        }
+        ctx.update(&[0]);
+    }
+
+    let digest = ctx.finish();
+    let mut hex = String::with_capacity(64);
+    for byte in digest.as_ref() {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+fn build_adblock_engine_from_text(filters_dir: &std::path::Path) -> adblock::Engine {
     let mut filter_set = adblock::lists::FilterSet::new(false);
     let parse_opts = adblock::lists::ParseOptions {
         rule_types: adblock::lists::RuleTypes::NetworkOnly,
@@ -445,15 +515,50 @@ fn build_adblock_engine() -> adblock::Engine {
     }
     filter_set.add_filter_list(rules_buf, parse_opts);
 
-    let filters_dir = crate::storage::data_dir().join("filters");
-    for fname in ["easylist.txt", "easyprivacy.txt", "custom.txt"] {
+    for fname in EXTERNAL_FILTER_FILES {
         let fpath = filters_dir.join(fname);
         if let Ok(text) = std::fs::read_to_string(&fpath) {
             filter_set.add_filter_list(text, parse_opts);
         }
     }
-    let engine = adblock::Engine::new_with_filter_set(filter_set);
+    adblock::Engine::new_with_filter_set(filter_set)
+}
+
+fn load_or_build_adblock_engine_in(filters_dir: &std::path::Path) -> (adblock::Engine, bool) {
+    let expected_fp = compute_filter_fingerprint(filters_dir);
+    let dat_path = filters_dir.join(ENGINE_CACHE_FILE);
+    let meta_path = filters_dir.join(ENGINE_CACHE_META_FILE);
+
+    if std::fs::read_to_string(&meta_path)
+        .ok()
+        .as_deref()
+        .map(str::trim)
+        == Some(expected_fp.as_str())
+    {
+        if let Ok(bytes) = std::fs::read(&dat_path) {
+            if !bytes.is_empty() {
+                let mut engine = adblock::Engine::default();
+                if engine.deserialize(&bytes).is_ok() {
+                    drop(bytes);
+                    return (engine, true);
+                }
+            }
+        }
+    }
+
+    let engine = build_adblock_engine_from_text(filters_dir);
+    let serialized = engine.serialize();
+    if crate::storage::atomic_write(&dat_path, &serialized).is_ok() {
+        let _ = crate::storage::atomic_write(&meta_path, expected_fp.as_bytes());
+    }
+    drop(serialized);
     crate::ui::app::trim_process_heap();
+    (engine, false)
+}
+
+fn build_adblock_engine() -> adblock::Engine {
+    let filters_dir = crate::storage::data_dir().join("filters");
+    let (engine, _) = load_or_build_adblock_engine_in(&filters_dir);
     engine
 }
 
@@ -551,6 +656,31 @@ pub fn start_filter_list_sync() {
     });
 }
 
+fn matches_strict_third_party(
+    request_url: &str,
+    req_host: &str,
+    page_host: Option<&str>,
+) -> bool {
+    let is_same_site = page_host
+        .map(|ph| req_host == ph || host_matches_suffix(req_host, ph))
+        .unwrap_or(false);
+    if is_same_site {
+        return false;
+    }
+    for suffix in STRICT_THIRD_PARTY_DOMAINS {
+        if host_matches_suffix(req_host, suffix) {
+            return true;
+        }
+    }
+    let lower_url = request_url.to_lowercase();
+    for pat in STRICT_THIRD_PARTY_PATHS {
+        if lower_url.contains(pat) {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn should_block_request_typed(
     request_url: &str,
     page_url: &str,
@@ -559,56 +689,33 @@ pub fn should_block_request_typed(
     if resource_type == "main_frame" || !is_global_shield_enabled() {
         return false;
     }
+    if !(request_url.starts_with("https://") || request_url.starts_with("http://")) {
+        return false;
+    }
     let page_host = extract_host_lower(page_url);
     if let Some(ref ph) = page_host {
         if !is_shield_enabled_for_host(ph) {
             return false;
         }
     }
-    let Some(req_host) = extract_host_lower(request_url) else {
+
+    let Ok(req) = adblock::request::Request::new(request_url, page_url, resource_type, "GET") else {
         return false;
     };
-
-    if let Ok(req) = adblock::request::Request::new(request_url, page_url, resource_type, "GET") {
-        if let Ok(engine) = adblock_engine().read() {
-            if engine.check_network_request(&req).should_block() {
-                return true;
-            }
+    if let Ok(engine) = adblock_engine().read() {
+        if engine.check_network_request(&req).should_block() {
+            return true;
         }
     }
 
-    let is_same_site = page_host
-        .as_deref()
-        .map(|ph| {
-            let ph_l = ph.to_lowercase();
-            req_host == ph_l || host_matches_suffix(&req_host, &ph_l)
-        })
-        .unwrap_or(false);
-
-    if !is_same_site {
-        for suffix in BLOCKED_HOST_SUFFIXES {
-            if host_matches_suffix(&req_host, suffix) {
-                return true;
-            }
-        }
-        if STRICT_MODE.load(Ordering::Relaxed) {
-            for suffix in STRICT_THIRD_PARTY_DOMAINS {
-                if host_matches_suffix(&req_host, suffix) {
-                    return true;
-                }
-            }
-            let lower_url = request_url.to_lowercase();
-            for pat in STRICT_THIRD_PARTY_PATHS {
-                if lower_url.contains(pat) {
-                    return true;
-                }
-            }
-        }
-    }
-
-    let lower_url = request_url.to_lowercase();
-    for pat in BLOCKED_URL_PATTERNS {
-        if lower_url.contains(pat) {
+    // Strict mode extra third-party domain/path rules are not compiled into `adblock::Engine`.
+    if STRICT_MODE.load(Ordering::Relaxed) {
+        let req_host = if req.hostname.bytes().any(|b| b.is_ascii_uppercase()) {
+            req.hostname.to_ascii_lowercase()
+        } else {
+            req.hostname
+        };
+        if matches_strict_third_party(request_url, &req_host, page_host.as_deref()) {
             return true;
         }
     }
@@ -680,5 +787,132 @@ mod tests {
             "https://example.com/",
             "script"
         ));
+    }
+
+    #[test]
+    fn test_engine_blocks_builtin_suffixes_and_url_patterns_without_linear_scan() {
+        assert!(should_block_request_typed(
+            "https://cdn.adsterra.com/script.js",
+            "https://example.com/",
+            "script"
+        ));
+        assert!(should_block_request_typed(
+            "https://example.com/assets/ads.js",
+            "https://example.com/",
+            "script"
+        ));
+        assert!(should_block_request_typed(
+            "https://other.example/click.php?id=123",
+            "https://example.com/",
+            "other"
+        ));
+        assert!(should_block_request(
+            "https://metrics.hotjar.com/collect",
+            None
+        ));
+    }
+
+    #[test]
+    fn test_strict_third_party_rules_intact() {
+        assert!(matches_strict_third_party(
+            "https://sentry.io/api/1/envelope/",
+            "sentry.io",
+            Some("example.com")
+        ));
+        assert!(matches_strict_third_party(
+            "https://other.example/telemetry/ping",
+            "other.example",
+            Some("example.com")
+        ));
+        assert!(!matches_strict_third_party(
+            "https://example.com/telemetry/ping",
+            "example.com",
+            Some("example.com")
+        ));
+        assert!(!matches_strict_third_party(
+            "https://sub.example.com/beacon/v1",
+            "sub.example.com",
+            Some("example.com")
+        ));
+    }
+
+    #[test]
+    fn test_clear_tab_blocked_count_removes_entry() {
+        let tab_id = 987_654_321;
+        assert_eq!(record_blocked_for_tab(tab_id), 1);
+        assert_eq!(tab_blocked_count(tab_id), 1);
+        clear_tab_blocked_count(tab_id);
+        assert_eq!(tab_blocked_count(tab_id), 0);
+        let still_present = runtime()
+            .read()
+            .map(|rt| rt.tab_blocked_counts.contains_key(&tab_id))
+            .unwrap_or(true);
+        assert!(!still_present);
+    }
+
+    #[test]
+    fn test_engine_dat_cache_roundtrip_invalidation_and_corrupt_fallback() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ixo_adblock_cache_test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let custom_path = dir.join("custom.txt");
+        std::fs::write(&custom_path, "||custom-blocked-one.test^\n").unwrap();
+
+        // 1. Cold build writes engine.dat + engine.dat.meta
+        let (eng1, hit1) = load_or_build_adblock_engine_in(&dir);
+        assert!(!hit1);
+        assert!(dir.join(ENGINE_CACHE_FILE).is_file());
+        assert!(dir.join(ENGINE_CACHE_META_FILE).is_file());
+        let req1 = adblock::request::Request::new(
+            "https://custom-blocked-one.test/a.js",
+            "https://example.com/",
+            "script",
+            "GET",
+        )
+        .unwrap();
+        assert!(eng1.check_network_request(&req1).should_block());
+
+        // 2. Warm load deserializes from engine.dat cache hit
+        let (eng2, hit2) = load_or_build_adblock_engine_in(&dir);
+        assert!(hit2);
+        assert!(eng2.check_network_request(&req1).should_block());
+
+        // 3. Modifying custom.txt changes fingerprint -> auto-invalidates cache
+        std::fs::write(
+            &custom_path,
+            "||custom-blocked-one.test^\n||custom-blocked-two.test^\n",
+        )
+        .unwrap();
+        let (eng3, hit3) = load_or_build_adblock_engine_in(&dir);
+        assert!(!hit3);
+        let req2 = adblock::request::Request::new(
+            "https://custom-blocked-two.test/b.js",
+            "https://example.com/",
+            "script",
+            "GET",
+        )
+        .unwrap();
+        assert!(eng3.check_network_request(&req2).should_block());
+
+        // 4. Corrupt engine.dat falls back cleanly to text parsing and heals cache
+        std::fs::write(dir.join(ENGINE_CACHE_FILE), b"corrupt-binary-garbage").unwrap();
+        let (eng4, hit4) = load_or_build_adblock_engine_in(&dir);
+        assert!(!hit4);
+        assert!(eng4.check_network_request(&req2).should_block());
+
+        // 5. Next load after healing is a valid cache hit again
+        let (_eng5, hit5) = load_or_build_adblock_engine_in(&dir);
+        assert!(hit5);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

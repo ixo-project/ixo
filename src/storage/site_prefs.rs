@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock, RwLock};
 
 use super::data_dir;
 
@@ -100,9 +101,32 @@ impl SitePref {
     }
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SitePrefsStore {
     pub sites: HashMap<String, SitePref>,
+}
+
+static SITE_PREFS_CACHE: OnceLock<RwLock<SitePrefsStore>> = OnceLock::new();
+static SITE_PREFS_SAVE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn load_cached(cache: &OnceLock<RwLock<SitePrefsStore>>, path: &Path) -> SitePrefsStore {
+    let lock = cache.get_or_init(|| RwLock::new(SitePrefsStore::load_from(path)));
+    lock.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn save_cached(
+    cache: &OnceLock<RwLock<SitePrefsStore>>,
+    save_lock: &Mutex<()>,
+    path: &Path,
+    store: &SitePrefsStore,
+) {
+    let _save_guard = save_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let lock = cache.get_or_init(|| RwLock::new(store.clone()));
+    {
+        let mut guard = lock.write().unwrap_or_else(|e| e.into_inner());
+        *guard = store.clone();
+    }
+    store.save_to(path);
 }
 
 impl SitePrefsStore {
@@ -111,7 +135,7 @@ impl SitePrefsStore {
     }
 
     pub fn load() -> Self {
-        Self::load_from(&Self::file_path())
+        load_cached(&SITE_PREFS_CACHE, &Self::file_path())
     }
 
     pub fn load_from(path: &Path) -> Self {
@@ -124,7 +148,8 @@ impl SitePrefsStore {
     }
 
     pub fn save(&self) {
-        self.save_to(&Self::file_path());
+        let save_lock = SITE_PREFS_SAVE_LOCK.get_or_init(|| Mutex::new(()));
+        save_cached(&SITE_PREFS_CACHE, save_lock, &Self::file_path(), self);
     }
 
     pub fn save_to(&self, path: &Path) {
@@ -326,5 +351,62 @@ mod tests {
         assert_eq!(host_from_url("ixo://settings"), None);
         assert_eq!(host_from_url("about:blank"), None);
         assert_eq!(host_from_url(""), None);
+    }
+
+    #[test]
+    fn cached_site_prefs_serves_memory_clones_and_updates_atomically_on_save() {
+        let path = temp_prefs_path("cached");
+        let _ = fs::remove_file(&path);
+
+        // Seed initial state on disk.
+        let mut initial = SitePrefsStore::default();
+        initial.sites.insert(
+            "example.com".to_string(),
+            SitePref {
+                shield_enabled: false,
+                permissions: HashMap::new(),
+                zoom_level: Some(1.25),
+            },
+        );
+        initial.save_to(&path);
+
+        let local_cache: OnceLock<RwLock<SitePrefsStore>> = OnceLock::new();
+        let local_save_lock = Mutex::new(());
+
+        // First load populates cache from disk.
+        let first = load_cached(&local_cache, &path);
+        assert!(!first.shield_enabled("example.com"));
+        assert_eq!(first.zoom_level("example.com"), 1.25);
+
+        // External disk overwrite does NOT cause cache to re-read JSON from disk.
+        fs::write(&path, r#"{"sites":{}}"#).unwrap();
+        let second = load_cached(&local_cache, &path);
+        assert!(!second.shield_enabled("example.com"));
+        assert_eq!(second.zoom_level("example.com"), 1.25);
+
+        // Saving updates both in-memory cache and disk atomically.
+        let mut updated = second;
+        updated
+            .sites
+            .entry("docs.rs".to_string())
+            .or_default()
+            .permissions
+            .insert(SitePermissionKind::Notifications, PermissionState::Allow);
+        save_cached(&local_cache, &local_save_lock, &path, &updated);
+
+        let third = load_cached(&local_cache, &path);
+        assert_eq!(
+            third.permission("docs.rs", SitePermissionKind::Notifications),
+            PermissionState::Allow
+        );
+
+        let reloaded_disk = SitePrefsStore::load_from(&path);
+        assert_eq!(
+            reloaded_disk.permission("docs.rs", SitePermissionKind::Notifications),
+            PermissionState::Allow
+        );
+        assert_eq!(reloaded_disk.zoom_level("example.com"), 1.25);
+
+        let _ = fs::remove_file(&path);
     }
 }
