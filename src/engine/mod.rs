@@ -746,9 +746,16 @@ const CLIPBOARD_WRITE_BRIDGE_JS: &str = r#"(function(){
             log('__IXO_CLIP__:' + JSON.stringify(s));
         } catch (_) {}
     };
+    const deepActiveElement = () => {
+        let el = document.activeElement;
+        while (el && el.shadowRoot && el.shadowRoot.activeElement) {
+            el = el.shadowRoot.activeElement;
+        }
+        return el;
+    };
     const readSelectionText = () => {
         try {
-            const el = document.activeElement;
+            const el = deepActiveElement();
             if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && typeof el.selectionStart === 'number') {
                 const slice = el.value.slice(el.selectionStart, el.selectionEnd);
                 if (slice) return slice;
@@ -835,20 +842,24 @@ pub fn write_os_clipboard_text(text: &str) {
         std::thread::spawn(move || {
             if std::env::var_os("WAYLAND_DISPLAY").is_some() {
                 if let Ok(mut child) = std::process::Command::new("wl-copy")
+                    .args(["--type", "text/plain;charset=utf-8"])
                     .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
                     .spawn()
                 {
                     if let Some(mut stdin) = child.stdin.take() {
                         let _ = stdin.write_all(payload.as_bytes());
                     }
                     let _ = child.wait();
-                    return;
                 }
             }
             if std::env::var_os("DISPLAY").is_some() {
                 if let Ok(mut child) = std::process::Command::new("xclip")
                     .args(["-selection", "clipboard"])
                     .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
                     .spawn()
                 {
                     if let Some(mut stdin) = child.stdin.take() {
@@ -5839,11 +5850,14 @@ impl CefTabHandle {
     }
 
     pub fn copy_selection_to_os_clipboard(&self) {
-        self.execute_js(
+        self.execute_js_in_focused_frame(
             r#"(function(){
                 try {
                     let txt = '';
-                    const el = document.activeElement;
+                    let el = document.activeElement;
+                    while (el && el.shadowRoot && el.shadowRoot.activeElement) {
+                        el = el.shadowRoot.activeElement;
+                    }
                     if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && typeof el.selectionStart === 'number') {
                         txt = el.value.slice(el.selectionStart, el.selectionEnd);
                     }
@@ -5889,7 +5903,10 @@ impl CefTabHandle {
             r#"(function(){{
                 try {{
                     const txt = {json_txt};
-                    const target = document.activeElement || document.body;
+                    let target = document.activeElement || document.body;
+                    while (target && target.shadowRoot && target.shadowRoot.activeElement) {{
+                        target = target.shadowRoot.activeElement;
+                    }}
                     if (!target) return;
                     const dt = new DataTransfer();
                     dt.setData('text/plain', txt);
@@ -5901,10 +5918,37 @@ impl CefTabHandle {
                     const notCanceled = target.dispatchEvent(ev);
                     if (notCanceled) {{
                         if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') {{
-                            const s = target.selectionStart || 0;
-                            const e = target.selectionEnd || 0;
-                            target.setRangeText(txt, s, e, 'end');
-                            target.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                            const before = target.value;
+                            let inserted = false;
+                            try {{
+                                inserted = document.execCommand('insertText', false, txt) && target.value !== before;
+                            }} catch (_) {{}}
+                            if (!inserted) {{
+                                try {{
+                                    const s = typeof target.selectionStart === 'number' ? target.selectionStart : before.length;
+                                    const e = typeof target.selectionEnd === 'number' ? target.selectionEnd : before.length;
+                                    target.setRangeText(txt, s, e, 'end');
+                                    inserted = true;
+                                }} catch (_) {{
+                                    const proto = target.tagName === 'TEXTAREA'
+                                        ? HTMLTextAreaElement.prototype
+                                        : HTMLInputElement.prototype;
+                                    const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+                                    if (desc && typeof desc.set === 'function') {{
+                                        desc.set.call(target, before + txt);
+                                    }} else {{
+                                        target.value = before + txt;
+                                    }}
+                                    inserted = true;
+                                }}
+                                if (inserted) {{
+                                    target.dispatchEvent(new InputEvent('input', {{
+                                        bubbles: true,
+                                        inputType: 'insertFromPaste',
+                                        data: txt
+                                    }}));
+                                }}
+                            }}
                         }} else {{
                             document.execCommand('insertText', false, txt);
                         }}
@@ -5912,7 +5956,7 @@ impl CefTabHandle {
                 }} catch (_) {{}}
             }})();"#,
         );
-        self.execute_js(&js);
+        self.execute_js_in_focused_frame(&js);
     }
 
     pub fn paste_png_image(&self, png_bytes: &[u8]) {
@@ -5930,17 +5974,20 @@ impl CefTabHandle {
                     const file = new File([arr], 'screenshot.png', {{ type: 'image/png' }});
                     const dt = new DataTransfer();
                     dt.items.add(file);
+                    let target = document.activeElement || document.body;
+                    while (target && target.shadowRoot && target.shadowRoot.activeElement) {{
+                        target = target.shadowRoot.activeElement;
+                    }}
                     const ev = new ClipboardEvent('paste', {{
                         bubbles: true,
                         cancelable: true,
                         clipboardData: dt
                     }});
-                    const target = document.activeElement || document.body;
                     if (target) target.dispatchEvent(ev);
                 }} catch (_) {{}}
             }})();"#,
         );
-        self.execute_js(&js);
+        self.execute_js_in_focused_frame(&js);
     }
 
     pub fn resolve_notification_permission(&self, allowed: bool) {
@@ -6007,6 +6054,16 @@ impl CefTabHandle {
     pub fn execute_js(&self, js: &str) {
         self.with_browser(|b| {
             if let Some(frame) = b.main_frame() {
+                let code = CefString::from(js);
+                let empty = CefString::from("");
+                frame.execute_java_script(Some(&code), Some(&empty), 0);
+            }
+        });
+    }
+
+    pub fn execute_js_in_focused_frame(&self, js: &str) {
+        self.with_browser(|b| {
+            if let Some(frame) = b.focused_frame().or_else(|| b.main_frame()) {
                 let code = CefString::from(js);
                 let empty = CefString::from("");
                 frame.execute_java_script(Some(&code), Some(&empty), 0);
