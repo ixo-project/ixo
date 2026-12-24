@@ -582,10 +582,10 @@
 ---
 
 ### Phase 39: Multi-Window Support ("Open in New Window")
-- [-] **39.1 — Single-Process Multi-Window Architecture via `iced::daemon` + `window::open` (`src/main.rs`, `src/ui/app.rs`, `src/engine/mod.rs`, `src/ipc.rs`)**
+- [x] **39.1 — Single-Process Multi-Window Architecture via `iced::daemon` + `window::open` (`src/main.rs`, `src/ui/daemon.rs`, `src/ui/app.rs`, `src/tab/manager.rs`, `src/engine/mod.rs`, `src/ui/viewport.rs`)**
   - [x] Architecture locked to **Option A**: single-process multi-window (`iced::daemon` + `window::open`) so new windows share cookies/logins/bookmarks/history/extensions AND share one CEF GPU/Network/Adblock/ThreatDb runtime (saves ~250–400 MB RAM per extra window vs spawning a separate OS process, and avoids Chromium `SingletonLock` profile conflict)
-  - [-] Refactor `IxoApp` root into per-window state keyed by `window::Id` (`HashMap<window::Id, IxoApp>` inside `IxoDaemon`) sharing global services (CEF runtime, global unique tab/GPU IDs, bookmarks, history, passwords, adblock, threat DB, IPC listener)
-  - [-] Route IPC forwarded URLs, focus signals, and single-window close vs last-window exit cleanly across multiple open windows
-- [-] **39.2 — Right-Click Context Menu & Shortcuts (`src/ui/panels.rs`, `src/ui/overlays.rs`, `src/ui/update_tabs.rs`, `src/ui/update_overlays.rs`)**
-  - [-] Add **"Open Link in New Window"** to the webpage right-click context menu (`view_web_context_menu_overlay`)
-  - [-] Add **"Move Tab to New Window"** to the tab right-click context menu, plus **"New Window" (`Ctrl+N`)** in App Menu & Command Palette
+  - [x] Refactored `IxoApp` root into `IxoDaemon` (`src/ui/daemon.rs`, `HashMap<window::Id, IxoApp>`) with process-global `AtomicU64` tab/Glance/panel/DevTools IDs, unique per-window widget IDs, scaled `CefGpuPipeline` LRU cap, and cross-window aggregated `set_foreground_urls`/`set_task_manager_open`/`set_efficiency_mode`
+  - [x] Routed daemon-owned single-instance IPC to focused/last-focused/first window, per-window `listen_with(wid)` events, clean single-window webview/GPU/adblock teardown vs last-window exit, and secondary-window session safety (`is_session_owner`)
+- [x] **39.2 — Right-Click Context Menu & Shortcuts (`src/ui/panels.rs`, `src/ui/overlays.rs`, `src/ui/update_tabs.rs`, `src/ui/update_overlays.rs`, `src/ui/update_events.rs`)**
+  - [x] Added **"Open Link in New Window"** to the webpage right-click context menu (`view_web_context_menu_overlay`)
+  - [x] Added **"Move Tab to New Window"** to the tab right-click context menu, plus **"New Window" (`Ctrl+N`)** in App Menu & Command Palette (distinct from `Ctrl+Shift+N` Private Window)
