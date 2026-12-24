@@ -10,8 +10,15 @@ use std::collections::HashMap;
 
 use std::sync::Arc;
 
+#[cfg(feature = "image")]
+const RASTER_BELT_CHUNK_SIZE: u64 = 256 * 1024;
+
 pub struct Cache {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
     atlas: Atlas,
+    atlas_uploaded_since_trim: bool,
+    atlas_needs_shrink: bool,
     #[cfg(feature = "image")]
     raster: Raster,
     #[cfg(feature = "svg")]
@@ -23,22 +30,26 @@ pub struct Cache {
 impl Cache {
     pub fn new(
         device: &wgpu::Device,
-        _queue: &wgpu::Queue,
+        queue: &wgpu::Queue,
         backend: wgpu::Backend,
         layout: wgpu::BindGroupLayout,
         _shell: &Shell,
     ) -> Self {
         #[cfg(all(feature = "image", not(target_arch = "wasm32")))]
         let worker =
-            Worker::new(device, _queue, backend, layout.clone(), _shell);
+            Worker::new(device, queue, backend, layout.clone(), _shell);
 
         Self {
+            device: device.clone(),
+            queue: queue.clone(),
             atlas: Atlas::new(device, backend, layout),
+            atlas_uploaded_since_trim: false,
+            atlas_needs_shrink: false,
             #[cfg(feature = "image")]
             raster: Raster {
                 cache: crate::image::raster::Cache::default(),
                 pending: HashMap::new(),
-                belt: wgpu::util::StagingBelt::new(2 * 1024 * 1024),
+                belt: wgpu::util::StagingBelt::new(RASTER_BELT_CHUNK_SIZE),
             },
             #[cfg(feature = "svg")]
             vector: crate::image::vector::Cache::default(),
@@ -111,6 +122,8 @@ impl Cache {
                     },
                 );
 
+                let oversized = image.len() as u64 > RASTER_BELT_CHUNK_SIZE;
+
                 let entry = self.atlas.upload(
                     device,
                     &mut encoder,
@@ -122,9 +135,19 @@ impl Cache {
 
                 self.raster.belt.finish();
                 let submission = queue.submit([encoder.finish()]);
-                self.raster.belt.recall();
+                if !oversized {
+                    self.raster.belt.recall();
+                }
 
                 let Some(entry) = entry else {
+                    let _ = device.poll(wgpu::PollType::Wait {
+                        submission_index: Some(submission),
+                        timeout: None,
+                    });
+                    if oversized {
+                        self.raster.belt =
+                            wgpu::util::StagingBelt::new(RASTER_BELT_CHUNK_SIZE);
+                    }
                     return Err(core::image::Error::OutOfMemory);
                 };
 
@@ -132,6 +155,11 @@ impl Cache {
                     submission_index: Some(submission),
                     timeout: None,
                 });
+
+                if oversized {
+                    self.raster.belt =
+                        wgpu::util::StagingBelt::new(RASTER_BELT_CHUNK_SIZE);
+                }
 
                 #[allow(unsafe_code)]
                 let allocation = unsafe {
@@ -209,6 +237,11 @@ impl Cache {
     ) -> Option<(&atlas::Entry, &Arc<wgpu::BindGroup>)> {
         use crate::image::raster::Memory;
 
+        if self.atlas_needs_shrink {
+            let _ = self.atlas.shrink(device, encoder);
+            self.atlas_needs_shrink = false;
+        }
+
         self.receive();
 
         let memory = load_image(
@@ -244,6 +277,7 @@ impl Cache {
                 image.height(),
                 &image,
             )?;
+            self.atlas_uploaded_since_trim = true;
 
             *memory = Memory::Device {
                 entry,
@@ -277,7 +311,13 @@ impl Cache {
         size: Size,
         scale: f32,
     ) -> Option<(&atlas::Entry, &Arc<wgpu::BindGroup>)> {
+        if self.atlas_needs_shrink {
+            let _ = self.atlas.shrink(device, encoder);
+            self.atlas_needs_shrink = false;
+        }
+
         // TODO: Concurrency
+        self.atlas_uploaded_since_trim = true;
         self.vector
             .upload(
                 device,
@@ -304,6 +344,27 @@ impl Cache {
 
         #[cfg(feature = "svg")]
         self.vector.trim(&mut self.atlas); // TODO: Concurrency
+
+        let wants_shrink = self.atlas_needs_shrink || self.atlas.can_shrink();
+        if wants_shrink {
+            if self.atlas_uploaded_since_trim {
+                // Defer until the current frame's encoder has been submitted so
+                // newly recorded uploads land before copying retained layers.
+                self.atlas_needs_shrink = true;
+            } else {
+                let mut encoder = self.device.create_command_encoder(
+                    &wgpu::CommandEncoderDescriptor {
+                        label: Some("iced_wgpu::image atlas shrink"),
+                    },
+                );
+                let shrunk = self.atlas.shrink(&self.device, &mut encoder);
+                self.atlas_needs_shrink = false;
+                if shrunk {
+                    let _ = self.queue.submit([encoder.finish()]);
+                }
+            }
+        }
+        self.atlas_uploaded_since_trim = false;
     }
 
     #[cfg(feature = "image")]
@@ -420,6 +481,8 @@ mod worker {
     use std::sync::mpsc;
     use std::thread;
 
+    const WORKER_BELT_CHUNK_SIZE: u64 = 256 * 1024;
+
     pub struct Worker {
         jobs: mpsc::SyncSender<Job>,
         quit: mpsc::SyncSender<()>,
@@ -445,7 +508,7 @@ mod worker {
                 backend,
                 texture_layout,
                 shell: shell.clone(),
-                belt: wgpu::util::StagingBelt::new(4 * 1024 * 1024),
+                belt: wgpu::util::StagingBelt::new(WORKER_BELT_CHUNK_SIZE),
                 jobs: jobs_receiver,
                 output: work_sender,
                 quit: quit_receiver,
@@ -570,6 +633,7 @@ mod worker {
                     }
                     Job::Drop(bind_group) => {
                         drop(bind_group);
+                        let _ = self.device.poll(wgpu::PollType::Poll);
                     }
                     Job::Quit => return,
                 }
@@ -610,10 +674,13 @@ mod worker {
 
             let output = self.output.clone();
             let shell = self.shell.clone();
+            let oversized = rgba.len() as u64 > WORKER_BELT_CHUNK_SIZE;
 
             self.belt.finish();
             let submission = self.queue.submit([encoder.finish()]);
-            self.belt.recall();
+            if !oversized {
+                self.belt.recall();
+            }
 
             let bind_group = atlas.bind_group().clone();
 
@@ -631,6 +698,13 @@ mod worker {
                 submission_index: Some(submission),
                 timeout: None,
             });
+
+            if oversized {
+                // Release oversized staging buffers (e.g. 4-12 MB wallpaper uploads)
+                // immediately after the GPU transfer completes instead of retaining
+                // them in the belt's free list for the rest of the session.
+                self.belt = wgpu::util::StagingBelt::new(WORKER_BELT_CHUNK_SIZE);
+            }
         }
     }
 }

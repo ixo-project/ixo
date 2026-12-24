@@ -402,6 +402,9 @@ fn encode_edge_rgb(edge_rgb: [f32; 3], is_srgb: bool, slide_px: f32) -> [f32; 4]
 }
 
 #[cfg(target_os = "linux")]
+const DMABUF_RING_MAX_SLOTS: usize = 6;
+
+#[cfg(target_os = "linux")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct DmaBufKey {
     dev: u64,
@@ -446,11 +449,11 @@ pub fn evict_gpu_tab(tab_id: u64) {
     }
 }
 
-fn drain_gpu_evictions(tabs: &mut HashMap<u64, TabGpuEntry>) {
+fn drain_gpu_evictions<T>(tabs: &mut HashMap<u64, T>) {
     let Some(list) = PENDING_GPU_EVICTIONS.get() else {
         return;
     };
-    if let Ok(mut guard) = list.try_lock() {
+    if let Ok(mut guard) = list.lock() {
         for id in guard.drain(..) {
             tabs.remove(&id);
         }
@@ -577,6 +580,10 @@ impl Pipeline for CefGpuPipeline {
         format: wgpu::TextureFormat,
     ) -> Self {
         Self::create(device, format)
+    }
+
+    fn trim(&mut self) {
+        drain_gpu_evictions(&mut self.tabs);
     }
 }
 
@@ -799,7 +806,7 @@ impl CefGpuPipeline {
                                 });
                                 if existing.tex_size != (w, h) {
                                     existing.dmabuf_ring.clear();
-                                } else if existing.dmabuf_ring.len() >= 12 {
+                                } else if existing.dmabuf_ring.len() >= DMABUF_RING_MAX_SLOTS {
                                     // Evict least-recently-used buffer at index 0.
                                     existing.dmabuf_ring.remove(0);
                                 }
@@ -1321,6 +1328,148 @@ fn drop_point(bounds: Rectangle, cursor: mouse::Cursor, last_pos: (i32, i32)) ->
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RedrawPace {
+    None,
+    NextFrame,
+    At(std::time::Instant),
+}
+
+/// Adaptive redraw pacer for `CefViewport`.
+///
+/// - Interactive input (144Hz mouse-wheel smooth glide, touchpad gestures, direct typing,
+///   web drag) and sustained >80 FPS animations (`<= 12.5ms` intervals) use `NextFrame`
+///   (`Action::request_redraw()`) for full VSync smoothness with 0 `IxoApp::view()` rebuilds.
+/// - Continuous 16–75 FPS video & moderate animations (24/25/30/50/60fps) use timed
+///   `At(instant)` (`Action::request_redraw_at(...)`) paced to CEF's actual cadence while
+///   keeping `FAST_DRAW_UNTIL_MS` extended, eliminating both 144Hz over-redraws on 60fps
+///   video and per-frame `frame_ready_stream()` / `IxoApp::view()` rebuilds on 24–30fps video.
+/// - `FAST_DRAW_UNTIL_MS` always expires strictly before `fast_until` / `paced_until` so the
+///   final frame is guaranteed to render and subsequent paints wake `frame_ready_stream()`.
+#[derive(Default)]
+struct FramePacer {
+    last_drawn_gen: u64,
+    last_gen_at: Option<std::time::Instant>,
+    ema_interval_ms: Option<f32>,
+    high_fps_streak: u8,
+    fast_until: Option<std::time::Instant>,
+    paced_until: Option<std::time::Instant>,
+    miss_streak: u8,
+}
+
+impl FramePacer {
+    /// Intervals at or below 12.5ms (~80 FPS) indicate high-refresh (>60fps) content
+    /// (90/120/144Hz animations) while keeping 60fps video (16.67ms, even with jitter) paced.
+    const HIGH_FPS_INTERVAL_MS: f32 = 12.5;
+    /// Intervals up to 75ms (~13.3 FPS) cover 23.976/24fps video (41.7ms + 3:2 pulldown jitter)
+    /// while leaving sparse UI blinks (e.g. 500ms text caret) event-driven.
+    const MAX_STREAM_INTERVAL_MS: f32 = 75.0;
+    const HIGH_FPS_PROMOTE_STREAK: u8 = 3;
+    const FAST_TAIL_MS: u64 = 220;
+    const FAST_SUPPRESS_MS: u64 = 190;
+    const PACED_TAIL_MS: u64 = 260;
+    const PACED_SUPPRESS_MS: u64 = 200;
+
+    fn boost_interactive(&mut self, now: std::time::Instant, duration_ms: u64) {
+        let deadline = now + std::time::Duration::from_millis(duration_ms);
+        self.fast_until = Some(match self.fast_until {
+            Some(existing) if existing > deadline => existing,
+            _ => deadline,
+        });
+    }
+
+    fn on_redraw(&mut self, now: std::time::Instant, cur_gen: u64) -> (RedrawPace, Option<u64>) {
+        let mut extend_fast_draw_ms: Option<u64> = None;
+        let frame_changed = cur_gen != self.last_drawn_gen;
+
+        if frame_changed {
+            let gen_delta = cur_gen.wrapping_sub(self.last_drawn_gen).max(1);
+            let prev_at = self.last_gen_at;
+            self.last_drawn_gen = cur_gen;
+            self.last_gen_at = Some(now);
+            self.miss_streak = 0;
+
+            if let Some(prev) = prev_at {
+                let raw_dt_ms = now.duration_since(prev).as_secs_f32() * 1000.0;
+                let sample_ms = raw_dt_ms / (gen_delta as f32);
+                let max_gap_ms = Self::MAX_STREAM_INTERVAL_MS * (gen_delta as f32).min(4.0);
+
+                if raw_dt_ms <= max_gap_ms && sample_ms <= Self::MAX_STREAM_INTERVAL_MS {
+                    let clamped_sample = sample_ms.clamp(6.0, Self::MAX_STREAM_INTERVAL_MS);
+                    let ema = match self.ema_interval_ms {
+                        None => clamped_sample,
+                        Some(prev_ema) => {
+                            let alpha = if gen_delta >= 2 {
+                                0.55
+                            } else if clamped_sample > prev_ema * 1.5 {
+                                0.45
+                            } else {
+                                0.20
+                            };
+                            prev_ema * (1.0 - alpha) + clamped_sample * alpha
+                        }
+                    };
+                    self.ema_interval_ms = Some(ema);
+
+                    if ema <= Self::HIGH_FPS_INTERVAL_MS
+                        && sample_ms <= Self::HIGH_FPS_INTERVAL_MS
+                    {
+                        self.high_fps_streak = self.high_fps_streak.saturating_add(1);
+                    } else {
+                        self.high_fps_streak = 0;
+                    }
+
+                    if self.high_fps_streak >= Self::HIGH_FPS_PROMOTE_STREAK {
+                        self.boost_interactive(now, Self::FAST_TAIL_MS);
+                        extend_fast_draw_ms = Some(Self::FAST_SUPPRESS_MS);
+                    } else {
+                        let paced_deadline =
+                            now + std::time::Duration::from_millis(Self::PACED_TAIL_MS);
+                        self.paced_until = Some(paced_deadline);
+                        extend_fast_draw_ms = Some(Self::PACED_SUPPRESS_MS);
+                    }
+                } else {
+                    self.ema_interval_ms = None;
+                    self.high_fps_streak = 0;
+                }
+            }
+        }
+
+        if self.fast_until.is_some_and(|until| now < until) {
+            return (RedrawPace::NextFrame, extend_fast_draw_ms);
+        }
+        self.fast_until = None;
+
+        if let Some(until) = self.paced_until {
+            if now < until {
+                let delay_ms = if frame_changed {
+                    let target_ms = self.ema_interval_ms.unwrap_or(16.67);
+                    // Wake ~1.5ms ahead of nominal cadence so 60Hz monitors still lock
+                    // cleanly to 60 FPS without dropping VSyncs, while 144Hz monitors
+                    // stay near the content's native 24-60 FPS instead of spinning at 144.
+                    (target_ms - 1.5).clamp(11.0, 50.0)
+                } else {
+                    self.miss_streak = self.miss_streak.saturating_add(1);
+                    match self.miss_streak {
+                        1 => 6.0,
+                        2 => 12.0,
+                        _ => self.ema_interval_ms.unwrap_or(30.0).clamp(16.0, 42.0),
+                    }
+                };
+                let next_at = (now + std::time::Duration::from_secs_f32(delay_ms / 1000.0))
+                    .min(until);
+                return (RedrawPace::At(next_at), extend_fast_draw_ms);
+            }
+            self.paced_until = None;
+            self.ema_interval_ms = None;
+            self.high_fps_streak = 0;
+            self.miss_streak = 0;
+        }
+
+        (RedrawPace::None, extend_fast_draw_ms)
+    }
+}
+
 pub struct ViewportState {
     last_size: (i32, i32),
     cursor_in: bool,
@@ -1338,9 +1487,7 @@ pub struct ViewportState {
     smooth_pos: (i32, i32),
     last_smooth_step: Option<std::time::Instant>,
     last_wheel_tab_id: u64,
-    last_drawn_gen: u64,
-    last_gen_at: Option<std::time::Instant>,
-    active_until: Option<std::time::Instant>,
+    pacer: FramePacer,
     dragging_files: bool,
     drag_enter_sent: bool,
     last_drag_over_sent: Option<std::time::Instant>,
@@ -1370,9 +1517,7 @@ impl Default for ViewportState {
             smooth_pos: (0, 0),
             last_smooth_step: None,
             last_wheel_tab_id: 0,
-            last_drawn_gen: 0,
-            last_gen_at: None,
-            active_until: None,
+            pacer: FramePacer::default(),
             dragging_files: false,
             drag_enter_sent: false,
             last_drag_over_sent: None,
@@ -1593,6 +1738,7 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
 
         let mut captured = false;
         let mut request_redraw = false;
+        let mut request_redraw_at: Option<std::time::Instant> = None;
 
         match event {
             Event::Window(window::Event::RedrawRequested(_)) => {
@@ -1616,8 +1762,8 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                         } else {
                             pending.push(ViewportInput::MouseWheel { x: px, y: py, dx, dy });
                         }
-                        state.active_until = Some(now + std::time::Duration::from_millis(240));
-                        crate::engine::extend_fast_draw_until(220);
+                        state.pacer.boost_interactive(now, 240);
+                        crate::engine::extend_fast_draw_until(210);
                         request_redraw = true;
                     }
                 }
@@ -1643,13 +1789,13 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                         }
                     }
                     if state.smooth_rem_x != 0.0 || state.smooth_rem_y != 0.0 {
-                        state.active_until = Some(now + std::time::Duration::from_millis(240));
-                        crate::engine::extend_fast_draw_until(260);
+                        state.pacer.boost_interactive(now, 240);
+                        crate::engine::extend_fast_draw_until(210);
                         request_redraw = true;
                     } else {
                         state.last_smooth_step = None;
-                        state.active_until = Some(now + std::time::Duration::from_millis(140));
-                        crate::engine::extend_fast_draw_until(160);
+                        state.pacer.boost_interactive(now, 160);
+                        crate::engine::extend_fast_draw_until(130);
                         request_redraw = true;
                     }
                 }
@@ -1702,22 +1848,14 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                     request_redraw = true;
                 }
                 let cur_gen = crate::engine::cef_frame_generation();
-                if cur_gen != state.last_drawn_gen {
-                    let rapid = state
-                        .last_gen_at
-                        .map(|prev| now.duration_since(prev).as_millis() <= 24)
-                        .unwrap_or(false);
-                    state.last_drawn_gen = cur_gen;
-                    state.last_gen_at = Some(now);
-                    if rapid {
-                        state.active_until = Some(now + std::time::Duration::from_millis(220));
-                        crate::engine::extend_fast_draw_until(200);
-                    }
+                let (pace, fast_draw_ms) = state.pacer.on_redraw(now, cur_gen);
+                if let Some(ms) = fast_draw_ms {
+                    crate::engine::extend_fast_draw_until(ms);
                 }
-                if state.active_until.is_some_and(|until| now < until) {
-                    request_redraw = true;
-                } else {
-                    state.active_until = None;
+                match pace {
+                    RedrawPace::NextFrame => request_redraw = true,
+                    RedrawPace::At(at) => request_redraw_at = Some(at),
+                    RedrawPace::None => {}
                 }
             }
             Event::Window(window::Event::Unfocused) => {
@@ -1854,9 +1992,8 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                         if let Some(ref di) = self.direct_input {
                             di.send_mouse_move(x, y, effective_mods, false);
                             if di.is_web_dragging() {
-                                state.active_until =
-                                    Some(now + std::time::Duration::from_millis(160));
-                                crate::engine::extend_fast_draw_until(160);
+                                state.pacer.boost_interactive(now, 180);
+                                crate::engine::extend_fast_draw_until(150);
                                 request_redraw = true;
                             }
                         } else {
@@ -1956,9 +2093,8 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                             (self.cef_modifiers | state.local_buttons_mask) & !(1 << 4),
                         );
                     }
-                    state.active_until =
-                        Some(std::time::Instant::now() + std::time::Duration::from_millis(200));
-                    crate::engine::extend_fast_draw_until(200);
+                    state.pacer.boost_interactive(std::time::Instant::now(), 200);
+                    crate::engine::extend_fast_draw_until(170);
                     request_redraw = true;
                     captured = true;
                 } else if let Some(pos) = cursor.position_in(bounds) {
@@ -2020,9 +2156,8 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                                         } else {
                                             pending.push(ViewportInput::MouseWheel { x, y, dx, dy });
                                         }
-                                        state.active_until =
-                                            Some(now + std::time::Duration::from_millis(240));
-                                        crate::engine::extend_fast_draw_until(220);
+                                        state.pacer.boost_interactive(now, 240);
+                                        crate::engine::extend_fast_draw_until(210);
                                         request_redraw = true;
                                     }
                                 } else {
@@ -2077,9 +2212,8 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                                             }
                                         }
                                     }
-                                    state.active_until =
-                                        Some(now + std::time::Duration::from_millis(360));
-                                    crate::engine::extend_fast_draw_until(340);
+                                    state.pacer.boost_interactive(now, 360);
+                                    crate::engine::extend_fast_draw_until(320);
                                     request_redraw = true;
                                 }
                             }
@@ -2116,9 +2250,8 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                                         }
                                     }
                                 }
-                                state.active_until =
-                                    Some(now + std::time::Duration::from_millis(240));
-                                crate::engine::extend_fast_draw_until(220);
+                                state.pacer.boost_interactive(now, 240);
+                                crate::engine::extend_fast_draw_until(210);
                                 request_redraw = true;
                             }
                         }
@@ -2249,8 +2382,8 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                     // Draw the page's answer as soon as it paints, the same fast path the
                     // mouse wheel uses, instead of waiting for the next UI tick.
                     let now = std::time::Instant::now();
-                    state.active_until = Some(now + std::time::Duration::from_millis(300));
-                    crate::engine::extend_fast_draw_until(300);
+                    state.pacer.boost_interactive(now, 300);
+                    crate::engine::extend_fast_draw_until(260);
                     request_redraw = true;
                 } else if !is_browser_shortcut {
                     captured = true;
@@ -2327,6 +2460,9 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
         if pending.is_empty() {
             if request_redraw {
                 let act = Action::request_redraw();
+                Some(if captured { act.and_capture() } else { act })
+            } else if let Some(at) = request_redraw_at {
+                let act = Action::request_redraw_at(at);
                 Some(if captured { act.and_capture() } else { act })
             } else if captured {
                 Some(Action::capture())
@@ -2928,5 +3064,188 @@ mod tests {
         assert_eq!(scroll_speed(), 2.0);
         set_scroll_speed(1.0);
         assert_eq!(scroll_speed(), 1.0);
+    }
+
+    #[test]
+    fn test_frame_pacer_60fps_video_paces_instead_of_144hz() {
+        let mut pacer = FramePacer::default();
+        let t0 = std::time::Instant::now();
+        let ms = |n: u64| t0 + std::time::Duration::from_micros(n);
+
+        // Initial frame from idle establishes baseline
+        let (pace, suppress) = pacer.on_redraw(ms(0), 1);
+        assert_eq!(pace, RedrawPace::None);
+        assert_eq!(suppress, None);
+
+        // Sustained 60fps video with realistic jitter (14ms..19ms around 16.67ms)
+        let intervals_us = [
+            16_667, 14_500, 18_800, 16_667, 15_000, 18_300, 16_667, 16_667,
+        ];
+        let mut t = 0u64;
+        for (i, dt) in intervals_us.iter().enumerate() {
+            t += *dt;
+            let (pace, suppress) = pacer.on_redraw(ms(t), (i + 2) as u64);
+            match pace {
+                RedrawPace::At(next_at) => {
+                    let wait_ms = next_at.duration_since(ms(t)).as_secs_f32() * 1000.0;
+                    assert!(
+                        (11.0..=18.0).contains(&wait_ms),
+                        "60fps video should pace around ~15ms, got {wait_ms:.2}ms"
+                    );
+                }
+                other => panic!("60fps video must not force 144Hz NextFrame, got {other:?}"),
+            }
+            assert_eq!(
+                suppress,
+                Some(FramePacer::PACED_SUPPRESS_MS),
+                "60fps video must suppress frame_ready_stream view() rebuilds"
+            );
+        }
+    }
+
+    #[test]
+    fn test_frame_pacer_24fps_and_30fps_video_suppress_view_rebuilds() {
+        for (label, intervals_us, min_wait_ms, max_wait_ms) in [
+            ("30fps", vec![33_333u64; 6], 28.0_f32, 35.0_f32),
+            ("24fps", vec![41_667u64; 6], 36.0_f32, 44.0_f32),
+            (
+                "24fps_pulldown",
+                vec![33_333, 50_000, 33_333, 50_000, 33_333, 50_000],
+                30.0,
+                46.0,
+            ),
+        ] {
+            let mut pacer = FramePacer::default();
+            let t0 = std::time::Instant::now();
+            let ms = |u: u64| t0 + std::time::Duration::from_micros(u);
+
+            let _ = pacer.on_redraw(ms(0), 1);
+            let mut t = 0u64;
+            for (i, dt) in intervals_us.iter().enumerate() {
+                t += *dt;
+                let (pace, suppress) = pacer.on_redraw(ms(t), (i + 2) as u64);
+                assert_eq!(
+                    suppress,
+                    Some(FramePacer::PACED_SUPPRESS_MS),
+                    "{label} must keep FAST_DRAW active so view() is not rebuilt every frame"
+                );
+                match pace {
+                    RedrawPace::At(next_at) => {
+                        let wait_ms = next_at.duration_since(ms(t)).as_secs_f32() * 1000.0;
+                        assert!(
+                            (min_wait_ms..=max_wait_ms).contains(&wait_ms),
+                            "{label} wait_ms={wait_ms:.2} outside [{min_wait_ms}, {max_wait_ms}]"
+                        );
+                    }
+                    other => panic!("{label} expected RedrawPace::At, got {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_frame_pacer_interactive_scroll_and_high_fps_animation_use_next_frame() {
+        let mut pacer = FramePacer::default();
+        let t0 = std::time::Instant::now();
+        let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+
+        // Interactive 144Hz scroll immediately forces NextFrame
+        pacer.boost_interactive(at(0), 240);
+        let (pace, _) = pacer.on_redraw(at(7), 1);
+        assert_eq!(pace, RedrawPace::NextFrame);
+
+        // Sustained 144Hz animation (7ms frames) promotes to NextFrame after streak
+        let mut gen = 1u64;
+        for step in 1..=5 {
+            gen += 1;
+            let _ = pacer.on_redraw(at(250 + step * 7), gen);
+        }
+        gen += 1;
+        let (pace, suppress) = pacer.on_redraw(at(250 + 6 * 7), gen);
+        assert_eq!(pace, RedrawPace::NextFrame);
+        assert_eq!(suppress, Some(FramePacer::FAST_SUPPRESS_MS));
+
+        // Dropping back to 30fps video settles out of NextFrame into paced At(...)
+        let mut t = 250 + 6 * 7;
+        for _ in 0..10 {
+            t += 33;
+            gen += 1;
+            let _ = pacer.on_redraw(at(t), gen);
+        }
+        t += 33;
+        gen += 1;
+        let (pace, suppress) = pacer.on_redraw(at(t), gen);
+        assert!(matches!(pace, RedrawPace::At(_)));
+        assert_eq!(suppress, Some(FramePacer::PACED_SUPPRESS_MS));
+    }
+
+    #[test]
+    fn test_frame_pacer_pauses_cleanly_to_idle() {
+        let mut pacer = FramePacer::default();
+        let t0 = std::time::Instant::now();
+        let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+
+        let _ = pacer.on_redraw(at(0), 1);
+        let (pace, suppress) = pacer.on_redraw(at(33), 2);
+        assert!(matches!(pace, RedrawPace::At(_)));
+        assert_eq!(suppress, Some(FramePacer::PACED_SUPPRESS_MS));
+        assert!(FramePacer::PACED_TAIL_MS > FramePacer::PACED_SUPPRESS_MS);
+
+        // Early miss uses short 6ms retry, then 12ms, then backs off and stops at paced_until
+        let (miss1, _) = pacer.on_redraw(at(65), 2);
+        match miss1 {
+            RedrawPace::At(next) => {
+                assert_eq!(next.duration_since(at(65)).as_millis(), 6);
+            }
+            other => panic!("expected 6ms retry on first miss, got {other:?}"),
+        }
+        let (miss2, _) = pacer.on_redraw(at(71), 2);
+        match miss2 {
+            RedrawPace::At(next) => {
+                assert_eq!(next.duration_since(at(71)).as_millis(), 12);
+            }
+            other => panic!("expected 12ms retry on second miss, got {other:?}"),
+        }
+
+        // After PACED_TAIL_MS (260ms after last frame at t=33ms => t=293ms), returns None
+        let (idle, suppress_idle) = pacer.on_redraw(at(300), 2);
+        assert_eq!(idle, RedrawPace::None);
+        assert_eq!(suppress_idle, None);
+    }
+
+    #[test]
+    fn test_drain_gpu_evictions_removes_scheduled_tabs() {
+        let mut tabs: HashMap<u64, &'static str> = HashMap::new();
+        tabs.insert(101, "active");
+        tabs.insert(202, "closed");
+        tabs.insert(303, "minimized");
+
+        evict_gpu_tab(202);
+        evict_gpu_tab(303);
+        evict_gpu_tab(202); // duplicate should be deduplicated cleanly
+        drain_gpu_evictions(&mut tabs);
+
+        assert!(tabs.contains_key(&101));
+        assert!(!tabs.contains_key(&202));
+        assert!(!tabs.contains_key(&303));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_dmabuf_ring_cap_is_six() {
+        assert_eq!(DMABUF_RING_MAX_SLOTS, 6);
+    }
+
+    #[test]
+    fn test_compressed_wallpaper_jpegs_decode_at_1080p() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for name in ["assets/ixo_bg1.jpg", "assets/ixo_bg2.jpg"] {
+            let path = root.join(name);
+            let bytes = std::fs::read(&path)
+                .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+            let img = ::image::load_from_memory(&bytes)
+                .unwrap_or_else(|e| panic!("failed to decode {}: {e}", path.display()));
+            assert_eq!((img.width(), img.height()), (1920, 1080), "{name} dimensions");
+        }
     }
 }

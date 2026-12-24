@@ -6,7 +6,7 @@ authors = ["sho"]
 description = "Ultra-lightweight, cross-platform, GPU-accelerated native Rust browser"
 
 [dependencies]
-iced = { version = "0.14", features = ["wgpu", "image", "svg", "canvas", "advanced", "tokio"] }
+iced = { version = "0.14", features = ["wgpu", "image", "canvas", "advanced", "tokio"] }
 resvg = "0.42"
 image = { version = "0.24", default-features = false, features = ["png", "webp", "jpeg"] }
 rfd = "0.15"

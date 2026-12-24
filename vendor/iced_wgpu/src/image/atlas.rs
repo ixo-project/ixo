@@ -50,18 +50,14 @@ impl Atlas {
     ) -> Self {
         let size = size.min(MAX_SIZE);
 
-        let layers = match backend {
-            // On the GL backend we start with 2 layers, to help wgpu figure
-            // out that this texture is `GL_TEXTURE_2D_ARRAY` rather than `GL_TEXTURE_2D`
-            // https://github.com/gfx-rs/wgpu/blob/004e3efe84a320d9331371ed31fa50baa2414911/wgpu-hal/src/gles/mod.rs#L371
-            wgpu::Backend::Gl => vec![Layer::Empty, Layer::Empty],
-            _ => vec![Layer::Empty],
-        };
+        let layers: Vec<Layer> = (0..min_layers(backend))
+            .map(|_| Layer::Empty)
+            .collect();
 
         let extent = wgpu::Extent3d {
             width: size,
             height: size,
-            depth_or_array_layers: layers.len() as u32,
+            depth_or_array_layers: texture_layer_count(layers.len(), backend),
         };
 
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -453,17 +449,8 @@ impl Atlas {
             return;
         }
 
-        // On the GL backend if layers.len() is a multiple of 6 we need to help wgpu figure out that this texture
-        // is still a `GL_TEXTURE_2D_ARRAY` rather than `GL_TEXTURE_CUBE_MAP` or `GL_TEXTURE_CUBE_ARRAY`.
-        // This will over-allocate some unused memory on GL, but it's better than not being able to
-        // grow the atlas past multiples of 6!
-        // https://github.com/gfx-rs/wgpu/blob/004e3efe84a320d9331371ed31fa50baa2414911/wgpu-hal/src/gles/mod.rs#L371
-        let depth_or_array_layers = match backend {
-            wgpu::Backend::Gl if self.layers.len().is_multiple_of(6) => {
-                self.layers.len() as u32 + 1
-            }
-            _ => self.layers.len() as u32,
-        };
+        let depth_or_array_layers =
+            texture_layer_count(self.layers.len(), backend);
 
         let new_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("iced_wgpu::image texture atlas"),
@@ -542,5 +529,194 @@ impl Atlas {
                     ),
                 }],
             }));
+    }
+
+    pub fn can_shrink(&self) -> bool {
+        let target = target_layer_count(&self.layers, self.backend);
+        if target >= self.layers.len() {
+            return false;
+        }
+
+        let new_depth = texture_layer_count(target, self.backend);
+        new_depth < self.texture.depth_or_array_layers()
+    }
+
+    pub fn shrink(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> bool {
+        let target = target_layer_count(&self.layers, self.backend);
+        if target >= self.layers.len() {
+            return false;
+        }
+
+        let depth_or_array_layers = texture_layer_count(target, self.backend);
+        if depth_or_array_layers >= self.texture.depth_or_array_layers() {
+            return false;
+        }
+
+        let new_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("iced_wgpu::image texture atlas"),
+            size: wgpu::Extent3d {
+                width: self.size,
+                height: self.size,
+                depth_or_array_layers,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: if color::GAMMA_CORRECTION {
+                wgpu::TextureFormat::Rgba8UnormSrgb
+            } else {
+                wgpu::TextureFormat::Rgba8Unorm
+            },
+            usage: wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+
+        for (i, layer) in self.layers.iter().take(target).enumerate() {
+            if layer.is_empty() {
+                continue;
+            }
+
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: i as u32,
+                    },
+                    aspect: wgpu::TextureAspect::default(),
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &new_texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: i as u32,
+                    },
+                    aspect: wgpu::TextureAspect::default(),
+                },
+                wgpu::Extent3d {
+                    width: self.size,
+                    height: self.size,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+
+        let old_len = self.layers.len();
+        self.layers.truncate(target);
+
+        self.texture = new_texture;
+        self.texture_view =
+            self.texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            });
+
+        self.texture_bind_group =
+            Arc::new(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("iced_wgpu::image texture atlas bind group"),
+                layout: &self.texture_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(
+                        &self.texture_view,
+                    ),
+                }],
+            }));
+
+        log::debug!(
+            "Shrank atlas layers: {old_len} -> {} (texture depth: {depth_or_array_layers})",
+            self.layers.len(),
+        );
+
+        true
+    }
+}
+
+fn min_layers(backend: wgpu::Backend) -> usize {
+    match backend {
+        // On the GL backend we keep at least 2 layers, to help wgpu figure
+        // out that this texture is `GL_TEXTURE_2D_ARRAY` rather than `GL_TEXTURE_2D`
+        // https://github.com/gfx-rs/wgpu/blob/004e3efe84a320d9331371ed31fa50baa2414911/wgpu-hal/src/gles/mod.rs#L371
+        wgpu::Backend::Gl => 2,
+        _ => 1,
+    }
+}
+
+fn texture_layer_count(layer_count: usize, backend: wgpu::Backend) -> u32 {
+    // On the GL backend if layer_count is a multiple of 6 we need to help wgpu figure out that
+    // this texture is still a `GL_TEXTURE_2D_ARRAY` rather than `GL_TEXTURE_CUBE_MAP` or
+    // `GL_TEXTURE_CUBE_ARRAY`.
+    match backend {
+        wgpu::Backend::Gl if layer_count.is_multiple_of(6) => {
+            layer_count as u32 + 1
+        }
+        _ => layer_count as u32,
+    }
+}
+
+fn target_layer_count(layers: &[Layer], backend: wgpu::Backend) -> usize {
+    let min = min_layers(backend);
+    let last_used = layers
+        .iter()
+        .rposition(|layer| !layer.is_empty())
+        .map(|i| i + 1)
+        .unwrap_or(0);
+
+    last_used.max(min).min(layers.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_layer_count_trims_trailing_empty_layers_on_vulkan() {
+        let layers = vec![
+            Layer::Full,
+            Layer::Empty,
+            Layer::Empty,
+            Layer::Empty,
+        ];
+        assert_eq!(target_layer_count(&layers, wgpu::Backend::Vulkan), 1);
+
+        let all_empty = vec![Layer::Empty, Layer::Empty, Layer::Empty];
+        assert_eq!(target_layer_count(&all_empty, wgpu::Backend::Vulkan), 1);
+    }
+
+    #[test]
+    fn target_layer_count_respects_gl_min_two_layers() {
+        let all_empty = vec![Layer::Empty, Layer::Empty, Layer::Empty, Layer::Empty];
+        assert_eq!(target_layer_count(&all_empty, wgpu::Backend::Gl), 2);
+
+        let single_used = vec![Layer::Full, Layer::Empty, Layer::Empty];
+        assert_eq!(target_layer_count(&single_used, wgpu::Backend::Gl), 2);
+
+        let at_min = vec![Layer::Empty, Layer::Empty];
+        assert_eq!(target_layer_count(&at_min, wgpu::Backend::Gl), 2);
+    }
+
+    #[test]
+    fn target_layer_count_preserves_interior_empty_layers() {
+        let sparse = vec![Layer::Full, Layer::Empty, Layer::Full, Layer::Empty];
+        assert_eq!(target_layer_count(&sparse, wgpu::Backend::Vulkan), 3);
+        assert_eq!(target_layer_count(&sparse, wgpu::Backend::Gl), 3);
+    }
+
+    #[test]
+    fn texture_layer_count_avoids_gl_cubemap_multiples_of_six() {
+        assert_eq!(texture_layer_count(6, wgpu::Backend::Gl), 7);
+        assert_eq!(texture_layer_count(5, wgpu::Backend::Gl), 5);
+        assert_eq!(texture_layer_count(6, wgpu::Backend::Vulkan), 6);
+        assert_eq!(texture_layer_count(2, wgpu::Backend::Gl), 2);
     }
 }
