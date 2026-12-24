@@ -134,6 +134,7 @@ impl TabManager {
                     || self.tabs[idx].url == "about:blank");
             if is_empty_start {
                 let removed = self.tabs.remove(idx);
+                crate::filter::clear_tab_blocked_count(removed.id);
                 if self.active_tab_id == Some(removed.id) {
                     self.active_tab_id = None;
                 }
@@ -527,7 +528,7 @@ impl TabManager {
         let index = self.tabs.iter().position(|t| t.id == id)?;
         let mut tab = self.tabs.remove(index);
         tab.mark_sleeping();
-        crate::ui::app::clear_tab_blocked_count_hook(id);
+        crate::filter::clear_tab_blocked_count(id);
 
         if self.tabs.is_empty() {
             self.active_tab_id = None;

@@ -1090,7 +1090,7 @@ impl IxoApp {
                 for idx in stale_wps {
                     if let Some(live) = self.web_panel_views.remove(&idx) {
                         crate::ui::viewport::evict_gpu_tab(live.tab_id);
-                        crate::ui::app::clear_tab_blocked_count_hook(live.tab_id);
+                        crate::filter::clear_tab_blocked_count(live.tab_id);
                         live.webview.close_now();
                     }
                 }
@@ -1460,7 +1460,7 @@ impl IxoApp {
                 if idx < self.config.web_panels.len() {
                     if let Some(live) = self.web_panel_views.remove(&idx) {
                         crate::ui::viewport::evict_gpu_tab(live.tab_id);
-                        crate::ui::app::clear_tab_blocked_count_hook(live.tab_id);
+                        crate::filter::clear_tab_blocked_count(live.tab_id);
                         live.webview.close_now();
                     }
                     // Shift indices > idx down by 1 in web_panel_views.

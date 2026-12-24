@@ -65,13 +65,9 @@ impl IxoApp {
                 self.tick_sidebar_anim();
                 self.tick_workspace_slide();
 
-                // Debounced session persistence: flush 3s after the last session mutation.
-                if self
-                    .session_dirty_since
-                    .is_some_and(|t| t.elapsed().as_secs() >= crate::ui::app::SESSION_SAVE_DEBOUNCE_SECS)
-                {
-                    self.flush_session_save();
-                }
+                // Debounced session persistence: coalesce rapid UI bursts briefly, then hand off
+                // to the off-thread debounced session writer (so fsync never stalls the UI thread).
+                self.maybe_schedule_debounced_session_save();
 
                 // Auto-close hidden DevTools after the 180s grace window to free renderer RAM.
                 self.maybe_auto_close_hidden_devtools(Instant::now());
@@ -84,12 +80,8 @@ impl IxoApp {
 
                 // Poll /proc memory every 4s ONLY while Eco popover or Task Manager is open;
                 // back off to every 30s when closed (still fresh for the 60-90s auto-reclaim check).
-                let mem_monitor_open = self.eco_popover_open
-                    || self.task_mgr_open
-                    || self
-                        .tabs
-                        .active_tab()
-                        .is_some_and(|t| t.url == "ixo://task-manager");
+                self.sync_task_manager_open();
+                let mem_monitor_open = self.eco_popover_open || self.is_task_manager_active();
                 let mem_poll_secs: u64 = if mem_monitor_open { 4 } else { 30 };
                 if self.last_mem_poll.elapsed().as_secs() >= mem_poll_secs
                     && self.last_activity_at.elapsed().as_millis() >= 600

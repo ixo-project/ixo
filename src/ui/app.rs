@@ -21,8 +21,8 @@ use crate::ui::layout::UiLayout;
 use crate::ui::viewport::ViewportInput;
 
 const LOGO_BYTES: &[u8] = include_bytes!("../../assets/logo.png");
-const WALLPAPER_1_BYTES: &[u8] = include_bytes!("../../assets/ixo_bg1.png");
-const WALLPAPER_2_BYTES: &[u8] = include_bytes!("../../assets/ixo_bg2.png");
+const WALLPAPER_1_BYTES: &[u8] = include_bytes!("../../assets/ixo_bg1.jpg");
+const WALLPAPER_2_BYTES: &[u8] = include_bytes!("../../assets/ixo_bg2.jpg");
 const WALLPAPER_PRIVATE_BYTES: &[u8] = include_bytes!("../../assets/ixo_bg_private.jpg");
 
 pub(super) const ACCENT: Color = Color::from_rgb(0.976, 0.451, 0.086); // #f97316
@@ -71,7 +71,7 @@ pub(super) struct LiveWebPanel {
 pub(crate) const TAB_FREEZE_AFTER_SECS: u64 = 75;
 pub(crate) const WEB_PANEL_FREEZE_AFTER_SECS: u64 = 120;
 pub(crate) const DEVTOOLS_GRACE_SECS: u64 = 180;
-pub(crate) const SESSION_SAVE_DEBOUNCE_SECS: u64 = 3;
+pub(crate) const SESSION_SAVE_COALESCE_MS: u64 = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChromeContextMenu {
@@ -1164,14 +1164,6 @@ pub(crate) fn trim_process_heap() {
     }
 }
 
-pub(crate) fn clear_tab_blocked_count_hook(_tab_id: u64) {
-    // TODO(wave1-merge): wire to crate::filter::clear_tab_blocked_count(tab_id)
-}
-
-fn cdp_set_tab_frozen(_port: u16, _url: &str, _frozen: bool) {
-    // TODO(wave1-merge): wire to crate::engine::set_tab_frozen_by_url
-}
-
 pub(super) fn spawn_cdp_set_tab_frozen(url: String, frozen: bool) {
     if url.is_empty() || is_internal_page(&url) || url == "about:blank" {
         return;
@@ -1180,12 +1172,8 @@ pub(super) fn spawn_cdp_set_tab_frozen(url: String, frozen: bool) {
     let _ = std::thread::Builder::new()
         .name(if frozen { "ixo-tab-freeze" } else { "ixo-tab-unfreeze" }.to_string())
         .spawn(move || {
-            cdp_set_tab_frozen(port, &url, frozen);
+            let _ = crate::engine::set_tab_frozen_by_url(port, &url, frozen);
         });
-}
-
-fn notify_task_manager_open(_open: bool) {
-    // TODO(wave1-merge): wire to crate::engine::set_task_manager_open(open)
 }
 
 pub(super) fn host_matches_never_hibernate(url: &str, never_hibernate_hosts: &[String]) -> bool {
@@ -1299,6 +1287,191 @@ pub(crate) fn can_freeze_web_panel_at(
         }
     }
     true
+}
+
+pub(crate) struct WebPanelFreezeCandidate<'a> {
+    pub(crate) idx: usize,
+    pub(crate) url: &'a str,
+    pub(crate) fallback_url: Option<&'a str>,
+    pub(crate) is_visible: bool,
+    pub(crate) is_frozen: bool,
+    pub(crate) is_audio_playing: bool,
+    pub(crate) hidden_since: Option<Instant>,
+}
+
+/// Collects normalized URLs of every live (non-sleeping, non-frozen) tab, Web Panel, and
+/// Glance overlay that must NOT be frozen because it is visible, exempt from freezing, or
+/// not yet eligible to freeze. Because CDP `set_tab_frozen_by_url` matches Chromium page
+/// targets by `normalize_target_url(url)`, skipping any candidate whose URL is in this set
+/// guarantees a duplicate-URL peer can never accidentally freeze a visible/exempt/untracked page.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn collect_protected_freeze_urls(
+    tabs: &[crate::tab::Tab],
+    active_tab_id: Option<u64>,
+    split_tab_id: Option<u64>,
+    keep_pinned_awake: bool,
+    never_hibernate_hosts: &[String],
+    site_prefs: &SitePrefsStore,
+    is_capturing: bool,
+    now: Instant,
+    require_webview: bool,
+    web_panels: &[WebPanelFreezeCandidate<'_>],
+    glance_url: Option<&str>,
+) -> HashSet<String> {
+    let mut protected = HashSet::new();
+    for tab in tabs {
+        if tab.is_sleeping() || tab.is_frozen {
+            continue;
+        }
+        if require_webview && tab.webview.is_none() {
+            continue;
+        }
+        let eligible = can_freeze_tab_at(
+            tab,
+            active_tab_id,
+            split_tab_id,
+            keep_pinned_awake,
+            never_hibernate_hosts,
+            site_prefs,
+            is_capturing,
+            now,
+            require_webview,
+        );
+        if !eligible {
+            let norm = crate::engine::normalize_target_url(&tab.url);
+            if !norm.is_empty() {
+                protected.insert(norm);
+            }
+            if let Some(cur) = tab.webview.as_ref().and_then(|wv| wv.current_url()) {
+                let norm_cur = crate::engine::normalize_target_url(&cur);
+                if !norm_cur.is_empty() {
+                    protected.insert(norm_cur);
+                }
+            }
+        }
+    }
+    for wp in web_panels {
+        if wp.is_frozen {
+            continue;
+        }
+        let eligible = can_freeze_web_panel_at(
+            wp.url,
+            wp.fallback_url,
+            wp.is_visible,
+            wp.is_frozen,
+            wp.is_audio_playing,
+            wp.hidden_since,
+            never_hibernate_hosts,
+            site_prefs,
+            is_capturing,
+            now,
+        );
+        if !eligible {
+            let norm = crate::engine::normalize_target_url(wp.url);
+            if !norm.is_empty() {
+                protected.insert(norm);
+            }
+        }
+    }
+    if let Some(g_url) = glance_url {
+        let norm = crate::engine::normalize_target_url(g_url);
+        if !norm.is_empty() {
+            protected.insert(norm);
+        }
+    }
+    protected
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn select_tabs_to_freeze(
+    tabs: &[crate::tab::Tab],
+    active_tab_id: Option<u64>,
+    split_tab_id: Option<u64>,
+    keep_pinned_awake: bool,
+    never_hibernate_hosts: &[String],
+    site_prefs: &SitePrefsStore,
+    is_capturing: bool,
+    now: Instant,
+    require_webview: bool,
+    web_panels: &[WebPanelFreezeCandidate<'_>],
+    glance_url: Option<&str>,
+) -> Vec<(u64, String)> {
+    let protected = collect_protected_freeze_urls(
+        tabs,
+        active_tab_id,
+        split_tab_id,
+        keep_pinned_awake,
+        never_hibernate_hosts,
+        site_prefs,
+        is_capturing,
+        now,
+        require_webview,
+        web_panels,
+        glance_url,
+    );
+    tabs.iter()
+        .filter(|tab| {
+            can_freeze_tab_at(
+                tab,
+                active_tab_id,
+                split_tab_id,
+                keep_pinned_awake,
+                never_hibernate_hosts,
+                site_prefs,
+                is_capturing,
+                now,
+                require_webview,
+            ) && !protected.contains(&crate::engine::normalize_target_url(&tab.url))
+        })
+        .map(|tab| (tab.id, tab.url.clone()))
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn select_web_panels_to_freeze(
+    tabs: &[crate::tab::Tab],
+    active_tab_id: Option<u64>,
+    split_tab_id: Option<u64>,
+    keep_pinned_awake: bool,
+    never_hibernate_hosts: &[String],
+    site_prefs: &SitePrefsStore,
+    is_capturing: bool,
+    now: Instant,
+    require_webview: bool,
+    web_panels: &[WebPanelFreezeCandidate<'_>],
+    glance_url: Option<&str>,
+) -> Vec<(usize, String)> {
+    let protected = collect_protected_freeze_urls(
+        tabs,
+        active_tab_id,
+        split_tab_id,
+        keep_pinned_awake,
+        never_hibernate_hosts,
+        site_prefs,
+        is_capturing,
+        now,
+        require_webview,
+        web_panels,
+        glance_url,
+    );
+    web_panels
+        .iter()
+        .filter(|wp| {
+            can_freeze_web_panel_at(
+                wp.url,
+                wp.fallback_url,
+                wp.is_visible,
+                wp.is_frozen,
+                wp.is_audio_playing,
+                wp.hidden_since,
+                never_hibernate_hosts,
+                site_prefs,
+                is_capturing,
+                now,
+            ) && !protected.contains(&crate::engine::normalize_target_url(wp.url))
+        })
+        .map(|wp| (wp.idx, wp.url.to_string()))
+        .collect()
 }
 
 pub(crate) fn should_auto_close_devtools(
@@ -2370,10 +2543,26 @@ impl IxoApp {
         self.icons = CachedIcons::new(&hex, is_light);
     }
 
+    pub(super) fn is_task_manager_active(&self) -> bool {
+        self.task_mgr_open
+            || self
+                .tabs
+                .active_tab()
+                .is_some_and(|t| t.url == "ixo://task-manager")
+            || self
+                .split_tab_id
+                .and_then(|id| self.tabs.get_tab(id))
+                .is_some_and(|t| t.url == "ixo://task-manager")
+    }
+
+    pub(super) fn sync_task_manager_open(&self) {
+        crate::engine::set_task_manager_open(self.is_task_manager_active());
+    }
+
     pub(super) fn set_task_mgr_open(&mut self, open: bool) {
         if self.task_mgr_open != open {
             self.task_mgr_open = open;
-            notify_task_manager_open(open);
+            self.sync_task_manager_open();
         }
     }
 
@@ -2425,29 +2614,70 @@ impl IxoApp {
         self.favicons.prune_handles(&keep_hosts);
     }
 
-    pub(super) fn can_freeze_tab(&self, tab: &crate::tab::Tab) -> bool {
-        // TODO(wave1-merge): narrow to crate::engine::capture_idle::is_tab_capturing(tab.id) if added
-        can_freeze_tab_at(
-            tab,
+    fn snapshot_web_panel_freeze_inputs(
+        &self,
+    ) -> Vec<(usize, String, Option<String>, bool, bool, bool, Option<Instant>)> {
+        let active_wp = match self.active_drawer {
+            ActiveDrawer::WebPanel(i) => Some(i),
+            _ => None,
+        };
+        self.web_panel_views
+            .iter()
+            .map(|(&idx, live)| {
+                let is_visible = Some(idx) == active_wp && !self.window_minimized;
+                let cfg_url = self.config.web_panels.get(idx).map(|c| c.url.clone());
+                let current = live.webview.current_url();
+                let effective_url = current.or_else(|| cfg_url.clone()).unwrap_or_default();
+                (
+                    idx,
+                    effective_url,
+                    cfg_url,
+                    is_visible,
+                    live.is_frozen,
+                    live.is_audio_playing,
+                    live.hidden_since,
+                )
+            })
+            .collect()
+    }
+
+    fn live_glance_url(&self) -> Option<String> {
+        let g = self.glance.as_ref()?;
+        let wv = g.webview.as_ref()?;
+        Some(wv.current_url().unwrap_or_else(|| g.url.clone()))
+    }
+
+    pub(super) fn freeze_eligible_background_tabs(&mut self) {
+        // Conservatively skip freezing whenever any tab captures camera/mic/screen.
+        let is_capturing = crate::engine::capture_idle::any_tab_capturing();
+        let now = Instant::now();
+        let wp_owned = self.snapshot_web_panel_freeze_inputs();
+        let wp_candidates: Vec<WebPanelFreezeCandidate<'_>> = wp_owned
+            .iter()
+            .map(|(idx, url, cfg_url, vis, frz, aud, hid)| WebPanelFreezeCandidate {
+                idx: *idx,
+                url: url.as_str(),
+                fallback_url: cfg_url.as_deref(),
+                is_visible: *vis,
+                is_frozen: *frz,
+                is_audio_playing: *aud,
+                hidden_since: *hid,
+            })
+            .collect();
+        let glance_url = self.live_glance_url();
+        let to_freeze = select_tabs_to_freeze(
+            &self.tabs.tabs,
             self.tabs.active_tab_id,
             self.split_tab_id,
             self.config.performance.keep_pinned_awake,
             &self.config.performance.never_hibernate_hosts,
             &self.site_prefs,
-            crate::engine::capture_idle::any_tab_capturing(),
-            Instant::now(),
+            is_capturing,
+            now,
             true,
-        )
-    }
-
-    pub(super) fn freeze_eligible_background_tabs(&mut self) {
-        let to_freeze: Vec<(u64, String)> = self
-            .tabs
-            .tabs
-            .iter()
-            .filter(|tab| self.can_freeze_tab(tab))
-            .map(|tab| (tab.id, tab.url.clone()))
-            .collect();
+            &wp_candidates,
+            glance_url.as_deref(),
+        );
         for (id, url) in to_freeze {
             if let Some(tab) = self.tabs.get_tab_mut(id) {
                 tab.is_frozen = true;
@@ -2480,33 +2710,35 @@ impl IxoApp {
     }
 
     pub(super) fn freeze_eligible_web_panels(&mut self) {
-        let active_wp = match self.active_drawer {
-            ActiveDrawer::WebPanel(i) => Some(i),
-            _ => None,
-        };
         let is_capturing = crate::engine::capture_idle::any_tab_capturing();
         let now = Instant::now();
-        let mut to_freeze: Vec<(usize, String)> = Vec::new();
-        for (&idx, live) in &self.web_panel_views {
-            let is_visible = Some(idx) == active_wp && !self.window_minimized;
-            let cfg_url = self.config.web_panels.get(idx).map(|c| c.url.as_str());
-            let current = live.webview.current_url();
-            let effective_url = current.as_deref().or(cfg_url).unwrap_or("");
-            if can_freeze_web_panel_at(
-                effective_url,
-                cfg_url,
-                is_visible,
-                live.is_frozen,
-                live.is_audio_playing,
-                live.hidden_since,
-                &self.config.performance.never_hibernate_hosts,
-                &self.site_prefs,
-                is_capturing,
-                now,
-            ) {
-                to_freeze.push((idx, effective_url.to_string()));
-            }
-        }
+        let wp_owned = self.snapshot_web_panel_freeze_inputs();
+        let wp_candidates: Vec<WebPanelFreezeCandidate<'_>> = wp_owned
+            .iter()
+            .map(|(idx, url, cfg_url, vis, frz, aud, hid)| WebPanelFreezeCandidate {
+                idx: *idx,
+                url: url.as_str(),
+                fallback_url: cfg_url.as_deref(),
+                is_visible: *vis,
+                is_frozen: *frz,
+                is_audio_playing: *aud,
+                hidden_since: *hid,
+            })
+            .collect();
+        let glance_url = self.live_glance_url();
+        let to_freeze = select_web_panels_to_freeze(
+            &self.tabs.tabs,
+            self.tabs.active_tab_id,
+            self.split_tab_id,
+            self.config.performance.keep_pinned_awake,
+            &self.config.performance.never_hibernate_hosts,
+            &self.site_prefs,
+            is_capturing,
+            now,
+            true,
+            &wp_candidates,
+            glance_url.as_deref(),
+        );
         for (idx, url) in to_freeze {
             if let Some(live) = self.web_panel_views.get_mut(&idx) {
                 live.is_frozen = true;
@@ -3242,7 +3474,7 @@ impl IxoApp {
                 wv.close_now();
             }
             crate::ui::viewport::evict_gpu_tab(g.tab_id);
-            clear_tab_blocked_count_hook(g.tab_id);
+            crate::filter::clear_tab_blocked_count(g.tab_id);
             trim_process_heap();
             self.viewport_focused = true;
         }
@@ -3276,32 +3508,22 @@ impl IxoApp {
         self.save_session();
     }
 
-    /// Marks the session dirty for a debounced disk write (flushed on tick after 3s idle,
-    /// or immediately on quit via `flush_session_save()`).
-    pub(super) fn save_session(&mut self) {
-        if !crate::storage::should_persist_session(
-            crate::storage::is_private_mode(),
-            &self.config.privacy.history_mode,
-        ) {
-            return;
-        }
-        self.session_dirty_since = Some(Instant::now());
-    }
-
-    pub(super) fn flush_session_save(&mut self) {
-        self.session_dirty_since = None;
-        if !crate::storage::should_persist_session(
-            crate::storage::is_private_mode(),
-            &self.config.privacy.history_mode,
-        ) {
-            return;
-        }
+    fn build_session_state(&self) -> SessionState {
         let active_idx = self
             .tabs
             .active_tab_id
             .and_then(|aid| self.tabs.tabs.iter().position(|t| t.id == aid))
             .unwrap_or(0);
-        let state = SessionState {
+        let (window_width, window_height) = if self.window_maximized {
+            let prev = SessionState::load_raw();
+            (
+                prev.as_ref().and_then(|s| s.window_width),
+                prev.as_ref().and_then(|s| s.window_height),
+            )
+        } else {
+            (Some(self.window_width), Some(self.window_height))
+        };
+        SessionState {
             tabs: self
                 .tabs
                 .tabs
@@ -3317,19 +3539,55 @@ impl IxoApp {
             closed_tabs: self.closed_tabs.clone(),
             workspaces: self.tabs.workspaces.clone(),
             active_workspace_id: self.tabs.active_workspace_id.clone(),
-            window_width: if self.window_maximized {
-                SessionState::load_raw().and_then(|s| s.window_width)
-            } else {
-                Some(self.window_width)
-            },
-            window_height: if self.window_maximized {
-                SessionState::load_raw().and_then(|s| s.window_height)
-            } else {
-                Some(self.window_height)
-            },
+            window_width,
+            window_height,
             window_maximized: self.window_maximized,
-        };
-        state.save();
+        }
+    }
+
+    /// Marks the session dirty for a debounced off-thread disk write (coalesced briefly on the
+    /// UI thread before being scheduled on `storage::session::schedule_debounced_save`, or
+    /// flushed immediately on quit via `flush_session_save()`).
+    pub(super) fn save_session(&mut self) {
+        if !crate::storage::should_persist_session(
+            crate::storage::is_private_mode(),
+            &self.config.privacy.history_mode,
+        ) {
+            return;
+        }
+        self.session_dirty_since = Some(Instant::now());
+    }
+
+    pub(super) fn maybe_schedule_debounced_session_save(&mut self) {
+        let ready = self
+            .session_dirty_since
+            .is_some_and(|t| t.elapsed().as_millis() >= SESSION_SAVE_COALESCE_MS as u128);
+        if !ready {
+            return;
+        }
+        self.session_dirty_since = None;
+        if !crate::storage::should_persist_session(
+            crate::storage::is_private_mode(),
+            &self.config.privacy.history_mode,
+        ) {
+            return;
+        }
+        let state = self.build_session_state();
+        crate::storage::session::schedule_debounced_save(state);
+    }
+
+    pub(super) fn flush_session_save(&mut self) {
+        self.session_dirty_since = None;
+        if !crate::storage::should_persist_session(
+            crate::storage::is_private_mode(),
+            &self.config.privacy.history_mode,
+        ) {
+            crate::storage::session::flush_debounced_save();
+            return;
+        }
+        let state = self.build_session_state();
+        crate::storage::session::schedule_debounced_save(state);
+        crate::storage::session::flush_debounced_save();
     }
 
     pub(super) fn zoom_for_url(&self, url: &str) -> f64 {
@@ -3794,6 +4052,7 @@ impl IxoApp {
             .filter(|u| !u.is_empty())
             .collect();
         crate::engine::set_foreground_urls(&foreground);
+        self.sync_task_manager_open();
         self.sync_internal_assets_memory();
     }
 
@@ -4124,7 +4383,7 @@ impl IxoApp {
     pub(super) fn sleep_web_panel(&mut self, idx: usize) {
         if let Some(live) = self.web_panel_views.remove(&idx) {
             crate::ui::viewport::evict_gpu_tab(live.tab_id);
-            clear_tab_blocked_count_hook(live.tab_id);
+            crate::filter::clear_tab_blocked_count(live.tab_id);
             live.webview.close_now();
         }
         if self.active_drawer == ActiveDrawer::WebPanel(idx) {
@@ -4423,6 +4682,7 @@ impl IxoApp {
         if !self.web_panel_views.is_empty() {
             for (_, live) in self.web_panel_views.drain() {
                 crate::ui::viewport::evict_gpu_tab(live.tab_id);
+                crate::filter::clear_tab_blocked_count(live.tab_id);
                 live.webview.close_now();
             }
             if let ActiveDrawer::WebPanel(idx) = self.active_drawer {
@@ -5159,8 +5419,12 @@ impl IxoApp {
                     icons::clear_icon_cache();
                     self.refresh_workspace_icons();
                 }
-                if flush_session_after_settings && self.session_dirty_since.is_some() {
-                    self.flush_session_save();
+                if flush_session_after_settings {
+                    if self.session_dirty_since.is_some() {
+                        self.flush_session_save();
+                    } else {
+                        crate::storage::session::flush_debounced_save();
+                    }
                 }
                 return task;
             }
@@ -5528,13 +5792,30 @@ impl IxoApp {
 
 #[cfg(test)]
 mod private_wallpaper_tests {
-    use super::WALLPAPER_PRIVATE_BYTES;
+    use super::{WALLPAPER_1_BYTES, WALLPAPER_2_BYTES, WALLPAPER_PRIVATE_BYTES};
 
     #[test]
     fn private_wallpaper_jpeg_decodes_cleanly() {
         let img = ::image::load_from_memory(WALLPAPER_PRIVATE_BYTES)
             .expect("assets/ixo_bg_private.jpg must decode cleanly as JPEG");
         assert!(img.width() > 0 && img.height() > 0);
+    }
+
+    #[test]
+    fn bundled_startpage_wallpapers_decode_cleanly_as_jpeg() {
+        for (name, bytes) in [
+            ("assets/ixo_bg1.jpg", WALLPAPER_1_BYTES),
+            ("assets/ixo_bg2.jpg", WALLPAPER_2_BYTES),
+        ] {
+            assert_eq!(
+                &bytes[..2],
+                &[0xFF, 0xD8],
+                "{name} must be a JPEG image"
+            );
+            let img = ::image::load_from_memory(bytes)
+                .unwrap_or_else(|e| panic!("{name} must decode cleanly as JPEG: {e}"));
+            assert_eq!((img.width(), img.height()), (1920, 1080), "{name} dimensions");
+        }
     }
 }
 
@@ -5662,5 +5943,181 @@ mod lifecycle_tests {
         assert!(!should_auto_close_devtools(false, None, base + Duration::from_secs(300)));
         assert!(!should_auto_close_devtools(false, Some(base), base + Duration::from_secs(DEVTOOLS_GRACE_SECS - 1)));
         assert!(should_auto_close_devtools(false, Some(base), base + Duration::from_secs(DEVTOOLS_GRACE_SECS)));
+    }
+
+    #[test]
+    fn duplicate_url_guard_blocks_freezing_colliding_visible_or_exempt_tabs_and_web_panels() {
+        let base = Instant::now();
+        let after_tabs = base + Duration::from_secs(TAB_FREEZE_AFTER_SECS + 10);
+        let after_all = base + Duration::from_secs(WEB_PANEL_FREEZE_AFTER_SECS + 10);
+        let prefs = SitePrefsStore::default();
+        let never_hosts: Vec<String> = Vec::new();
+
+        // Active tab at https://docs.rs/iced#top collides with hidden tab at https://docs.rs/iced/
+        let mut active_tab = Tab::new(1, "https://docs.rs/iced#top");
+        active_tab.state = TabState::Active;
+        let dup_of_active = make_hidden_tab(2, "https://docs.rs/iced/", base);
+
+        // Split tab at https://rust-lang.org/ collides with hidden tab at https://rust-lang.org#learn
+        let mut split_tab = Tab::new(3, "https://rust-lang.org/");
+        split_tab.state = TabState::Idle;
+        let dup_of_split = make_hidden_tab(4, "https://rust-lang.org#learn", base);
+
+        // Audio-playing hidden tab collides with paused hidden tab on the same URL
+        let mut audio_tab = make_hidden_tab(5, "https://video.example/watch?v=1", base);
+        audio_tab.is_audio_playing = true;
+        let dup_of_audio = make_hidden_tab(6, "https://video.example/watch?v=1#t=42", base);
+
+        // Pinned exempt tab & keep_awake_session tab collide with ordinary hidden duplicates
+        let mut pinned_tab = make_hidden_tab(7, "https://pinned.example/board", base);
+        pinned_tab.is_pinned = true;
+        let dup_of_pinned = make_hidden_tab(8, "https://pinned.example/board/", base);
+
+        let mut keep_awake_tab = make_hidden_tab(9, "https://dash.example/live", base);
+        keep_awake_tab.keep_awake_session = true;
+        let dup_of_keep_awake = make_hidden_tab(10, "https://dash.example/live", base);
+
+        // Hidden tab colliding with a VISIBLE Web Panel and an AUDIO Web Panel
+        let dup_of_vis_wp = make_hidden_tab(11, "https://notes.example/pad/", base);
+        let dup_of_aud_wp = make_hidden_tab(12, "https://radio.example/stream", base);
+
+        // Hidden tab colliding with an open Glance overlay
+        let dup_of_glance = make_hidden_tab(13, "https://glance.example/article#sec", base);
+
+        // Sleeping tab sharing a URL has NO live CDP target, so it must NOT block freezing a live tab
+        let mut sleeping_dup = Tab::new(14, "https://sleeping-dup.example/page");
+        sleeping_dup.state = TabState::Sleeping;
+        let live_with_sleeping_dup = make_hidden_tab(15, "https://sleeping-dup.example/page/", base);
+
+        // Ordinary non-colliding hidden tab MUST freeze
+        let safe_tab = make_hidden_tab(16, "https://safe-to-freeze.example/post", base);
+
+        let tabs = vec![
+            active_tab,
+            dup_of_active,
+            split_tab,
+            dup_of_split,
+            audio_tab,
+            dup_of_audio,
+            pinned_tab,
+            dup_of_pinned,
+            keep_awake_tab,
+            dup_of_keep_awake,
+            dup_of_vis_wp,
+            dup_of_aud_wp,
+            dup_of_glance,
+            sleeping_dup,
+            live_with_sleeping_dup,
+            safe_tab,
+        ];
+
+        let web_panels = vec![
+            // Visible Web Panel -> blocks tab 11
+            WebPanelFreezeCandidate {
+                idx: 0,
+                url: "https://notes.example/pad",
+                fallback_url: None,
+                is_visible: true,
+                is_frozen: false,
+                is_audio_playing: false,
+                hidden_since: None,
+            },
+            // Audio-playing hidden Web Panel -> blocks tab 12
+            WebPanelFreezeCandidate {
+                idx: 1,
+                url: "https://radio.example/stream#live",
+                fallback_url: None,
+                is_visible: false,
+                is_frozen: false,
+                is_audio_playing: true,
+                hidden_since: Some(base),
+            },
+            // Hidden Web Panel (>120s) colliding with ACTIVE tab 1 -> MUST NOT freeze
+            WebPanelFreezeCandidate {
+                idx: 2,
+                url: "https://docs.rs/iced",
+                fallback_url: None,
+                is_visible: false,
+                is_frozen: false,
+                is_audio_playing: false,
+                hidden_since: Some(base),
+            },
+            // Hidden Web Panel (>120s) colliding with AUDIO tab 5 -> MUST NOT freeze
+            WebPanelFreezeCandidate {
+                idx: 3,
+                url: "https://video.example/watch?v=1/",
+                fallback_url: None,
+                is_visible: false,
+                is_frozen: false,
+                is_audio_playing: false,
+                hidden_since: Some(base),
+            },
+            // Hidden Web Panel (>120s) colliding with Glance -> MUST NOT freeze
+            WebPanelFreezeCandidate {
+                idx: 4,
+                url: "https://glance.example/article",
+                fallback_url: None,
+                is_visible: false,
+                is_frozen: false,
+                is_audio_playing: false,
+                hidden_since: Some(base),
+            },
+            // Unrelated hidden Web Panel (>120s) -> MUST freeze
+            WebPanelFreezeCandidate {
+                idx: 5,
+                url: "https://safe-panel.example/app",
+                fallback_url: None,
+                is_visible: false,
+                is_frozen: false,
+                is_audio_playing: false,
+                hidden_since: Some(base),
+            },
+        ];
+
+        let glance_url = Some("https://glance.example/article/");
+
+        let frozen_tab_ids: Vec<u64> = select_tabs_to_freeze(
+            &tabs,
+            Some(1),
+            Some(3),
+            true,
+            &never_hosts,
+            &prefs,
+            false,
+            after_tabs,
+            false,
+            &web_panels,
+            glance_url,
+        )
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+        assert_eq!(
+            frozen_tab_ids,
+            vec![15, 16],
+            "only the tab sharing a sleeping-tab URL and the unrelated tab should freeze"
+        );
+
+        let frozen_wp_idxs: Vec<usize> = select_web_panels_to_freeze(
+            &tabs,
+            Some(1),
+            Some(3),
+            true,
+            &never_hosts,
+            &prefs,
+            false,
+            after_all,
+            false,
+            &web_panels,
+            glance_url,
+        )
+        .into_iter()
+        .map(|(idx, _)| idx)
+        .collect();
+        assert_eq!(
+            frozen_wp_idxs,
+            vec![5],
+            "only the non-colliding hidden Web Panel should freeze"
+        );
     }
 }
