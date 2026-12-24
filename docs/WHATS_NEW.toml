@@ -11,3 +11,11 @@ summary = "Toggle in Eco Popover (with warning confirmation) or Settings → Mem
 [[new]]
 title = "Instant Multi-Window Sync"
 summary = "Turning Freeze Only Mode on or off applies immediately across all open Ixo windows without restarting."
+
+[[fixes]]
+title = "Consistent 1-Hour Sleep Countdown & Wake Indicator"
+summary = "Idle hibernation checks, tab wake-star brightness, and hover tooltips now accurately reflect the 1-hour sleep timer while Freeze Only Mode is enabled."
+
+[[fixes]]
+title = "Safe Unit Test Config Isolation"
+summary = "Guarded Config::save() under #[cfg(test)] so running unit tests never mutates local user configuration files."
