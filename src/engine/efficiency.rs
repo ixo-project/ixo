@@ -50,6 +50,10 @@ pub fn set_efficiency_mode(eco: bool) {
         return;
     };
     let saved = saved_guard.get_or_insert_with(HashMap::new);
+    if eco {
+        let active_pids: std::collections::HashSet<u32> = pids.iter().copied().collect();
+        saved.retain(|pid, _| active_pids.contains(pid));
+    }
     let state = PROCESS_POWER_THROTTLING_STATE {
         Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
         ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
@@ -571,6 +575,9 @@ fn update_cpu_percent(pid: u32, cur_ticks: u64, ticks_per_sec: f64, now: std::ti
 fn prune_cpu_samples(alive: &std::collections::HashSet<u32>) {
     if let Ok(mut guard) = cpu_samples_map().lock() {
         guard.retain(|pid, _| alive.contains(pid));
+        if guard.capacity() > 64 && guard.len().saturating_mul(4) < guard.capacity() {
+            guard.shrink_to_fit();
+        }
     }
 }
 
@@ -1316,6 +1323,26 @@ mod tests {
         assert!(terminate_child_process(self_pid).is_err());
         assert!(terminate_child_process(0).is_err());
         assert!(terminate_child_process(1).is_err());
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn prune_cpu_samples_evicts_dead_pids_and_keeps_active_pids() {
+        use std::collections::HashSet;
+        let now = std::time::Instant::now();
+        let live_pid = 999_991u32;
+        let dead_pid = 999_992u32;
+        {
+            let mut guard = cpu_samples_map().lock().unwrap();
+            guard.insert(live_pid, (10, now));
+            guard.insert(dead_pid, (20, now));
+        }
+        let mut active = HashSet::new();
+        active.insert(live_pid);
+        prune_cpu_samples(&active);
+        let guard = cpu_samples_map().lock().unwrap();
+        assert!(guard.contains_key(&live_pid));
+        assert!(!guard.contains_key(&dead_pid));
     }
 
     #[cfg(target_os = "linux")]

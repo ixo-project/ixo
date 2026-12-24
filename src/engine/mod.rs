@@ -6,7 +6,7 @@ mod screen_share;
 pub mod widevine;
 pub use cdp_mem::{
     close_cdp_target, normalize_target_url, reclaim_browser_memory, set_foreground_urls,
-    CdpTargetInfo,
+    set_tab_frozen_by_url, set_task_manager_open, CdpTargetInfo,
 };
 
 /// Live DevTools targets (pages, iframes, workers) in the `/json` shape.
@@ -419,6 +419,19 @@ impl FrameBuffer {
 
         self.generation = self.generation.wrapping_add(1);
         true
+    }
+
+    fn release(&mut self) {
+        self.bgra.clear();
+        self.bgra.shrink_to_fit();
+        self.accelerated = None;
+        self.width = 0;
+        self.height = 0;
+        self.dirty_y_min = 0;
+        self.dirty_y_max = 0;
+        self.dirty_rects.clear();
+        self.dirty_rects.shrink_to_fit();
+        self.full_dirty = true;
     }
 }
 
@@ -893,8 +906,7 @@ pub fn trigger_zero_copy_fallback(reason: &str, needs_recreate: bool) {
                 .open(&log_path)
                 .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
         }
-        FRAME_READY.store(true, Ordering::Release);
-        FRAME_WAKER.wake();
+        wake_ui_event_loop();
     }
 }
 
@@ -915,6 +927,13 @@ pub fn init_platform_env() {
     let zero_copy = is_zero_copy_gpu_enabled();
     let is_browser_process = !std::env::args_os()
         .any(|a| a.to_string_lossy().starts_with("--type="));
+    // Prefer the integrated / low-power GPU across all OSes & render modes (Linux Zero-Copy
+    // + Compat, Windows DX12 + GL, macOS) unless the user explicitly sets WGPU_POWER_PREF.
+    // Prevents iced_wgpu from waking discrete GPUs on hybrid laptops just to draw browser
+    // chrome, and keeps Linux DMA-BUF imports on the same iGPU as Chromium/Wayland.
+    if std::env::var_os("WGPU_POWER_PREF").is_none() {
+        std::env::set_var("WGPU_POWER_PREF", "low");
+    }
     #[cfg(target_os = "linux")]
     {
         if std::env::var_os("__NV_DISABLE_EXPLICIT_SYNC").is_none() {
@@ -946,11 +965,6 @@ pub fn init_platform_env() {
         if zero_copy {
             if std::env::var_os("WGPU_BACKEND").is_none() {
                 std::env::set_var("WGPU_BACKEND", "vulkan");
-            }
-            // Match Chromium/Wayland's primary iGPU on hybrid laptops (Intel/AMD + NVIDIA)
-            // so DMA-BUF modifiers and memory belong to the same physical GPU.
-            if std::env::var_os("WGPU_POWER_PREF").is_none() {
-                std::env::set_var("WGPU_POWER_PREF", "low");
             }
             // Workaround upstream CEF #4313 on AMD/Mesa Wayland (DCC modifier failure).
             if std::env::var_os("AMD_DEBUG").is_none() {
@@ -997,6 +1011,29 @@ fn current_time_hhmm() -> String {
     chrono::Local::now().format("%H:%M").to_string()
 }
 
+/// Verified, non-redundant Chromium `--disable-features` shared across all platforms.
+const BASE_DISABLED_FEATURES: &str = "BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations,FedCm,LiveCaption,LiveCaptionMultiLanguage,GlobalMediaControls,LensOverlay,TabOrganization,HistoryEmbeddings,ReadingList,ShoppingList,BrowsingTopics,Fledge,InterestGroupStorage,AttributionReportingCrossAppWeb,ConversionMeasurement,SharedStorageAPI,PrivateAggregationApi,PrivacySandboxAdsAPIsOverride,FencedFrames,SpeculationRulesPrefetchFuture,SpeculationRulesPointerHoverHeuristics,PreloadingHeuristicsMLModel";
+
+fn chromium_disabled_features(is_linux: bool, disable_vulkan: bool) -> String {
+    let mut out = String::with_capacity(BASE_DISABLED_FEATURES.len() + 72);
+    if is_linux {
+        out.push_str("VaapiVideoDecoder,VaapiVideoEncoder,VaapiIgnoreDriverChecks,");
+    }
+    out.push_str(BASE_DISABLED_FEATURES);
+    if is_linux && disable_vulkan {
+        out.push_str(",Vulkan");
+    }
+    out
+}
+
+fn chromium_enabled_features(is_linux: bool) -> &'static str {
+    if is_linux {
+        "AsyncDns,DnsOverHttps,OverlayScrollbar:mode/overlay,OverlayScrollbarFlashWhenMouseEnter,IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading,WebRTCPipeWireCapturer"
+    } else {
+        "AsyncDns,DnsOverHttps,OverlayScrollbar:mode/overlay,OverlayScrollbarFlashWhenMouseEnter,IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading"
+    }
+}
+
 wrap_app! {
     struct IxoCefApp;
 
@@ -1023,9 +1060,12 @@ wrap_app! {
                     // Promote nested overflow:auto/scroll containers (e.g. chat rooms over
                     // non-opaque backgrounds) to GPU-composited scroll layers even at 1.0x DPI,
                     // preventing Blink from falling back to slow main-thread repaint scrolling.
-                    cmd.append_switch(Some(&CefString::from(
-                        "enable-prefer-compositing-to-lcd-text",
-                    )));
+                    // Skipped only in Eco Mode to trim extra per-scroller layer memory.
+                    if !cfg.performance.eco_mode {
+                        cmd.append_switch(Some(&CefString::from(
+                            "enable-prefer-compositing-to-lcd-text",
+                        )));
+                    }
                     #[cfg(not(target_os = "linux"))]
                     cmd.append_switch(Some(&CefString::from("enable-zero-copy")));
                 }
@@ -1064,12 +1104,7 @@ wrap_app! {
                         disable_vulkan_feature = true;
                     }
                     cmd.append_switch(Some(&CefString::from("disable-accelerated-video-decode")));
-                    let mut linux_disabled = String::from(
-                        "VaapiVideoDecoder,VaapiVideoEncoder,VaapiIgnoreDriverChecks,BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations,FedCm,LiveCaption,LiveCaptionMultiLanguage,GlobalMediaControls,LensOverlay,TabOrganization,HistoryEmbeddings,ReadingList,ShoppingList,BrowsingTopics,Fledge,InterestGroupStorage,AttributionReportingCrossAppWeb,ConversionMeasurement,SharedStorageAPI,PrivateAggregationApi,PrivacySandboxAdsAPIsOverride",
-                    );
-                    if disable_vulkan_feature {
-                        linux_disabled.push_str(",Vulkan");
-                    }
+                    let linux_disabled = chromium_disabled_features(true, disable_vulkan_feature);
                     cmd.append_switch_with_value(
                         Some(&CefString::from("disable-features")),
                         Some(&CefString::from(linux_disabled.as_str())),
@@ -1077,11 +1112,10 @@ wrap_app! {
                 }
                 #[cfg(not(target_os = "linux"))]
                 {
+                    let disabled = chromium_disabled_features(false, false);
                     cmd.append_switch_with_value(
                         Some(&CefString::from("disable-features")),
-                        Some(&CefString::from(
-                            "BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations,FedCm,LiveCaption,LiveCaptionMultiLanguage,GlobalMediaControls,LensOverlay,TabOrganization,HistoryEmbeddings,ReadingList,ShoppingList,BrowsingTopics,Fledge,InterestGroupStorage,AttributionReportingCrossAppWeb,ConversionMeasurement,SharedStorageAPI,PrivateAggregationApi,PrivacySandboxAdsAPIsOverride",
-                        )),
+                        Some(&CefString::from(disabled.as_str())),
                     );
                 }
                 cmd.append_switch(Some(&CefString::from("process-per-site")));
@@ -1224,10 +1258,7 @@ wrap_app! {
                     Some(&CefString::from("blink-settings")),
                     Some(&CefString::from("overlayScrollbarsEnabled=true")),
                 );
-                #[cfg(target_os = "linux")]
-                let enabled_features = "AsyncDns,DnsOverHttps,OverlayScrollbar:mode/overlay,OverlayScrollbarFlashWhenMouseEnter,IntensiveWakeUpThrottling,WebRTCPipeWireCapturer";
-                #[cfg(not(target_os = "linux"))]
-                let enabled_features = "AsyncDns,DnsOverHttps,OverlayScrollbar:mode/overlay,OverlayScrollbarFlashWhenMouseEnter,IntensiveWakeUpThrottling";
+                let enabled_features = chromium_enabled_features(cfg!(target_os = "linux"));
                 cmd.append_switch_with_value(
                     Some(&CefString::from("enable-features")),
                     Some(&CefString::from(enabled_features)),
@@ -2164,6 +2195,34 @@ pub fn take_cef_paint_count() -> u64 {
     CEF_PAINT_COUNT.swap(0, Ordering::Relaxed)
 }
 
+/// Immediately wakes the Iced UI event loop (`frame_ready_stream`) so background engine
+/// events and single-instance IPC URL/focus signals are drained with <1ms latency even when
+/// the idle housekeeping timer runs at 1000ms+.
+#[inline]
+pub fn wake_ui_event_loop() {
+    FRAME_READY.store(true, Ordering::SeqCst);
+    FRAME_WAKER.wake();
+}
+
+#[derive(Clone)]
+struct EngineEventSender(mpsc::Sender<EngineEvent>);
+
+impl EngineEventSender {
+    #[inline]
+    fn send(&self, ev: EngineEvent) -> bool {
+        let ok = self.0.send(ev).is_ok();
+        if ok {
+            wake_ui_event_loop();
+        }
+        ok
+    }
+
+    #[inline]
+    fn clone_inner(&self) -> mpsc::Sender<EngineEvent> {
+        self.0.clone()
+    }
+}
+
 #[inline]
 fn notify_cef_frame_painted() {
     CEF_FRAME_GEN.fetch_add(1, Ordering::Release);
@@ -2173,15 +2232,14 @@ fn notify_cef_frame_painted() {
     // on every webpage frame. Once CefViewport goes idle, FAST_DRAW_UNTIL_MS expires first,
     // guaranteeing the next CEF paint wakes the event loop cleanly.
     if monotonic_ms() >= FAST_DRAW_UNTIL_MS.load(Ordering::Acquire) {
-        FRAME_READY.store(true, Ordering::Release);
-        FRAME_WAKER.wake();
+        wake_ui_event_loop();
     }
 }
 
 pub fn frame_ready_stream() -> impl iced::futures::Stream<Item = ()> {
     iced::futures::stream::poll_fn(|cx| {
         FRAME_WAKER.register(cx.waker());
-        if FRAME_READY.swap(false, Ordering::AcqRel) {
+        if FRAME_READY.swap(false, Ordering::SeqCst) {
             std::task::Poll::Ready(Some(()))
         } else {
             std::task::Poll::Pending
@@ -2520,7 +2578,7 @@ fn is_cef_paused(ui_id: u64) -> bool {
 wrap_display_handler! {
     struct IxoDisplayHandler {
         tab_id: u64,
-        tx: mpsc::Sender<EngineEvent>,
+        tx: EngineEventSender,
     }
 
     impl DisplayHandler {
@@ -2584,8 +2642,7 @@ wrap_display_handler! {
         ) -> c_int {
             let code = cef_cursor_to_code(*type_.as_ref());
             if WEB_CURSOR_KIND.swap(code, Ordering::Relaxed) != code {
-                FRAME_READY.store(true, Ordering::Release);
-                FRAME_WAKER.wake();
+                wake_ui_event_loop();
             }
             1
         }
@@ -2747,7 +2804,7 @@ wrap_display_handler! {
 
 wrap_download_handler! {
     struct IxoDownloadHandler {
-        tx: mpsc::Sender<EngineEvent>,
+        tx: EngineEventSender,
     }
 
     impl DownloadHandler {
@@ -2891,7 +2948,7 @@ wrap_download_handler! {
                                     dest,
                                     probe.total_bytes,
                                     started_at.clone(),
-                                    tx_c.clone(),
+                                    tx_c.clone_inner(),
                                 )
                                 .is_ok()
                                 {
@@ -3053,6 +3110,12 @@ static DEVTOOLS_REGS: OnceLock<Mutex<std::collections::HashMap<u64, SendRegistra
     OnceLock::new();
 
 static DEVTOOLS_MSG_ID: AtomicU64 = AtomicU64::new(1000);
+/// `Browser.setPermission` mutates Chromium's profile-wide `HostContentSettingsMap`, so the
+/// persisted site permissions only need to be synced once per process (live changes still sync
+/// immediately via `CefTabHandle::sync_site_permission`).
+static INITIAL_PERMS_SYNCED: AtomicBool = AtomicBool::new(false);
+/// Reserved synthetic `tab_id` used by the built-in F12 DevTools frontend (`devtools://`).
+const DEVTOOLS_FRONTEND_TAB_ID: u64 = u64::MAX - 1;
 
 fn dispatch_web_notification_payload(payload: &str) {
     #[derive(serde::Deserialize)]
@@ -3071,10 +3134,25 @@ fn dispatch_web_notification_payload(payload: &str) {
     }
 }
 
+// Phase 38.7 audit: Blink's `InspectorPageAgent` only attaches to `instrumenting_agents_`
+// (`AddInspectorPageAgent`, required for `DidClearDocumentOfWindowObject` to inject
+// `Page.addScriptToEvaluateOnNewDocument` scripts on subsequent & cross-process navigations)
+// while `Page.enable` is active, and CEF detaches the session (clearing those scripts) if
+// the observer `Registration` is dropped. Returning `1` (`true`) from `on_dev_tools_message`
+// short-circuits CEF's JSON parsing and `on_dev_tools_event`/`on_dev_tools_method_result`
+// dispatch so ignored CDP replies/events cost zero allocations on the UI thread.
 wrap_dev_tools_message_observer! {
     struct IxoDevToolsObserver;
 
-    impl DevToolsMessageObserver {}
+    impl DevToolsMessageObserver {
+        fn on_dev_tools_message(
+            &self,
+            _browser: Option<&mut Browser>,
+            _message: Option<&[u8]>,
+        ) -> c_int {
+            1
+        }
+    }
 }
 
 wrap_task! {
@@ -3156,6 +3234,11 @@ fn send_cdp_permission_sync(
 }
 
 fn install_early_document_scripts(tab_id: u64, host: &BrowserHost) {
+    // Keep the built-in F12 DevTools frontend (`devtools://`) completely untouched; it never
+    // needs web page shims or a recursive `Page.enable` observer attached to itself.
+    if tab_id == DEVTOOLS_FRONTEND_TAB_ID {
+        return;
+    }
     let mut observer = IxoDevToolsObserver::new();
     let Some(reg) = host.add_dev_tools_message_observer(Some(&mut observer)) else {
         return;
@@ -3187,12 +3270,15 @@ fn install_early_document_scripts(tab_id: u64, host: &BrowserHost) {
         host.send_dev_tools_message(Some(ss_msg.as_bytes()));
     }
     // Sync all persisted site permissions (mic, camera, notifications, location, clipboard)
-    // into Chromium's HostContentSettingsMap so navigator.permissions & getUserMedia stay in sync.
-    let store = SitePrefsStore::load();
-    for (site_host, pref) in &store.sites {
-        for (&kind, &state) in &pref.permissions {
-            if state != PermissionState::Ask {
-                send_cdp_permission_sync(host, site_host, kind, state);
+    // once into Chromium's profile-wide HostContentSettingsMap so navigator.permissions &
+    // getUserMedia stay in sync without re-sending N*M CDP commands on every new tab.
+    if !INITIAL_PERMS_SYNCED.swap(true, Ordering::AcqRel) {
+        let store = SitePrefsStore::load();
+        for (site_host, pref) in &store.sites {
+            for (&kind, &state) in &pref.permissions {
+                if state != PermissionState::Ask {
+                    send_cdp_permission_sync(host, site_host, kind, state);
+                }
             }
         }
     }
@@ -3235,11 +3321,11 @@ struct WebDragSession {
 struct WebDragState {
     active: AtomicBool,
     inner: Mutex<Option<WebDragSession>>,
-    tx: mpsc::Sender<EngineEvent>,
+    tx: EngineEventSender,
 }
 
 impl WebDragState {
-    fn new(tx: mpsc::Sender<EngineEvent>) -> Self {
+    fn new(tx: EngineEventSender) -> Self {
         Self {
             active: AtomicBool::new(false),
             inner: Mutex::new(None),
@@ -3419,8 +3505,7 @@ fn drive_web_drag_move(
                 send_host.0.drag_target_drag_leave();
             }
             if WEB_CURSOR_KIND.swap(10, Ordering::Relaxed) != 10 {
-                FRAME_READY.store(true, Ordering::Release);
-                FRAME_WAKER.wake();
+                wake_ui_event_loop();
             }
             return;
         }
@@ -3469,8 +3554,7 @@ fn finish_web_drag(
     }
     let _ = web_drag.tx.send(EngineEvent::WebDragEnded);
     WEB_CURSOR_KIND.store(0, Ordering::Relaxed);
-    FRAME_READY.store(true, Ordering::Release);
-    FRAME_WAKER.wake();
+    wake_ui_event_loop();
     let host_opt = browser
         .lock()
         .ok()
@@ -3786,8 +3870,7 @@ wrap_render_handler! {
             self.web_drag.active.store(true, Ordering::Release);
             let _ = self.web_drag.tx.send(EngineEvent::WebDragStarted(preview));
             WEB_CURSOR_KIND.store(5, Ordering::Relaxed);
-            FRAME_READY.store(true, Ordering::Release);
-            FRAME_WAKER.wake();
+            wake_ui_event_loop();
             if let Some(host) = browser.and_then(|b| b.host()) {
                 let send_host = SendBrowserHost(host);
                 let wd = self.web_drag.clone();
@@ -3833,8 +3916,7 @@ wrap_render_handler! {
             if self.web_drag.active.load(Ordering::Relaxed) {
                 let code = drag_op_to_cursor_code(op);
                 if WEB_CURSOR_KIND.swap(code, Ordering::Relaxed) != code {
-                    FRAME_READY.store(true, Ordering::Release);
-                    FRAME_WAKER.wake();
+                    wake_ui_event_loop();
                 }
             }
         }
@@ -3845,7 +3927,7 @@ wrap_life_span_handler! {
     struct IxoLifeSpanHandler {
         tab_id: u64,
         browser_slot: Arc<Mutex<Option<SendBrowser>>>,
-        tx: mpsc::Sender<EngineEvent>,
+        tx: EngineEventSender,
         is_popup: bool,
     }
 
@@ -3959,7 +4041,7 @@ wrap_life_span_handler! {
                     if let (Some(wi), Some(cl), Some(st)) = (window_info, client, settings) {
                         let tab_id = NEXT_POPUP_TAB_ID.fetch_add(1, Ordering::Relaxed);
                         let (w, h) = last_viewport_size();
-                        let parts = CefTabHandle::build(tab_id, w, h, self.tx.clone(), true);
+                        let parts = CefTabHandle::build(tab_id, w, h, self.tx.clone_inner(), true);
                         *wi = parts.window_info;
                         *st = parts.settings;
                         *cl = Some(parts.client);
@@ -4010,7 +4092,7 @@ wrap_string_visitor! {
     struct IconSourceVisitor {
         tab_id: u64,
         page_url: String,
-        tx: mpsc::Sender<EngineEvent>,
+        tx: EngineEventSender,
     }
 
     impl CefStringVisitor {
@@ -4032,7 +4114,7 @@ wrap_load_handler! {
     struct IxoLoadHandler {
         tab_id: u64,
         main_loading: Arc<AtomicBool>,
-        tx: mpsc::Sender<EngineEvent>,
+        tx: EngineEventSender,
     }
 
     impl LoadHandler {
@@ -4162,8 +4244,13 @@ wrap_load_handler! {
             if !(url.starts_with("http://") || url.starts_with("https://")) {
                 return;
             }
-            let mut icon_visitor = IconSourceVisitor::new(self.tab_id, url.clone(), self.tx.clone());
-            f.source(Some(&mut icon_visitor));
+            // Skip full-page HTML serialization when the host already has a valid cached
+            // favicon on disk (Chromium's `on_favicon_urlchange` still reports icon URLs).
+            if crate::ui::favicon_cache::cached_favicon_path(&url).is_none() {
+                let mut icon_visitor =
+                    IconSourceVisitor::new(self.tab_id, url.clone(), self.tx.clone());
+                f.source(Some(&mut icon_visitor));
+            }
             let observer_js = CefString::from(
                 r#"(function(){
                     if (!window.__ixoAudioHooked) {
@@ -4295,7 +4382,7 @@ wrap_load_handler! {
 wrap_resource_request_handler! {
     struct IxoResourceRequestHandler {
         tab_id: u64,
-        tx: mpsc::Sender<EngineEvent>,
+        tx: EngineEventSender,
     }
 
     impl ResourceRequestHandler {
@@ -4379,7 +4466,7 @@ wrap_request_handler! {
     struct IxoRequestHandler {
         tab_id: u64,
         resource_handler: ResourceRequestHandler,
-        tx: mpsc::Sender<EngineEvent>,
+        tx: EngineEventSender,
     }
 
     impl RequestHandler {
@@ -4527,7 +4614,7 @@ pub fn respond_site_permission(prompt_id: u64, allow: bool) {
 
 wrap_permission_handler! {
     struct IxoPermissionHandler {
-        tx: mpsc::Sender<EngineEvent>,
+        tx: EngineEventSender,
     }
 
     impl PermissionHandler {
@@ -4725,7 +4812,7 @@ wrap_permission_handler! {
 wrap_context_menu_handler! {
     struct IxoContextMenuHandler {
         tab_id: u64,
-        tx: mpsc::Sender<EngineEvent>,
+        tx: EngineEventSender,
     }
 
     impl ContextMenuHandler {
@@ -5460,6 +5547,7 @@ impl CefTabHandle {
         let size_slot = Arc::new(Mutex::new((init_w.max(320), init_h.max(240))));
         let frame = Arc::new(Mutex::new(FrameBuffer::default()));
         let frame_gen = Arc::new(AtomicU64::new(0));
+        let tx = EngineEventSender(tx);
         let web_drag = Arc::new(WebDragState::new(tx.clone()));
 
         #[cfg(target_os = "windows")]
@@ -5840,15 +5928,8 @@ impl CefTabHandle {
 
     pub fn release_frame_buffer(&self) {
         if let Ok(mut fb) = self.frame.lock() {
-            fb.bgra.clear();
-            fb.bgra.shrink_to_fit();
-            fb.width = 0;
-            fb.height = 0;
-            fb.dirty_y_min = 0;
-            fb.dirty_y_max = 0;
-            fb.dirty_rects.clear();
-            fb.dirty_rects.shrink_to_fit();
-            fb.full_dirty = true;
+            fb.accelerated = None;
+            fb.release();
         }
     }
 
@@ -5921,8 +6002,7 @@ impl CefTabHandle {
     pub fn close_now(&self) {
         if self.web_drag.active.swap(false, Ordering::AcqRel) {
             let _ = self.web_drag.tx.send(EngineEvent::WebDragEnded);
-            FRAME_READY.store(true, Ordering::Release);
-            FRAME_WAKER.wake();
+            wake_ui_event_loop();
         }
         if let Ok(mut g) = self.web_drag.inner.lock() {
             *g = None;
@@ -6030,5 +6110,93 @@ mod popup_tests {
         assert!(!wants_native_popup(popup, "a.example", "javascript:alert(1)"));
         assert!(is_sign_in_host("login.microsoftonline.com"));
         assert!(!is_sign_in_host("notgithub.com"));
+    }
+
+    #[test]
+    fn chromium_feature_flags_include_verified_perf_flags_and_exclude_rejected_ones() {
+        for is_linux in [false, true] {
+            let enabled = chromium_enabled_features(is_linux);
+            assert!(enabled.contains("IntensiveWakeUpThrottling"));
+            assert!(enabled.contains("QuickIntensiveWakeUpThrottlingAfterLoading"));
+
+            let disabled = chromium_disabled_features(is_linux, false);
+            for required in [
+                "FencedFrames",
+                "SpeculationRulesPrefetchFuture",
+                "SpeculationRulesPointerHoverHeuristics",
+                "PreloadingHeuristicsMLModel",
+            ] {
+                assert!(disabled.contains(required), "missing {required}");
+            }
+            for rejected in ["PaintHolding", "Spellcheck", "ScreenAI"] {
+                assert!(!disabled.contains(rejected), "unexpected {rejected}");
+            }
+        }
+        assert!(chromium_disabled_features(true, true).ends_with(",Vulkan"));
+        assert!(!chromium_disabled_features(true, false).contains("Vulkan"));
+    }
+
+    #[test]
+    fn frame_buffer_release_clears_cpu_and_accelerated_state() {
+        let mut fb = FrameBuffer {
+            width: 1920,
+            height: 1080,
+            bgra: vec![42u8; 64],
+            accelerated: None,
+            generation: 7,
+            edge_rgb: [0.1, 0.2, 0.3],
+            dirty_y_min: 10,
+            dirty_y_max: 200,
+            dirty_rects: vec![(0, 0, 100, 100)],
+            full_dirty: false,
+            skipped_blanks: 0,
+        };
+        #[cfg(target_os = "linux")]
+        {
+            fb.accelerated = Some(AcceleratedFrame {
+                planes: Vec::new(),
+                format: cef::sys::cef_color_type_t::CEF_COLOR_TYPE_BGRA_8888,
+                modifier: 0,
+                width: 1920,
+                height: 1080,
+            });
+        }
+        fb.release();
+        assert!(fb.bgra.is_empty());
+        assert!(fb.accelerated.is_none());
+        assert_eq!((fb.width, fb.height), (0, 0));
+        assert!(fb.dirty_rects.is_empty());
+        assert!(fb.full_dirty);
+    }
+
+    #[test]
+    fn wake_ui_event_loop_wakes_frame_ready_stream() {
+        use iced::futures::Stream;
+        use std::sync::atomic::AtomicUsize;
+        use std::task::{Context, Poll, Wake, Waker};
+
+        struct CountingWaker(AtomicUsize);
+        impl Wake for CountingWaker {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+            fn wake_by_ref(self: &Arc<Self>) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let counter = Arc::new(CountingWaker(AtomicUsize::new(0)));
+        let waker = Waker::from(counter.clone());
+        let mut cx = Context::from_waker(&waker);
+        let stream = frame_ready_stream();
+        let mut stream = std::pin::pin!(stream);
+
+        // Drain any pre-existing wake flag from parallel tests and register our waker.
+        let _ = stream.as_mut().poll_next(&mut cx);
+        let before = counter.0.load(Ordering::SeqCst);
+
+        wake_ui_event_loop();
+        assert!(counter.0.load(Ordering::SeqCst) > before);
+        assert_eq!(stream.as_mut().poll_next(&mut cx), Poll::Ready(Some(())));
     }
 }

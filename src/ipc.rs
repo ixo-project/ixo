@@ -108,7 +108,7 @@ fn read_forwarded_target<R: Read>(source: R) -> Option<String> {
 /// it gets this, so a hung or half-closed Ixo, or another program that now holds a stale port,
 /// can no longer swallow the launch.
 const IPC_ACK: &[u8] = b"ixo-ok\n";
-/// How long a running window has to answer (its UI drains forwarded URLs every 100 ms).
+/// How long a running window has to answer (its UI wakes immediately via `wake_ui_event_loop`).
 const IPC_ACK_TIMEOUT: Duration = Duration::from_millis(2500);
 
 /// Reads the running instance's answer after a URL was sent.
@@ -222,6 +222,7 @@ fn serve_one<S: Read + Write>(mut stream: S, tx: &mpsc::Sender<Forwarded>) {
     if tx.send(Forwarded { target, ack }).is_err() {
         return;
     }
+    crate::engine::wake_ui_event_loop();
     if taken.recv_timeout(IPC_ACK_TIMEOUT).is_ok() {
         let _ = stream.write_all(IPC_ACK);
         let _ = stream.flush();

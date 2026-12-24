@@ -28,6 +28,8 @@ use serde_json::{json, Value};
 /// Largest single message accepted from Chromium or the DevTools frontend (DOM snapshots and
 /// heap chunks can be large, but anything beyond this is treated as a broken stream).
 const MAX_MESSAGE_BYTES: usize = 256 << 20;
+const PIPE_BUF_BASE_CAP: usize = 64 * 1024;
+const PIPE_BUF_SHRINK_THRESHOLD: usize = 256 * 1024;
 
 struct Pipe {
     writer: Mutex<File>,
@@ -137,9 +139,32 @@ pub fn start() {
         .spawn(move || reader_loop(reader));
 }
 
+/// Parses NUL-delimited JSON messages directly from `buf` without cloning each message into
+/// a second `Vec<u8>`, then shrinks oversized capacity once drained so heavy DevTools
+/// payloads (DOM/heap/network dumps) never stay pinned in RAM for the rest of the session.
+fn drain_nul_messages(buf: &mut Vec<u8>, mut on_msg: impl FnMut(Value)) {
+    let mut start = 0;
+    while let Some(rel) = buf[start..].iter().position(|&b| b == 0) {
+        let end = start + rel;
+        if let Ok(value) = serde_json::from_slice::<Value>(&buf[start..end]) {
+            on_msg(value);
+        }
+        start = end + 1;
+    }
+    if start > 0 {
+        buf.drain(..start);
+    }
+    if buf.len() > MAX_MESSAGE_BYTES {
+        buf.clear();
+    }
+    if buf.is_empty() && buf.capacity() > PIPE_BUF_SHRINK_THRESHOLD {
+        buf.shrink_to(PIPE_BUF_BASE_CAP);
+    }
+}
+
 fn reader_loop(mut reader: File) {
-    let mut buf: Vec<u8> = Vec::with_capacity(64 * 1024);
-    let mut chunk = vec![0u8; 64 * 1024];
+    let mut buf: Vec<u8> = Vec::with_capacity(PIPE_BUF_BASE_CAP);
+    let mut chunk = vec![0u8; PIPE_BUF_BASE_CAP];
     loop {
         let n = match reader.read(&mut chunk) {
             Ok(0) => {
@@ -154,15 +179,7 @@ fn reader_loop(mut reader: File) {
             }
         };
         buf.extend_from_slice(&chunk[..n]);
-        while let Some(pos) = buf.iter().position(|&b| b == 0) {
-            let msg: Vec<u8> = buf.drain(..=pos).collect();
-            if let Ok(value) = serde_json::from_slice::<Value>(&msg[..msg.len() - 1]) {
-                dispatch(value);
-            }
-        }
-        if buf.len() > MAX_MESSAGE_BYTES {
-            buf.clear();
-        }
+        drain_nul_messages(&mut buf, dispatch);
     }
     ALIVE.store(false, Ordering::Relaxed);
     if let Some(pipe) = PIPE.get() {
@@ -853,5 +870,46 @@ mod tests {
         let b = random_token();
         assert_eq!(a.len(), 32);
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn drain_nul_messages_parses_in_place_preserves_tail_and_shrinks_large_buffers() {
+        let mut buf = Vec::with_capacity(PIPE_BUF_BASE_CAP);
+        buf.extend_from_slice(br#"{"id":1}"#);
+        buf.push(0);
+        buf.extend_from_slice(b"not-json");
+        buf.push(0);
+        buf.extend_from_slice(br#"{"id":2}"#);
+        buf.push(0);
+        buf.extend_from_slice(br#"{"id":3"#);
+
+        let mut received = Vec::new();
+        drain_nul_messages(&mut buf, |v| received.push(v));
+        assert_eq!(received, vec![json!({ "id": 1 }), json!({ "id": 2 })]);
+        assert_eq!(buf, br#"{"id":3"#);
+
+        buf.extend_from_slice(b"}\0");
+        drain_nul_messages(&mut buf, |v| received.push(v));
+        assert_eq!(received.len(), 3);
+        assert_eq!(received[2], json!({ "id": 3 }));
+        assert!(buf.is_empty());
+
+        // Large DevTools payload (>256 KiB) must parse zero-copy and shrink buffer capacity back.
+        let big_str = "x".repeat(400 * 1024);
+        let big_payload = format!("{{\"id\":99,\"blob\":\"{big_str}\"}}\0");
+        buf.extend_from_slice(big_payload.as_bytes());
+        assert!(buf.capacity() > PIPE_BUF_SHRINK_THRESHOLD);
+
+        let mut big_seen = 0u64;
+        drain_nul_messages(&mut buf, |v| {
+            big_seen = v.get("id").and_then(|id| id.as_u64()).unwrap_or(0);
+        });
+        assert_eq!(big_seen, 99);
+        assert!(buf.is_empty());
+        assert!(
+            buf.capacity() <= PIPE_BUF_SHRINK_THRESHOLD,
+            "expected capacity to shrink back toward 64 KiB, got {}",
+            buf.capacity()
+        );
     }
 }
