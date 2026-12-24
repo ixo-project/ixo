@@ -1,6 +1,7 @@
 use crate::ipc::{CurlDoh, NoConsole};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -9,6 +10,23 @@ use iced::widget::image;
 static IN_FLIGHT: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static FAILED_HOSTS: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
 const NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(600);
+pub const MAX_FAVICON_HANDLES: usize = 128;
+
+fn prune_failed_hosts_map(failed: &mut HashMap<String, Instant>, now: Instant) {
+    failed.retain(|_, at| now.saturating_duration_since(*at) < NEGATIVE_CACHE_TTL);
+    if failed.capacity() > 64 && failed.len().saturating_mul(4) < failed.capacity() {
+        failed.shrink_to_fit();
+    }
+}
+
+/// Removes expired (>10m) negative-cache entries so `FAILED_HOSTS` never grows unbounded.
+pub fn prune_failed_hosts() {
+    if let Some(m) = FAILED_HOSTS.get() {
+        if let Ok(mut failed) = m.lock() {
+            prune_failed_hosts_map(&mut failed, Instant::now());
+        }
+    }
+}
 
 pub fn extract_host(url: &str) -> Option<String> {
     let trimmed = url.trim();
@@ -28,9 +46,8 @@ pub fn extract_host(url: &str) -> Option<String> {
     }
 }
 
-fn cache_path_for_host(host: &str) -> PathBuf {
+fn cache_path_for_host_readonly(host: &str) -> PathBuf {
     let dir = crate::storage::data_dir().join("favicons");
-    let _ = std::fs::create_dir_all(&dir);
     let safe: String = host
         .chars()
         .map(|c| {
@@ -48,6 +65,14 @@ fn cache_path_for_host(host: &str) -> PathBuf {
         return dir.join("duckduckgo.com_transparent.png");
     }
     dir.join(format!("{}.png", safe))
+}
+
+fn cache_path_for_host(host: &str) -> PathBuf {
+    let path = cache_path_for_host_readonly(host);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    path
 }
 
 pub fn is_valid_raster_image(bytes: &[u8]) -> bool {
@@ -75,7 +100,7 @@ pub fn is_valid_raster_image(bytes: &[u8]) -> bool {
 
 pub fn cached_favicon_path(url: &str) -> Option<PathBuf> {
     let host = extract_host(url)?;
-    let p = cache_path_for_host(&host);
+    let p = cache_path_for_host_readonly(&host);
     if p.exists() {
         if let Ok(bytes) = std::fs::read(&p) {
             if is_valid_raster_image(&bytes) {
@@ -87,9 +112,16 @@ pub fn cached_favicon_path(url: &str) -> Option<PathBuf> {
     None
 }
 
+struct CachedFavicon {
+    sig: u64,
+    handle: image::Handle,
+    last_used: AtomicU64,
+}
+
 #[derive(Default)]
 pub struct FaviconCache {
-    handles: HashMap<String, (u64, image::Handle)>,
+    handles: HashMap<String, CachedFavicon>,
+    access_clock: AtomicU64,
 }
 
 fn file_signature(path: &std::path::Path) -> Option<u64> {
@@ -318,6 +350,59 @@ fn decode_data_image_url(data_url: &str) -> Option<Vec<u8>> {
 }
 
 impl FaviconCache {
+    fn next_tick(&self) -> u64 {
+        self.access_clock.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+    }
+
+    fn insert_handle(&mut self, host: String, sig: u64, handle: image::Handle) {
+        let tick = self.next_tick();
+        self.handles.insert(
+            host,
+            CachedFavicon {
+                sig,
+                handle,
+                last_used: AtomicU64::new(tick),
+            },
+        );
+        // Hard safety ceiling so handles can never grow unbounded even between explicit prunes.
+        if self.handles.len() > MAX_FAVICON_HANDLES * 2 {
+            let empty = HashSet::new();
+            self.prune_handles_to(MAX_FAVICON_HANDLES * 2, &empty);
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.handles.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.handles.is_empty()
+    }
+
+    /// Evicts least-recently-used handles above `MAX_FAVICON_HANDLES` (128), while strictly
+    /// preserving any host present in `keep_hosts` (active tabs, bookmarks toolbar, shortcuts).
+    pub fn prune_handles(&mut self, keep_hosts: &HashSet<String>) {
+        self.prune_handles_to(MAX_FAVICON_HANDLES, keep_hosts);
+        prune_failed_hosts();
+    }
+
+    fn prune_handles_to(&mut self, max_entries: usize, keep_hosts: &HashSet<String>) {
+        if self.handles.len() <= max_entries {
+            return;
+        }
+        let excess = self.handles.len() - max_entries;
+        let mut evictable: Vec<(u64, String)> = self
+            .handles
+            .iter()
+            .filter(|(host, _)| !keep_hosts.contains(host.as_str()))
+            .map(|(host, entry)| (entry.last_used.load(Ordering::Relaxed), host.clone()))
+            .collect();
+        evictable.sort_by_key(|(used, _)| *used);
+        for (_, host) in evictable.into_iter().take(excess) {
+            self.handles.remove(&host);
+        }
+    }
+
     pub fn has_handle(&self, url: &str) -> bool {
         let Some(host) = extract_host(url) else {
             return false;
@@ -327,30 +412,34 @@ impl FaviconCache {
 
     pub fn get_cached_handle(&self, url: &str) -> Option<image::Handle> {
         let host = extract_host(url)?;
-        self.handles.get(&host).map(|(_, h)| h.clone())
+        let entry = self.handles.get(&host)?;
+        entry.last_used.store(self.next_tick(), Ordering::Relaxed);
+        Some(entry.handle.clone())
     }
 
     pub fn get_or_fetch(&mut self, url: &str) -> Option<image::Handle> {
         let host = extract_host(url)?;
         if host == "duckduckgo.com" || host.ends_with(".duckduckgo.com") {
-            if let Some((_, h)) = self.handles.get(&host) {
-                return Some(h.clone());
+            if let Some(entry) = self.handles.get(&host) {
+                entry.last_used.store(self.next_tick(), Ordering::Relaxed);
+                return Some(entry.handle.clone());
             }
             let handle = crate::ui::icons::icon_handle(crate::ui::icons::ENGINE_DUCKDUCKGO, 24);
-            self.handles.insert(host, (1, handle.clone()));
+            self.insert_handle(host, 1, handle.clone());
             return Some(handle);
         }
-        let path = cache_path_for_host(&host);
+        let path = cache_path_for_host_readonly(&host);
         if let Some(sig) = file_signature(&path) {
-            if let Some((cached_sig, h)) = self.handles.get(&host) {
-                if *cached_sig == sig {
-                    return Some(h.clone());
+            if let Some(entry) = self.handles.get(&host) {
+                if entry.sig == sig {
+                    entry.last_used.store(self.next_tick(), Ordering::Relaxed);
+                    return Some(entry.handle.clone());
                 }
             }
             if let Ok(bytes) = std::fs::read(&path) {
                 if is_valid_raster_image(&bytes) {
                     let handle = image::Handle::from_bytes(bytes);
-                    self.handles.insert(host, (sig, handle.clone()));
+                    self.insert_handle(host, sig, handle.clone());
                     return Some(handle);
                 } else {
                     let _ = std::fs::remove_file(&path);
@@ -362,9 +451,33 @@ impl FaviconCache {
     }
 
     pub fn cache_from_url(&mut self, page_url: &str, icon_url: &str) {
+        self.cache_from_url_with_force(page_url, icon_url, false);
+    }
+
+    pub fn cache_from_url_with_force(&mut self, page_url: &str, icon_url: &str, force: bool) {
         if let Some(host) = extract_host(page_url) {
             if host == "duckduckgo.com" || host.ends_with(".duckduckgo.com") {
                 return;
+            }
+            if !force {
+                // If we already hold a valid handle in memory for this host, keep it and skip curl.
+                if let Some(entry) = self.handles.get(&host) {
+                    entry.last_used.store(self.next_tick(), Ordering::Relaxed);
+                    return;
+                }
+                // If a valid raster icon is already cached on disk for this host, load it instead
+                // of clearing the cache and spawning curl on every navigation.
+                let path = cache_path_for_host_readonly(&host);
+                if let Some(sig) = file_signature(&path) {
+                    if let Ok(bytes) = std::fs::read(&path) {
+                        if is_valid_raster_image(&bytes) {
+                            self.insert_handle(host, sig, image::Handle::from_bytes(bytes));
+                            return;
+                        } else {
+                            let _ = std::fs::remove_file(&path);
+                        }
+                    }
+                }
             }
             // Evict any previous fallback handle and clear negative cache so the real favicon wins.
             self.handles.remove(&host);
@@ -380,8 +493,7 @@ impl FaviconCache {
                         let _ = std::fs::rename(&tmp, &dest);
                     }
                     let sig = file_signature(&dest).unwrap_or(1);
-                    self.handles
-                        .insert(host, (sig, image::Handle::from_bytes(valid_bytes)));
+                    self.insert_handle(host, sig, image::Handle::from_bytes(valid_bytes));
                 }
                 return;
             }
@@ -393,18 +505,19 @@ impl FaviconCache {
         let Some(host) = extract_host(url) else {
             return;
         };
-        let path = cache_path_for_host(&host);
+        let path = cache_path_for_host_readonly(&host);
         let Some(sig) = file_signature(&path) else {
             return;
         };
-        if let Some((cached_sig, _)) = self.handles.get(&host) {
-            if *cached_sig == sig {
+        if let Some(entry) = self.handles.get(&host) {
+            if entry.sig == sig {
+                entry.last_used.store(self.next_tick(), Ordering::Relaxed);
                 return;
             }
         }
         if let Ok(bytes) = std::fs::read(&path) {
             if is_valid_raster_image(&bytes) {
-                self.handles.insert(host, (sig, image::Handle::from_bytes(bytes)));
+                self.insert_handle(host, sig, image::Handle::from_bytes(bytes));
             }
         }
     }
@@ -524,7 +637,11 @@ impl FaviconCache {
 
             if !saved {
                 if let Ok(mut failed) = FAILED_HOSTS.get_or_init(|| Mutex::new(HashMap::new())).lock() {
-                    failed.insert(flight_key.clone(), Instant::now());
+                    let now = Instant::now();
+                    if failed.len() >= 32 {
+                        prune_failed_hosts_map(&mut failed, now);
+                    }
+                    failed.insert(flight_key.clone(), now);
                 }
             }
             if let Some(m) = IN_FLIGHT.get() {
@@ -599,5 +716,83 @@ mod tests {
         let decoded = ::image::load_from_memory(&png).unwrap().to_rgba8();
         assert_eq!(decoded.get_pixel(0, 0).0[3], 0);
         assert_eq!(decoded.get_pixel(1, 0).0, [0xff, 0x00, 0x00, 0xff]);
+    }
+
+    #[test]
+    fn prune_handles_caps_to_128_mru_and_preserves_keep_hosts() {
+        let mut cache = FaviconCache::default();
+        let dummy = image::Handle::from_rgba(1, 1, vec![255, 0, 0, 255]);
+        for i in 0..160 {
+            cache.insert_handle(format!("site-{i}.example"), i as u64 + 1, dummy.clone());
+        }
+        assert_eq!(cache.len(), 160);
+
+        // Touch oldest non-kept host `site-5.example` so it becomes MRU.
+        assert!(cache.get_cached_handle("https://site-5.example/").is_some());
+
+        // Pin three of the oldest untouched hosts in keep_hosts.
+        let keep: HashSet<String> = [
+            "site-0.example".to_string(),
+            "site-1.example".to_string(),
+            "site-2.example".to_string(),
+        ]
+        .into_iter()
+        .collect();
+
+        cache.prune_handles(&keep);
+        assert_eq!(cache.len(), MAX_FAVICON_HANDLES);
+
+        // Kept hosts survive despite being oldest.
+        for h in &keep {
+            assert!(
+                cache.has_handle(&format!("https://{h}/")),
+                "kept host {h} must not be evicted"
+            );
+        }
+        // MRU-touched host survives.
+        assert!(cache.has_handle("https://site-5.example/"));
+        // Most recently inserted host survives.
+        assert!(cache.has_handle("https://site-159.example/"));
+        // Untouched, unkept old hosts were evicted.
+        assert!(!cache.has_handle("https://site-3.example/"));
+        assert!(!cache.has_handle("https://site-4.example/"));
+    }
+
+    #[test]
+    fn cache_from_url_keeps_existing_cached_handle_without_refetch() {
+        let mut cache = FaviconCache::default();
+        let dummy = image::Handle::from_rgba(1, 1, vec![0, 255, 0, 255]);
+        cache.insert_handle("already-cached.example".to_string(), 42, dummy);
+
+        // Should NOT evict the cached handle or spawn a re-download when not forced.
+        cache.cache_from_url(
+            "https://already-cached.example/article",
+            "https://already-cached.example/favicon.ico",
+        );
+        assert!(cache.has_handle("https://already-cached.example/"));
+        assert_eq!(cache.handles.get("already-cached.example").unwrap().sig, 42);
+    }
+
+    #[test]
+    fn prune_failed_hosts_removes_expired_entries_only() {
+        let mut failed = HashMap::new();
+        let now = Instant::now();
+        let expired = now.checked_sub(NEGATIVE_CACHE_TTL + Duration::from_secs(5));
+        let fresh = now.checked_sub(Duration::from_secs(30)).unwrap_or(now);
+        failed.insert("fresh.example".to_string(), fresh);
+        if let Some(exp) = expired {
+            failed.insert("expired.example".to_string(), exp);
+            prune_failed_hosts_map(&mut failed, now);
+            assert!(!failed.contains_key("expired.example"));
+            assert!(failed.contains_key("fresh.example"));
+        } else {
+            // Fallback for environments with very small system uptime: advance `now` forward.
+            failed.insert("expired.example".to_string(), now);
+            let future = now + NEGATIVE_CACHE_TTL + Duration::from_secs(5);
+            failed.insert("fresh.example".to_string(), future - Duration::from_secs(30));
+            prune_failed_hosts_map(&mut failed, future);
+            assert!(!failed.contains_key("expired.example"));
+            assert!(failed.contains_key("fresh.example"));
+        }
     }
 }

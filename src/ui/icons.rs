@@ -174,13 +174,25 @@ fn parse_hex_rgb(hex: &str) -> Option<(u8, u8, u8)> {
 /// is `None`, which double-premultiplies antialiased edges (dark halo + jagged strokes).
 /// Pre-rasterizing once into `image::Handle::from_rgba` gives true straight alpha
 /// and GPU `FilterMethod::Linear` downsampling from 2x -> 1x (4x supersampled AA).
+const FNV1A_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
+const FNV1A_PRIME: u64 = 0x100000001b3;
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash = FNV1A_OFFSET_BASIS;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(FNV1A_PRIME);
+    }
+    hash
+}
+
 fn icon_cache() -> &'static std::sync::Mutex<
-    std::collections::HashMap<(String, Option<(u8, u8, u8)>, u32), iced::widget::image::Handle>,
+    std::collections::HashMap<(u64, Option<(u8, u8, u8)>, u32), iced::widget::image::Handle>,
 > {
     static CACHE: std::sync::OnceLock<
         std::sync::Mutex<
             std::collections::HashMap<
-                (String, Option<(u8, u8, u8)>, u32),
+                (u64, Option<(u8, u8, u8)>, u32),
                 iced::widget::image::Handle,
             >,
         >,
@@ -188,12 +200,21 @@ fn icon_cache() -> &'static std::sync::Mutex<
     CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
+/// Evicts all rasterized icon handles (called on theme/accent changes so stale
+/// light/dark or workspace-accent variants don't accumulate across long sessions).
+pub fn clear_icon_cache() {
+    if let Ok(mut guard) = icon_cache().lock() {
+        guard.clear();
+        guard.shrink_to_fit();
+    }
+}
+
 fn rasterize_svg_to_image(
     svg_src: &str,
     display_px: u32,
     mono_rgb: Option<(u8, u8, u8)>,
 ) -> iced::widget::image::Handle {
-    let key = (svg_src.to_string(), mono_rgb, display_px);
+    let key = (fnv1a_64(svg_src.as_bytes()), mono_rgb, display_px);
     if let Ok(guard) = icon_cache().lock() {
         if let Some(cached) = guard.get(&key) {
             return cached.clone();
@@ -378,6 +399,27 @@ mod tests {
                 pixmap.data().chunks_exact(4).any(|px| px[3] > 0),
                 "SVG icon rendered blank"
             );
+        }
+    }
+
+    #[test]
+    fn test_icon_cache_hash_key_and_clear() {
+        assert_eq!(fnv1a_64(ICON_SIDEBAR.as_bytes()), fnv1a_64(ICON_SIDEBAR.as_bytes()));
+        assert_ne!(fnv1a_64(ICON_SIDEBAR.as_bytes()), fnv1a_64(ICON_BACK.as_bytes()));
+
+        clear_icon_cache();
+        let _h1 = icon_handle(ICON_SIDEBAR, 16);
+        let _h2 = icon_handle_colored(ICON_BACK, "#f97316", 16);
+        // Repeated lookup hits the exact same compact hash key without duplicating entries.
+        let _h3 = icon_handle(ICON_SIDEBAR, 16);
+        {
+            let guard = icon_cache().lock().unwrap();
+            assert_eq!(guard.len(), 2);
+        }
+        clear_icon_cache();
+        {
+            let guard = icon_cache().lock().unwrap();
+            assert!(guard.is_empty());
         }
     }
 }

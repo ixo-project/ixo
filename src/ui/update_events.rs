@@ -65,45 +65,85 @@ impl IxoApp {
                 self.tick_sidebar_anim();
                 self.tick_workspace_slide();
 
-                // Run favicon/heap housekeeping on a wall-clock timer (every 4s, never during active
-                // scroll/input bursts) instead of frame-count modulo, which fired 1.6x/sec at 144Hz.
-                if self.last_favicon_poll.elapsed().as_secs() >= 4
+                // Debounced session persistence: flush 3s after the last session mutation.
+                if self
+                    .session_dirty_since
+                    .is_some_and(|t| t.elapsed().as_secs() >= crate::ui::app::SESSION_SAVE_DEBOUNCE_SECS)
+                {
+                    self.flush_session_save();
+                }
+
+                // Auto-close hidden DevTools after the 180s grace window to free renderer RAM.
+                self.maybe_auto_close_hidden_devtools(Instant::now());
+
+                // Pick up the newest completed off-thread process-tree memory sample.
+                let sampled = crate::engine::latest_process_tree_memory_bytes();
+                if sampled > 0 {
+                    self.cached_process_ram_bytes = sampled;
+                }
+
+                // Poll /proc memory every 4s ONLY while Eco popover or Task Manager is open;
+                // back off to every 30s when closed (still fresh for the 60-90s auto-reclaim check).
+                let mem_monitor_open = self.eco_popover_open
+                    || self.task_mgr_open
+                    || self
+                        .tabs
+                        .active_tab()
+                        .is_some_and(|t| t.url == "ixo://task-manager");
+                let mem_poll_secs: u64 = if mem_monitor_open { 4 } else { 30 };
+                if self.last_mem_poll.elapsed().as_secs() >= mem_poll_secs
                     && self.last_activity_at.elapsed().as_millis() >= 600
                 {
-                    self.last_favicon_poll = Instant::now();
-                    // Measured off the UI thread; use the newest finished sample.
-                    let sampled = crate::engine::latest_process_tree_memory_bytes();
-                    if sampled > 0 {
-                        self.cached_process_ram_bytes = sampled;
-                    }
+                    self.last_mem_poll = Instant::now();
                     crate::engine::request_process_tree_memory_refresh();
                     for tab in self.tabs.tabs.iter_mut() {
                         tab.mem_bytes = crate::engine::tab_js_heap(&tab.url);
                     }
-                    let urls: Vec<String> = self.tabs.tabs.iter().map(|t| t.url.clone()).collect();
-                    for u in urls {
-                        self.favicons.reload_if_cached(&u);
-                    }
-                    let extra: Vec<String> = self
-                        .config
-                        .shortcuts
+                }
+
+                // Run favicon housekeeping every 4s (never during active scroll/input bursts),
+                // touching disk ONLY for tabs/shortcuts/bookmarks missing an in-memory handle.
+                if self.last_favicon_poll.elapsed().as_secs() >= 4
+                    && self.last_activity_at.elapsed().as_millis() >= 600
+                {
+                    self.last_favicon_poll = Instant::now();
+                    let missing: Vec<String> = self
+                        .tabs
+                        .tabs
                         .iter()
-                        .map(|s| s.url.clone())
+                        .map(|t| t.url.as_str())
+                        .chain(self.config.shortcuts.iter().map(|s| s.url.as_str()))
                         .chain(
                             self.config
                                 .search
                                 .engines
                                 .iter()
-                                .map(|e| e.url_template.clone()),
+                                .map(|e| e.url_template.as_str()),
+                        )
+                        .chain(self.config.web_panels.iter().map(|w| w.url.as_str()))
+                        .chain(
+                            self.bookmarks
+                                .entries
+                                .iter()
+                                .filter(|b| b.folder == "Bookmarks Toolbar" && !b.is_separator())
+                                .map(|b| b.url.as_str()),
                         )
                         .filter(|u| !self.favicons.has_handle(u))
+                        .map(str::to_string)
                         .collect();
-                    for u in extra {
+                    for u in missing {
                         self.favicons.reload_if_cached(&u);
+                    }
+                    if self.favicons.len() > crate::ui::favicon_cache::MAX_FAVICON_HANDLES {
+                        self.prune_favicon_handles();
                     }
                 }
                 if self.last_idle_hibernate_check.elapsed().as_secs() >= 15 {
                     self.last_idle_hibernate_check = Instant::now();
+                    // Stage 1: Freeze eligible hidden tabs (>=75s) & Web Panels (>=120s) with 0 reload.
+                    self.freeze_eligible_background_tabs();
+                    self.freeze_eligible_web_panels();
+                    // Stage 2: Put long-idle tabs to sleep (0 MB RAM).
                     let eco = self.effective_eco_mode();
                     let mins = if eco {
                         if self.config.performance.hibernate_after_minutes == 0 {
@@ -121,9 +161,7 @@ impl IxoApp {
                             self.config.performance.keep_audio_awake,
                             self.config.performance.keep_pinned_awake,
                         );
-                        if !hibernated.is_empty() {
-                            crate::ui::app::trim_process_heap();
-                        }
+                        self.handle_hibernated_tabs(&hibernated);
                     }
                 }
                 if let Some(started) = self.whats_new_anim {
@@ -133,6 +171,7 @@ impl IxoApp {
                 }
                 if self.last_battery_check.elapsed().as_secs() >= 30 {
                     self.last_battery_check = Instant::now();
+                    crate::ui::favicon_cache::prune_failed_hosts();
                     let batt = crate::engine::is_on_battery_power();
                     if batt != self.on_battery {
                         self.on_battery = batt;
@@ -176,6 +215,19 @@ impl IxoApp {
                             });
                     }
                 }
+                // Promptly reclaim RAM ~8s after minimizing (debounced to at most once every 30s)
+                // so switching away to heavy apps or games frees memory quickly.
+                if self.window_minimized
+                    && !self.minimized_reclaim_triggered
+                    && self
+                        .minimized_since
+                        .is_some_and(|t| t.elapsed().as_secs() >= 8)
+                    && self.last_auto_reclaim.elapsed().as_secs() >= 30
+                {
+                    self.minimized_reclaim_triggered = true;
+                    self.spawn_background_memory_reclaim(true);
+                }
+
                 // Automatic, notification-safe memory reclaim: gently flushes stale decoded
                 // image/GPU caches & compacts background V8 heaps during idle moments so heavy
                 // SPAs stay lean without manual "Free RAM Now" clicks and without disconnecting
@@ -313,7 +365,7 @@ impl IxoApp {
                     } else {
                         self.downloads.save();
                     }
-                    self.save_session();
+                    self.flush_session_save();
                     return iced::exit();
                 }
                 if let Event::Window(window::Event::Resized(sz)) = ev {
@@ -494,6 +546,7 @@ impl IxoApp {
                                             false,
                                             target_reg,
                                         ) {
+                                            self.enforce_tab_hibernation_limit();
                                             self.save_session();
                                             crossed = true;
                                         }
@@ -570,6 +623,7 @@ impl IxoApp {
                                             false,
                                             target_reg,
                                         ) {
+                                            self.enforce_tab_hibernation_limit();
                                             self.save_session();
                                             crossed = true;
                                         }

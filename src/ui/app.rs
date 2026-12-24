@@ -63,7 +63,15 @@ pub(super) struct LiveWebPanel {
     pub(super) tab_id: u64,
     pub(super) webview: CefTabHandle,
     pub(super) size: (i32, i32),
+    pub(super) hidden_since: Option<Instant>,
+    pub(super) is_frozen: bool,
+    pub(super) is_audio_playing: bool,
 }
+
+pub(crate) const TAB_FREEZE_AFTER_SECS: u64 = 75;
+pub(crate) const WEB_PANEL_FREEZE_AFTER_SECS: u64 = 120;
+pub(crate) const DEVTOOLS_GRACE_SECS: u64 = 180;
+pub(crate) const SESSION_SAVE_DEBOUNCE_SECS: u64 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChromeContextMenu {
@@ -989,6 +997,7 @@ pub struct IxoApp {
     pub(super) devtools_bottom: bool,
     pub(super) devtools_webview: Option<CefTabHandle>,
     pub(super) devtools_target_tab: Option<u64>,
+    pub(super) devtools_hidden_since: Option<Instant>,
     pub(super) devtools_size: (i32, i32),
     pub(super) devtools_focused: bool,
     pub(super) responsive_mode: bool,
@@ -1008,6 +1017,7 @@ pub struct IxoApp {
     pub(super) hovered_tab_thumb: Option<(u64, image::Handle)>,
     pub(super) hover_thumbs: HashMap<u64, image::Handle>,
     pub(super) icons: CachedIcons,
+    pub(super) last_icon_theme_key: (String, bool),
     pub(super) modifiers: iced::keyboard::Modifiers,
     pub(super) mouse_buttons_mask: u32,
     pub(super) last_mouse_click: Option<(Instant, i32, i32, u8, i32)>,
@@ -1027,9 +1037,13 @@ pub struct IxoApp {
     pub(super) window_width: f32,
     pub(super) window_height: f32,
     pub(super) window_minimized: bool,
+    pub(super) minimized_since: Option<Instant>,
+    pub(super) minimized_reclaim_triggered: bool,
     pub(super) window_maximized: bool,
     pub(super) unfocused_since: Option<Instant>,
     pub(super) efficiency_on: bool,
+    pub(super) session_dirty_since: Option<Instant>,
+    pub(super) frozen_tabs: HashMap<u64, String>,
     pub(super) pending_resize: Option<(Instant, i32, i32)>,
     pub(super) pending_split_resize: Option<(Instant, i32, i32)>,
     pub(super) dl_anim_started_at: Option<Instant>,
@@ -1094,6 +1108,7 @@ pub struct IxoApp {
     pub(super) last_battery_check: Instant,
     pub(super) last_idle_hibernate_check: Instant,
     pub(super) last_favicon_poll: Instant,
+    pub(super) last_mem_poll: Instant,
     pub(super) last_minimized_poll: Instant,
     pub(super) last_update_check: Instant,
     /// Background update checks that failed in a row; drives the quick retry schedule.
@@ -1147,6 +1162,153 @@ pub(crate) fn trim_process_heap() {
             let _ = malloc_trim(0);
         }
     }
+}
+
+pub(crate) fn clear_tab_blocked_count_hook(_tab_id: u64) {
+    // TODO(wave1-merge): wire to crate::filter::clear_tab_blocked_count(tab_id)
+}
+
+fn cdp_set_tab_frozen(_port: u16, _url: &str, _frozen: bool) {
+    // TODO(wave1-merge): wire to crate::engine::set_tab_frozen_by_url
+}
+
+pub(super) fn spawn_cdp_set_tab_frozen(url: String, frozen: bool) {
+    if url.is_empty() || is_internal_page(&url) || url == "about:blank" {
+        return;
+    }
+    let port = crate::engine::cdp_port();
+    let _ = std::thread::Builder::new()
+        .name(if frozen { "ixo-tab-freeze" } else { "ixo-tab-unfreeze" }.to_string())
+        .spawn(move || {
+            cdp_set_tab_frozen(port, &url, frozen);
+        });
+}
+
+fn notify_task_manager_open(_open: bool) {
+    // TODO(wave1-merge): wire to crate::engine::set_task_manager_open(open)
+}
+
+pub(super) fn host_matches_never_hibernate(url: &str, never_hibernate_hosts: &[String]) -> bool {
+    if never_hibernate_hosts.is_empty() {
+        return false;
+    }
+    let Some(host) = crate::storage::site_prefs::host_from_url(url)
+        .or_else(|| crate::filter::extract_host_lower(url))
+    else {
+        return false;
+    };
+    never_hibernate_hosts.iter().any(|rule| {
+        let r = rule.trim().to_ascii_lowercase();
+        !r.is_empty()
+            && (host == r
+                || (host.len() > r.len()
+                    && host.ends_with(&r)
+                    && host.as_bytes()[host.len() - r.len() - 1] == b'.'))
+    })
+}
+
+pub(super) fn has_granted_notifications(url: &str, site_prefs: &SitePrefsStore) -> bool {
+    let Some(host) = crate::storage::site_prefs::host_from_url(url)
+        .or_else(|| crate::filter::extract_host_lower(url))
+    else {
+        return false;
+    };
+    site_prefs.permission(&host, SitePermissionKind::Notifications) == PermissionState::Allow
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn can_freeze_tab_at(
+    tab: &crate::tab::Tab,
+    active_tab_id: Option<u64>,
+    split_tab_id: Option<u64>,
+    keep_pinned_awake: bool,
+    never_hibernate_hosts: &[String],
+    site_prefs: &SitePrefsStore,
+    is_capturing: bool,
+    now: Instant,
+    require_webview: bool,
+) -> bool {
+    if tab.is_sleeping() || tab.is_frozen {
+        return false;
+    }
+    if require_webview && tab.webview.is_none() {
+        return false;
+    }
+    if Some(tab.id) == active_tab_id
+        || Some(tab.id) == split_tab_id
+        || tab.state == crate::tab::TabState::Active
+    {
+        return false;
+    }
+    if tab.url.is_empty() || is_internal_page(&tab.url) || tab.url == "about:blank" {
+        return false;
+    }
+    let hidden_ok = tab
+        .hidden_since
+        .is_some_and(|t| now.saturating_duration_since(t).as_secs() >= TAB_FREEZE_AFTER_SECS);
+    if !hidden_ok {
+        return false;
+    }
+    // Strict real-time / user-protection exemptions:
+    if tab.is_audio_playing
+        || tab.keep_awake_session
+        || (tab.is_pinned && keep_pinned_awake)
+        || host_matches_never_hibernate(&tab.url, never_hibernate_hosts)
+        || has_granted_notifications(&tab.url, site_prefs)
+        || is_capturing
+    {
+        return false;
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn can_freeze_web_panel_at(
+    url: &str,
+    fallback_url: Option<&str>,
+    is_visible: bool,
+    is_frozen: bool,
+    is_audio_playing: bool,
+    hidden_since: Option<Instant>,
+    never_hibernate_hosts: &[String],
+    site_prefs: &SitePrefsStore,
+    is_capturing: bool,
+    now: Instant,
+) -> bool {
+    if is_visible || is_frozen || is_audio_playing || is_capturing {
+        return false;
+    }
+    if url.is_empty() || is_internal_page(url) || url == "about:blank" {
+        return false;
+    }
+    let hidden_ok = hidden_since
+        .is_some_and(|t| now.saturating_duration_since(t).as_secs() >= WEB_PANEL_FREEZE_AFTER_SECS);
+    if !hidden_ok {
+        return false;
+    }
+    if host_matches_never_hibernate(url, never_hibernate_hosts)
+        || has_granted_notifications(url, site_prefs)
+    {
+        return false;
+    }
+    if let Some(fb) = fallback_url {
+        if host_matches_never_hibernate(fb, never_hibernate_hosts)
+            || has_granted_notifications(fb, site_prefs)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) fn should_auto_close_devtools(
+    devtools_open: bool,
+    hidden_since: Option<Instant>,
+    now: Instant,
+) -> bool {
+    !devtools_open
+        && hidden_since
+            .is_some_and(|t| now.saturating_duration_since(t).as_secs() >= DEVTOOLS_GRACE_SECS)
 }
 
 pub(super) fn last_cursor_pos() -> (f32, f32) {
@@ -1208,7 +1370,7 @@ fn load_crisp_logo_handles() -> (image::Handle, image::Handle) {
             image::Handle::from_rgba(64, 64, start_img.into_raw()),
         );
     }
-    let fallback = image::Handle::from_bytes(LOGO_BYTES.to_vec());
+    let fallback = image::Handle::from_bytes(LOGO_BYTES);
     (fallback.clone(), fallback)
 }
 
@@ -1261,20 +1423,18 @@ fn fetch_local_devtools_url(target_url: &str) -> Option<String> {
 
 pub(super) fn load_wallpaper_handle_for(key: &str) -> Option<image::Handle> {
     if crate::storage::is_private_mode() {
-        return Some(image::Handle::from_bytes(WALLPAPER_PRIVATE_BYTES.to_vec()));
+        return Some(image::Handle::from_bytes(WALLPAPER_PRIVATE_BYTES));
     }
     match key {
         "none" | "dark" | "obsidian" | "pure_black" => None,
-        "bg1" | "wallpaper1" => Some(image::Handle::from_bytes(WALLPAPER_1_BYTES.to_vec())),
-        "bg2" | "wallpaper2" | "default" | "" => {
-            Some(image::Handle::from_bytes(WALLPAPER_2_BYTES.to_vec()))
-        }
+        "bg1" | "wallpaper1" => Some(image::Handle::from_bytes(WALLPAPER_1_BYTES)),
+        "bg2" | "wallpaper2" | "default" | "" => Some(image::Handle::from_bytes(WALLPAPER_2_BYTES)),
         custom => {
             let p = std::path::PathBuf::from(custom);
             if p.exists() {
                 Some(image::Handle::from_path(p))
             } else {
-                Some(image::Handle::from_bytes(WALLPAPER_2_BYTES.to_vec()))
+                Some(image::Handle::from_bytes(WALLPAPER_2_BYTES))
             }
         }
     }
@@ -1575,10 +1735,11 @@ impl IxoApp {
         crate::ui::viewport::set_scroll_speed(config.performance.scroll_speed);
 
         let wp_custom_previews = HashMap::new();
-        let init_icons = CachedIcons::new(
-            &config.appearance.accent_color,
+        let init_icon_theme_key = (
+            config.appearance.accent_color.clone(),
             config.appearance.theme.eq_ignore_ascii_case("light"),
         );
+        let init_icons = CachedIcons::new(&init_icon_theme_key.0, init_icon_theme_key.1);
 
         let (engine_tx, engine_rx) = mpsc::channel();
         let (suggest_tx, suggest_rx) = mpsc::channel();
@@ -2005,6 +2166,7 @@ impl IxoApp {
             devtools_bottom: devtools_bottom_init,
             devtools_webview: None,
             devtools_target_tab: None,
+            devtools_hidden_since: None,
             devtools_size: (440, 720),
             devtools_focused: false,
             responsive_mode: false,
@@ -2024,6 +2186,7 @@ impl IxoApp {
             hovered_tab_thumb: None,
             hover_thumbs: HashMap::new(),
             icons: init_icons,
+            last_icon_theme_key: init_icon_theme_key,
             modifiers: iced::keyboard::Modifiers::empty(),
             mouse_buttons_mask: 0,
             last_mouse_click: None,
@@ -2043,9 +2206,13 @@ impl IxoApp {
             window_width: init_win_w,
             window_height: init_win_h,
             window_minimized: false,
+            minimized_since: None,
+            minimized_reclaim_triggered: false,
             window_maximized: init_maximized,
             unfocused_since: None,
             efficiency_on: false,
+            session_dirty_since: None,
+            frozen_tabs: HashMap::new(),
             pending_resize: None,
             pending_split_resize: None,
             dl_anim_started_at: None,
@@ -2114,6 +2281,7 @@ impl IxoApp {
             last_battery_check: Instant::now(),
             last_idle_hibernate_check: Instant::now(),
             last_favicon_poll: Instant::now(),
+            last_mem_poll: Instant::now(),
             last_minimized_poll: Instant::now(),
             last_update_check: Instant::now(),
             update_check_failures: 0,
@@ -2193,7 +2361,172 @@ impl IxoApp {
             .map(|w| w.color_hex.clone())
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| self.config.appearance.accent_color.clone());
-        self.icons = CachedIcons::new(&hex, self.is_light_theme());
+        let is_light = self.is_light_theme();
+        let next_key = (hex.clone(), is_light);
+        if self.last_icon_theme_key != next_key {
+            icons::clear_icon_cache();
+            self.last_icon_theme_key = next_key;
+        }
+        self.icons = CachedIcons::new(&hex, is_light);
+    }
+
+    pub(super) fn set_task_mgr_open(&mut self, open: bool) {
+        if self.task_mgr_open != open {
+            self.task_mgr_open = open;
+            notify_task_manager_open(open);
+        }
+    }
+
+    pub(super) fn handle_hibernated_tabs(&mut self, hibernated: &[u64]) {
+        if hibernated.is_empty() {
+            return;
+        }
+        for hid in hibernated {
+            self.hover_thumbs.remove(hid);
+            self.frozen_tabs.remove(hid);
+        }
+        trim_process_heap();
+    }
+
+    pub(super) fn enforce_tab_hibernation_limit(&mut self) {
+        let hibernated = self.tabs.enforce_hibernation_limit();
+        self.handle_hibernated_tabs(&hibernated);
+    }
+
+    pub(super) fn prune_favicon_handles(&mut self) {
+        let mut keep_hosts: HashSet<String> = HashSet::new();
+        for tab in &self.tabs.tabs {
+            if let Some(h) = crate::ui::favicon_cache::extract_host(&tab.url) {
+                keep_hosts.insert(h);
+            }
+        }
+        for bm in &self.bookmarks.entries {
+            if bm.folder == "Bookmarks Toolbar" && !bm.is_separator() {
+                if let Some(h) = crate::ui::favicon_cache::extract_host(&bm.url) {
+                    keep_hosts.insert(h);
+                }
+            }
+        }
+        for sc in &self.config.shortcuts {
+            if let Some(h) = crate::ui::favicon_cache::extract_host(&sc.url) {
+                keep_hosts.insert(h);
+            }
+        }
+        for eng in &self.config.search.engines {
+            if let Some(h) = crate::ui::favicon_cache::extract_host(&eng.url_template) {
+                keep_hosts.insert(h);
+            }
+        }
+        for wp in &self.config.web_panels {
+            if let Some(h) = crate::ui::favicon_cache::extract_host(&wp.url) {
+                keep_hosts.insert(h);
+            }
+        }
+        self.favicons.prune_handles(&keep_hosts);
+    }
+
+    pub(super) fn can_freeze_tab(&self, tab: &crate::tab::Tab) -> bool {
+        // TODO(wave1-merge): narrow to crate::engine::capture_idle::is_tab_capturing(tab.id) if added
+        can_freeze_tab_at(
+            tab,
+            self.tabs.active_tab_id,
+            self.split_tab_id,
+            self.config.performance.keep_pinned_awake,
+            &self.config.performance.never_hibernate_hosts,
+            &self.site_prefs,
+            crate::engine::capture_idle::any_tab_capturing(),
+            Instant::now(),
+            true,
+        )
+    }
+
+    pub(super) fn freeze_eligible_background_tabs(&mut self) {
+        let to_freeze: Vec<(u64, String)> = self
+            .tabs
+            .tabs
+            .iter()
+            .filter(|tab| self.can_freeze_tab(tab))
+            .map(|tab| (tab.id, tab.url.clone()))
+            .collect();
+        for (id, url) in to_freeze {
+            if let Some(tab) = self.tabs.get_tab_mut(id) {
+                tab.is_frozen = true;
+            }
+            self.frozen_tabs.insert(id, url.clone());
+            spawn_cdp_set_tab_frozen(url, true);
+        }
+    }
+
+    pub(super) fn unfreeze_tab_if_needed(&mut self, tab_id: u64) {
+        let was_tracked = self.frozen_tabs.remove(&tab_id);
+        let url_to_resume = if let Some(tab) = self.tabs.get_tab_mut(tab_id) {
+            let was_frozen = tab.is_frozen || was_tracked.is_some();
+            tab.is_frozen = false;
+            if was_frozen {
+                Some(if !tab.url.is_empty() {
+                    tab.url.clone()
+                } else {
+                    was_tracked.unwrap_or_default()
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(url) = url_to_resume {
+            spawn_cdp_set_tab_frozen(url, false);
+        }
+    }
+
+    pub(super) fn freeze_eligible_web_panels(&mut self) {
+        let active_wp = match self.active_drawer {
+            ActiveDrawer::WebPanel(i) => Some(i),
+            _ => None,
+        };
+        let is_capturing = crate::engine::capture_idle::any_tab_capturing();
+        let now = Instant::now();
+        let mut to_freeze: Vec<(usize, String)> = Vec::new();
+        for (&idx, live) in &self.web_panel_views {
+            let is_visible = Some(idx) == active_wp && !self.window_minimized;
+            let cfg_url = self.config.web_panels.get(idx).map(|c| c.url.as_str());
+            let current = live.webview.current_url();
+            let effective_url = current.as_deref().or(cfg_url).unwrap_or("");
+            if can_freeze_web_panel_at(
+                effective_url,
+                cfg_url,
+                is_visible,
+                live.is_frozen,
+                live.is_audio_playing,
+                live.hidden_since,
+                &self.config.performance.never_hibernate_hosts,
+                &self.site_prefs,
+                is_capturing,
+                now,
+            ) {
+                to_freeze.push((idx, effective_url.to_string()));
+            }
+        }
+        for (idx, url) in to_freeze {
+            if let Some(live) = self.web_panel_views.get_mut(&idx) {
+                live.is_frozen = true;
+            }
+            spawn_cdp_set_tab_frozen(url, true);
+        }
+    }
+
+    pub(super) fn maybe_auto_close_hidden_devtools(&mut self, now: Instant) -> bool {
+        if !should_auto_close_devtools(self.devtools_open, self.devtools_hidden_since, now) {
+            return false;
+        }
+        if let Some(wv) = self.devtools_webview.take() {
+            wv.close_now();
+        }
+        crate::ui::viewport::evict_gpu_tab(u64::MAX - 1);
+        self.devtools_target_tab = None;
+        self.devtools_hidden_since = None;
+        trim_process_heap();
+        true
     }
 
     pub(super) fn tick_workspace_slide(&mut self) {
@@ -2239,8 +2572,19 @@ impl IxoApp {
                 iced::time::every(std::time::Duration::from_millis(100)).map(|_| Message::Tick),
             ])
         } else {
+            let idle_ms = if self.is_medium_rate_needed()
+                || (cfg!(target_os = "macos")
+                    && (self.tabs.tabs.iter().any(|t| t.webview.is_some())
+                        || !self.web_panel_views.is_empty()
+                        || self.glance.is_some()
+                        || self.devtools_webview.is_some()))
+            {
+                100
+            } else {
+                1000
+            };
             Subscription::batch([
-                iced::time::every(std::time::Duration::from_millis(100)).map(|_| Message::Tick),
+                iced::time::every(std::time::Duration::from_millis(idle_ms)).map(|_| Message::Tick),
                 Subscription::run(|| {
                     iced::futures::StreamExt::map(crate::engine::frame_ready_stream(), |_| {
                         Message::Tick
@@ -2897,6 +3241,9 @@ impl IxoApp {
             if let Some(wv) = g.webview.take() {
                 wv.close_now();
             }
+            crate::ui::viewport::evict_gpu_tab(g.tab_id);
+            clear_tab_blocked_count_hook(g.tab_id);
+            trim_process_heap();
             self.viewport_focused = true;
         }
     }
@@ -2929,7 +3276,20 @@ impl IxoApp {
         self.save_session();
     }
 
-    pub(super) fn save_session(&self) {
+    /// Marks the session dirty for a debounced disk write (flushed on tick after 3s idle,
+    /// or immediately on quit via `flush_session_save()`).
+    pub(super) fn save_session(&mut self) {
+        if !crate::storage::should_persist_session(
+            crate::storage::is_private_mode(),
+            &self.config.privacy.history_mode,
+        ) {
+            return;
+        }
+        self.session_dirty_since = Some(Instant::now());
+    }
+
+    pub(super) fn flush_session_save(&mut self) {
+        self.session_dirty_since = None;
         if !crate::storage::should_persist_session(
             crate::storage::is_private_mode(),
             &self.config.privacy.history_mode,
@@ -3034,7 +3394,7 @@ impl IxoApp {
                     }
                 }
                 self.apply_tab_zoom(tab_id);
-                let _ = self.tabs.enforce_hibernation_limit();
+                self.enforce_tab_hibernation_limit();
             }
         }
     }
@@ -3108,7 +3468,7 @@ impl IxoApp {
         self.tabs.keep_pinned_awake = self.config.performance.keep_pinned_awake;
         self.tabs.split_tab_id = self.split_tab_id;
         // Apply a lower limit right away instead of at the next tab switch.
-        let _ = self.tabs.enforce_hibernation_limit();
+        self.enforce_tab_hibernation_limit();
         if eco {
             self.hover_thumbs.clear();
         }
@@ -3119,6 +3479,9 @@ impl IxoApp {
             || self.onboarding_launch_anim.is_some()
             || self.sidebar_anim.is_some()
             || self.drawer_anim.is_some()
+            || self
+                .popover_anim
+                .is_some_and(|t| t.elapsed().as_millis() < 160)
             || self.dl_pop_anim.is_some()
             || self.dl_flight.is_some()
             || self
@@ -3127,15 +3490,17 @@ impl IxoApp {
             || self.workspace_slide_anim.is_some()
             || self.whats_new_anim.is_some()
             || self.dragging_tab.is_some()
+            || self.web_drag_preview.is_some()
             || self.resizing_sidebar
             || self.resizing_devtools
+            || self.resizing_web_panel
             || self.pending_resize.is_some()
             || self.pending_split_resize.is_some()
             || self
                 .tabs
-                .active_tab()
-                .map(|t| t.is_loading)
-                .unwrap_or(false)
+                .tabs
+                .iter()
+                .any(|t| t.is_loading && t.workspace_id == self.tabs.active_workspace_id)
             || self
                 .split_tab_id
                 .and_then(|id| self.tabs.get_tab(id))
@@ -3153,6 +3518,31 @@ impl IxoApp {
             || (cfg!(target_os = "macos") && self.last_activity_at.elapsed().as_millis() < 1200)
     }
 
+    /// Short non-60fps UI countdowns (hover preview delay, download progress ring, shield pulse,
+    /// initial Task Manager sample, pending focus/fullscreen) keep a 100ms tick while active and
+    /// drop straight back to the 1000ms idle timer once finished.
+    pub(super) fn is_medium_rate_needed(&self) -> bool {
+        (self.config.tabs.show_tab_hover_preview
+            && self
+                .hovered_tab_since
+                .is_some_and(|t| t.elapsed().as_millis() < 450))
+            || self.ai_context_deadline.is_some()
+            || self
+                .shield_pulse_at
+                .is_some_and(|t| t.elapsed().as_millis() < 700)
+            || self
+                .dl_completed_at
+                .is_some_and(|t| t.elapsed().as_secs_f32() < 3.4)
+            || self
+                .downloads
+                .entries
+                .iter()
+                .any(|d| d.status == crate::storage::DownloadStatus::InProgress)
+            || (self.task_mgr_open && self.task_mgr_poll_count <= 1)
+            || self.pending_focus_window
+            || self.pending_fullscreen_mode.is_some()
+    }
+
     pub(super) fn query_window_minimized(&self) -> Task<Message> {
         match self.window_id {
             Some(wid) => window::is_minimized(wid).map(Message::WindowMinimized),
@@ -3165,17 +3555,79 @@ impl IxoApp {
             return;
         }
         self.window_minimized = minimized;
+        self.minimized_reclaim_triggered = false;
+        self.minimized_since = if minimized {
+            Some(Instant::now())
+        } else {
+            None
+        };
         self.update_efficiency();
-        let active = self.tabs.active_tab().and_then(|t| t.webview.as_ref());
-        let split = self
-            .split_tab_id
-            .and_then(|sid| self.tabs.get_tab(sid))
-            .and_then(|t| t.webview.as_ref());
-        for wv in active.into_iter().chain(split) {
-            if minimized {
-                wv.set_window_focus(false);
+
+        let visible_ids: [Option<u64>; 2] = [self.tabs.active_tab_id, self.split_tab_id];
+        if minimized {
+            for tid in visible_ids.into_iter().flatten() {
+                if let Some(wv) = self.tabs.get_tab(tid).and_then(|t| t.webview.as_ref()) {
+                    wv.set_window_focus(false);
+                    wv.set_hidden(true);
+                    wv.release_frame_buffer();
+                }
+                crate::ui::viewport::evict_gpu_tab(tid);
             }
-            wv.set_hidden(minimized);
+            if let Some(ref g) = self.glance {
+                if let Some(ref wv) = g.webview {
+                    wv.set_window_focus(false);
+                    wv.set_hidden(true);
+                    wv.release_frame_buffer();
+                }
+                crate::ui::viewport::evict_gpu_tab(g.tab_id);
+            }
+            if self.devtools_open {
+                if let Some(ref wv) = self.devtools_webview {
+                    wv.set_window_focus(false);
+                    wv.set_hidden(true);
+                    wv.release_frame_buffer();
+                }
+                crate::ui::viewport::evict_gpu_tab(u64::MAX - 1);
+            }
+            self.sync_web_panel_visibility();
+            trim_process_heap();
+        } else {
+            let mut urls_to_unfreeze = Vec::new();
+            for tid in visible_ids.into_iter().flatten() {
+                let was_tracked = self.frozen_tabs.remove(&tid).is_some();
+                if let Some(tab) = self.tabs.get_tab_mut(tid) {
+                    tab.hidden_since = None;
+                    if tab.is_frozen || was_tracked {
+                        tab.is_frozen = false;
+                        urls_to_unfreeze.push(tab.url.clone());
+                    }
+                    if let Some(ref wv) = tab.webview {
+                        wv.set_hidden(false);
+                        wv.invalidate_view();
+                    }
+                }
+            }
+            for url in urls_to_unfreeze {
+                spawn_cdp_set_tab_frozen(url, false);
+            }
+            if let Some(ref g) = self.glance {
+                if let Some(ref wv) = g.webview {
+                    wv.set_hidden(false);
+                    wv.invalidate_view();
+                }
+            }
+            if self.devtools_open {
+                if let Some(ref wv) = self.devtools_webview {
+                    wv.set_hidden(false);
+                    wv.invalidate_view();
+                }
+            }
+            self.sync_web_panel_visibility();
+            if let ActiveDrawer::WebPanel(idx) = self.active_drawer {
+                if let Some(live) = self.web_panel_views.get(&idx) {
+                    live.webview.invalidate_view();
+                }
+            }
         }
     }
 
@@ -3269,11 +3721,13 @@ impl IxoApp {
         self.hover_thumbs.retain(|id, _| live_ids.contains(id));
 
         let mut released_any = false;
+        let mut urls_to_unfreeze: Vec<String> = Vec::new();
         for tab in &mut self.tabs.tabs {
             let is_visible = Some(tab.id) == active_id || Some(tab.id) == split_id;
             if !is_visible && is_internal_page(&tab.url) {
                 if tab.webview.is_some() {
                     tab.mark_sleeping();
+                    self.frozen_tabs.remove(&tab.id);
                     released_any = true;
                 }
                 continue;
@@ -3287,6 +3741,12 @@ impl IxoApp {
                     };
                     wv.resize(vw, vh);
                     wv.set_hidden(self.window_minimized);
+                    tab.hidden_since = None;
+                    let was_frozen = tab.is_frozen || self.frozen_tabs.remove(&tab.id).is_some();
+                    tab.is_frozen = false;
+                    if was_frozen && !self.window_minimized {
+                        urls_to_unfreeze.push(tab.url.clone());
+                    }
                 } else {
                     if want_thumbs && !self.hover_thumbs.contains_key(&tab.id) {
                         if let Some(thumb) = make_tab_thumbnail(&wv.frame_buffer()) {
@@ -3297,9 +3757,21 @@ impl IxoApp {
                     wv.set_hidden(true);
                     wv.release_frame_buffer();
                     crate::ui::viewport::evict_gpu_tab(tab.id);
+                    if tab.hidden_since.is_none() {
+                        tab.hidden_since = Some(Instant::now());
+                    }
                     released_any = true;
                 }
             }
+        }
+        self.frozen_tabs.retain(|id, _| {
+            self.tabs
+                .tabs
+                .iter()
+                .any(|t| t.id == *id && !t.is_sleeping())
+        });
+        for url in urls_to_unfreeze {
+            spawn_cdp_set_tab_frozen(url, false);
         }
         while self.hover_thumbs.len() > 8 {
             if let Some(&evict_id) = self
@@ -3510,6 +3982,7 @@ impl IxoApp {
 
         if self.devtools_webview.is_some() && self.devtools_target_tab == Some(active_id) {
             self.devtools_open = true;
+            self.devtools_hidden_since = None;
             if let Some(ref wv) = self.devtools_webview {
                 wv.set_hidden(false);
                 wv.resize(dt_w, dt_h);
@@ -3520,6 +3993,7 @@ impl IxoApp {
         }
 
         self.devtools_open = true;
+        self.devtools_hidden_since = None;
         self.devtools_size = (dt_w, dt_h);
 
         let target_url = self
@@ -3590,6 +4064,9 @@ impl IxoApp {
                     tab_id,
                     webview: wv,
                     size: (pw, ph),
+                    hidden_since: None,
+                    is_frozen: false,
+                    is_audio_playing: false,
                 },
             );
         }
@@ -3601,6 +4078,8 @@ impl IxoApp {
             _ => None,
         };
         let (pw, ph) = self.web_panel_dims();
+        let mut released_any = false;
+        let mut urls_to_unfreeze: Vec<String> = Vec::new();
         for (&idx, live) in &mut self.web_panel_views {
             if Some(idx) == active_wp && !self.window_minimized {
                 if live.size != (pw, ph) {
@@ -3608,19 +4087,44 @@ impl IxoApp {
                     live.webview.resize(pw, ph);
                 }
                 live.webview.set_hidden(false);
+                live.hidden_since = None;
+                if live.is_frozen {
+                    live.is_frozen = false;
+                    let url = live
+                        .webview
+                        .current_url()
+                        .or_else(|| self.config.web_panels.get(idx).map(|c| c.url.clone()))
+                        .unwrap_or_default();
+                    if !url.is_empty() {
+                        urls_to_unfreeze.push(url);
+                    }
+                }
             } else {
                 live.webview.set_window_focus(false);
                 live.webview.set_hidden(true);
+                live.webview.release_frame_buffer();
+                crate::ui::viewport::evict_gpu_tab(live.tab_id);
+                if live.hidden_since.is_none() {
+                    live.hidden_since = Some(Instant::now());
+                }
+                released_any = true;
             }
         }
         if active_wp.is_none() {
             self.web_panel_focused = false;
+        }
+        for url in urls_to_unfreeze {
+            spawn_cdp_set_tab_frozen(url, false);
+        }
+        if released_any {
+            trim_process_heap();
         }
     }
 
     pub(super) fn sleep_web_panel(&mut self, idx: usize) {
         if let Some(live) = self.web_panel_views.remove(&idx) {
             crate::ui::viewport::evict_gpu_tab(live.tab_id);
+            clear_tab_blocked_count_hook(live.tab_id);
             live.webview.close_now();
         }
         if self.active_drawer == ActiveDrawer::WebPanel(idx) {
@@ -3848,6 +4352,25 @@ impl IxoApp {
                 self.onboarding_launch_anim = None;
             }
         }
+        if self
+            .popover_anim
+            .is_some_and(|t| t.elapsed().as_millis() >= 160)
+        {
+            self.popover_anim = None;
+        }
+        if self
+            .shield_pulse_at
+            .is_some_and(|t| t.elapsed().as_millis() >= 700)
+        {
+            self.shield_pulse_at = None;
+        }
+        if let Some(done) = self.dl_completed_at {
+            let now = Instant::now();
+            let landing = self.dl_anim_started_at.unwrap_or(now);
+            if landing <= now && done.max(landing).elapsed().as_secs_f32() >= 3.4 {
+                self.dl_completed_at = None;
+            }
+        }
     }
 
     pub(super) fn apply_zero_copy_fallback(&mut self, needs_recreate: bool) {
@@ -3899,6 +4422,7 @@ impl IxoApp {
 
         if !self.web_panel_views.is_empty() {
             for (_, live) in self.web_panel_views.drain() {
+                crate::ui::viewport::evict_gpu_tab(live.tab_id);
                 live.webview.close_now();
             }
             if let ActiveDrawer::WebPanel(idx) = self.active_drawer {
@@ -3909,8 +4433,10 @@ impl IxoApp {
 
         if let Some(wv) = self.devtools_webview.take() {
             wv.close_now();
+            crate::ui::viewport::evict_gpu_tab(u64::MAX - 1);
             self.devtools_open = false;
             self.devtools_target_tab = None;
+            self.devtools_hidden_since = None;
         }
 
         self.sync_viewport_after_layout_change();
@@ -4265,8 +4791,15 @@ impl IxoApp {
                     }
                 }
                 EngineEvent::AudioState { tab_id, playing } => {
-                    if let Some(tab) = self.tabs.get_tab_mut(tab_id) {
-                        tab.is_audio_playing = playing;
+                    for live in self.web_panel_views.values_mut() {
+                        if live.tab_id == tab_id {
+                            live.is_audio_playing = playing;
+                        }
+                    }
+                    let hibernated = self.tabs.set_tab_audio_playing(tab_id, playing);
+                    self.handle_hibernated_tabs(&hibernated);
+                    if playing {
+                        self.update_efficiency();
                     }
                 }
                 EngineEvent::FullscreenModeChanged { tab_id, fullscreen } => {
@@ -4381,16 +4914,18 @@ impl IxoApp {
                     if self.config.tabs.switch_to_new_tab {
                         self.open_tab_with_url(&url);
                     } else {
-                        let prev_active = self.tabs.active_tab_id;
-                        let (id, _) = self.tabs.create_tab(&url);
-                        if self.config.tabs.open_next_to_active {
-                            if let Some(prev) = prev_active {
-                                self.tabs.reorder_tab(id, prev, true);
-                            }
-                        }
+                        let (id, hibernated) = self.tabs.create_tab_with_options(
+                            &url,
+                            self.config.tabs.open_next_to_active,
+                            false,
+                        );
+                        self.handle_hibernated_tabs(&hibernated);
                         self.favicons.get_or_fetch(&url);
-                        let sz = self.viewport_size;
-                        self.ensure_tab_webview(id, sz);
+                        if self.tabs.get_tab(id).is_some_and(|t| !t.is_sleeping()) {
+                            let sz = self.viewport_size;
+                            self.ensure_tab_webview(id, sz);
+                            self.sync_tab_visibility();
+                        }
                         self.save_session();
                     }
                 }
@@ -4602,8 +5137,33 @@ impl IxoApp {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         // The tab limit must never put the split-view pane to sleep.
         self.tabs.split_tab_id = self.split_tab_id;
+        let enforce_limit_after_settings = matches!(
+            &message,
+            Message::SettingKeepAudioAwake(false)
+                | Message::SettingKeepPinnedAwake(false)
+                | Message::SettingRemoveNeverHibernateHost(_)
+        );
+        let clear_icons_after_settings = matches!(
+            &message,
+            Message::SettingTheme(_)
+                | Message::SettingWebsiteAppearance(_)
+                | Message::SettingAccentColor(_)
+        );
+        let flush_session_after_settings = matches!(&message, Message::UpdaterApplyNow);
         let message = match self.try_update_settings(message) {
-            Ok(task) => return task,
+            Ok(task) => {
+                if enforce_limit_after_settings {
+                    self.enforce_tab_hibernation_limit();
+                }
+                if clear_icons_after_settings {
+                    icons::clear_icon_cache();
+                    self.refresh_workspace_icons();
+                }
+                if flush_session_after_settings && self.session_dirty_since.is_some() {
+                    self.flush_session_save();
+                }
+                return task;
+            }
             Err(other) => other,
         };
         let message = match self.try_update_events(message) {
@@ -4975,5 +5535,132 @@ mod private_wallpaper_tests {
         let img = ::image::load_from_memory(WALLPAPER_PRIVATE_BYTES)
             .expect("assets/ixo_bg_private.jpg must decode cleanly as JPEG");
         assert!(img.width() > 0 && img.height() > 0);
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+    use crate::tab::{Tab, TabState};
+    use std::time::Duration;
+
+    fn make_hidden_tab(id: u64, url: &str, hidden_at: Instant) -> Tab {
+        let mut t = Tab::new(id, url);
+        t.state = TabState::Idle;
+        t.hidden_since = Some(hidden_at);
+        t
+    }
+
+    #[test]
+    fn can_freeze_tab_eligibility_and_strict_exemptions() {
+        let base = Instant::now();
+        let after_75s = base + Duration::from_secs(TAB_FREEZE_AFTER_SECS);
+        let before_75s = base + Duration::from_secs(TAB_FREEZE_AFTER_SECS - 1);
+
+        let mut prefs = SitePrefsStore::default();
+        prefs.sites.entry("web.whatsapp.com".to_string()).or_default().permissions.insert(
+            SitePermissionKind::Notifications,
+            PermissionState::Allow,
+        );
+        prefs.sites.entry("discord.com".to_string()).or_default().permissions.insert(
+            SitePermissionKind::Notifications,
+            PermissionState::Allow,
+        );
+        prefs.sites.entry("blocked-notif.example".to_string()).or_default().permissions.insert(
+            SitePermissionKind::Notifications,
+            PermissionState::Block,
+        );
+        let never_hosts = vec!["mail.google.com".to_string(), "slack.com".to_string()];
+
+        // 1. Ordinary reading tab: false before 75s, true at >= 75s.
+        let reading = make_hidden_tab(10, "https://docs.rs/iced", base);
+        assert!(!can_freeze_tab_at(&reading, Some(1), None, true, &never_hosts, &prefs, false, before_75s, false));
+        assert!(can_freeze_tab_at(&reading, Some(1), None, true, &never_hosts, &prefs, false, after_75s, false));
+
+        // 2. Smart Hibernation form/typing tab IS eligible for Stage-1 Freeze (zero reload!).
+        let mut form_tab = make_hidden_tab(11, "https://forms.example/draft", base);
+        for _ in 0..8 {
+            form_tab.note_typed_char();
+        }
+        assert!(form_tab.active_work_at.is_some());
+        assert!(can_freeze_tab_at(&form_tab, Some(1), None, true, &never_hosts, &prefs, false, after_75s, false));
+
+        // 3. Paused video tab (!is_audio_playing) IS eligible for Stage-1 Freeze.
+        let paused_video = make_hidden_tab(12, "https://www.youtube.com/watch?v=abc", base);
+        assert!(!paused_video.is_audio_playing);
+        assert!(can_freeze_tab_at(&paused_video, Some(1), None, true, &never_hosts, &prefs, false, after_75s, false));
+
+        // 4. Playing audio tab is NEVER frozen.
+        let mut audio_tab = make_hidden_tab(13, "https://www.youtube.com/watch?v=xyz", base);
+        audio_tab.is_audio_playing = true;
+        assert!(!can_freeze_tab_at(&audio_tab, Some(1), None, true, &never_hosts, &prefs, false, after_75s, false));
+
+        // 5. Notification-granted hosts (WhatsApp Web, Discord) are NEVER frozen.
+        let wa_tab = make_hidden_tab(14, "https://web.whatsapp.com/", base);
+        assert!(!can_freeze_tab_at(&wa_tab, Some(1), None, true, &never_hosts, &prefs, false, after_75s, false));
+        let discord_tab = make_hidden_tab(15, "https://discord.com/channels/@me", base);
+        assert!(!can_freeze_tab_at(&discord_tab, Some(1), None, true, &never_hosts, &prefs, false, after_75s, false));
+        // Blocked notification permission does NOT exempt from freeze.
+        let blocked_notif = make_hidden_tab(16, "https://blocked-notif.example/news", base);
+        assert!(can_freeze_tab_at(&blocked_notif, Some(1), None, true, &never_hosts, &prefs, false, after_75s, false));
+
+        // 6. Never-hibernate hosts (exact & subdomain) are NEVER frozen.
+        let gmail = make_hidden_tab(17, "https://mail.google.com/mail/u/0/", base);
+        assert!(!can_freeze_tab_at(&gmail, Some(1), None, true, &never_hosts, &prefs, false, after_75s, false));
+        let slack_sub = make_hidden_tab(18, "https://app.slack.com/client", base);
+        assert!(!can_freeze_tab_at(&slack_sub, Some(1), None, true, &never_hosts, &prefs, false, after_75s, false));
+
+        // 7. keep_awake_session tab is NEVER frozen.
+        let mut keep_tab = make_hidden_tab(19, "https://dashboard.example/", base);
+        keep_tab.keep_awake_session = true;
+        assert!(!can_freeze_tab_at(&keep_tab, Some(1), None, true, &never_hosts, &prefs, false, after_75s, false));
+
+        // 8. Pinned tab respects keep_pinned_awake setting.
+        let mut pinned = make_hidden_tab(20, "https://pinned.example/", base);
+        pinned.is_pinned = true;
+        assert!(!can_freeze_tab_at(&pinned, Some(1), None, true, &never_hosts, &prefs, false, after_75s, false));
+        assert!(can_freeze_tab_at(&pinned, Some(1), None, false, &never_hosts, &prefs, false, after_75s, false));
+
+        // 9. Active capture / screen share is NEVER frozen.
+        assert!(!can_freeze_tab_at(&reading, Some(1), None, true, &never_hosts, &prefs, true, after_75s, false));
+
+        // 10. Visible active / split / internal / already-frozen / sleeping tabs are never frozen.
+        assert!(!can_freeze_tab_at(&reading, Some(10), None, true, &never_hosts, &prefs, false, after_75s, false));
+        assert!(!can_freeze_tab_at(&reading, Some(1), Some(10), true, &never_hosts, &prefs, false, after_75s, false));
+        let internal = make_hidden_tab(21, "ixo://settings", base);
+        assert!(!can_freeze_tab_at(&internal, Some(1), None, true, &never_hosts, &prefs, false, after_75s, false));
+        let mut already_frozen = make_hidden_tab(22, "https://docs.rs/", base);
+        already_frozen.is_frozen = true;
+        assert!(!can_freeze_tab_at(&already_frozen, Some(1), None, true, &never_hosts, &prefs, false, after_75s, false));
+    }
+
+    #[test]
+    fn can_freeze_web_panel_respects_120s_and_exemptions() {
+        let base = Instant::now();
+        let before = base + Duration::from_secs(WEB_PANEL_FREEZE_AFTER_SECS - 1);
+        let after = base + Duration::from_secs(WEB_PANEL_FREEZE_AFTER_SECS);
+        let mut prefs = SitePrefsStore::default();
+        prefs.sites.entry("web.whatsapp.com".to_string()).or_default().permissions.insert(
+            SitePermissionKind::Notifications,
+            PermissionState::Allow,
+        );
+        let never_hosts = vec!["discord.com".to_string()];
+
+        assert!(!can_freeze_web_panel_at("https://notes.example/", None, false, false, false, Some(base), &never_hosts, &prefs, false, before));
+        assert!(can_freeze_web_panel_at("https://notes.example/", None, false, false, false, Some(base), &never_hosts, &prefs, false, after));
+        // Visible panel, audio panel, Notification-granted panel, and never-hibernate panel are skipped.
+        assert!(!can_freeze_web_panel_at("https://notes.example/", None, true, false, false, Some(base), &never_hosts, &prefs, false, after));
+        assert!(!can_freeze_web_panel_at("https://music.example/", None, false, false, true, Some(base), &never_hosts, &prefs, false, after));
+        assert!(!can_freeze_web_panel_at("https://web.whatsapp.com/", None, false, false, false, Some(base), &never_hosts, &prefs, false, after));
+        assert!(!can_freeze_web_panel_at("https://discord.com/app", None, false, false, false, Some(base), &never_hosts, &prefs, false, after));
+    }
+
+    #[test]
+    fn devtools_grace_auto_close_respects_180s_window() {
+        let base = Instant::now();
+        assert!(!should_auto_close_devtools(true, Some(base), base + Duration::from_secs(300)));
+        assert!(!should_auto_close_devtools(false, None, base + Duration::from_secs(300)));
+        assert!(!should_auto_close_devtools(false, Some(base), base + Duration::from_secs(DEVTOOLS_GRACE_SECS - 1)));
+        assert!(should_auto_close_devtools(false, Some(base), base + Duration::from_secs(DEVTOOLS_GRACE_SECS)));
     }
 }

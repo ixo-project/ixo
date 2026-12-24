@@ -281,7 +281,7 @@ impl IxoApp {
                 } else {
                     self.downloads.save();
                 }
-                self.save_session();
+                self.flush_session_save();
                 iced::exit()
             }
             Message::DismissConfirmQuit => {
@@ -328,10 +328,12 @@ impl IxoApp {
                 if self.devtools_open {
                     self.devtools_open = false;
                     self.devtools_focused = false;
+                    self.devtools_hidden_since = Some(Instant::now());
                     if let Some(ref wv) = self.devtools_webview {
                         wv.set_hidden(true);
                         wv.release_frame_buffer();
                     }
+                    crate::ui::viewport::evict_gpu_tab(u64::MAX - 1);
                     crate::ui::app::trim_process_heap();
                     self.sync_viewport_after_layout_change();
                 } else {
@@ -574,12 +576,14 @@ impl IxoApp {
                     if let Some(dt) = self.devtools_webview.take() {
                         dt.close_now();
                     }
+                    crate::ui::viewport::evict_gpu_tab(u64::MAX - 1);
                     self.devtools_target_tab = None;
+                    self.devtools_hidden_since = None;
                 }
                 let _ = self.tabs.close_tab(id);
                 if self.tabs.tab_count() == 0 {
                     crate::diag::note(&format!("Exit: the last tab ({id}) was closed"));
-                    self.save_session();
+                    self.flush_session_save();
                     if let Some(wid) = self.window_id {
                         return Ok(window::close(wid));
                     }
@@ -642,6 +646,7 @@ impl IxoApp {
             Message::ReloadTab(id) => {
                 self.tab_menu_id = None;
                 self.web_panel_menu = None;
+                self.unfreeze_tab_if_needed(id);
                 self.tabs.clear_tab_active_work(id);
                 if let Some(wv) = self.tabs.get_tab(id).and_then(|t| t.webview.as_ref()) {
                     wv.reload();
@@ -659,9 +664,11 @@ impl IxoApp {
             Message::TogglePinTab(id) => {
                 self.tab_menu_id = None;
                 self.web_panel_menu = None;
-                if let Some(tab) = self.tabs.get_tab_mut(id) {
-                    tab.is_pinned = !tab.is_pinned;
+                let (pinned, hibernated) = self.tabs.toggle_pin_tab(id);
+                if pinned && self.config.performance.keep_pinned_awake {
+                    self.unfreeze_tab_if_needed(id);
                 }
+                self.handle_hibernated_tabs(&hibernated);
                 self.save_session();
                 Task::none()
             }
@@ -684,13 +691,18 @@ impl IxoApp {
                     if let Some(tab) = self.tabs.get_tab_mut(id) {
                         tab.detach_webview();
                     }
+                    self.frozen_tabs.remove(&id);
                 }
                 Task::none()
             }
             Message::TabToggleKeepAwake(id) => {
                 self.tab_menu_id = None;
                 self.web_panel_menu = None;
-                let _ = self.tabs.toggle_keep_awake(id);
+                let (kept, hibernated) = self.tabs.toggle_keep_awake_with_limit(id);
+                if kept {
+                    self.unfreeze_tab_if_needed(id);
+                }
+                self.handle_hibernated_tabs(&hibernated);
                 Task::none()
             }
             Message::TabNeverHibernateHost(id) => {
@@ -708,6 +720,7 @@ impl IxoApp {
                         .never_hibernate_hosts
                         .iter()
                         .position(|h| h.trim().eq_ignore_ascii_case(&host));
+                    let removed = existing_idx.is_some();
                     if let Some(idx) = existing_idx {
                         self.config.performance.never_hibernate_hosts.remove(idx);
                     } else {
@@ -715,6 +728,11 @@ impl IxoApp {
                     }
                     self.tabs.never_hibernate_hosts =
                         self.config.performance.never_hibernate_hosts.clone();
+                    if removed {
+                        self.enforce_tab_hibernation_limit();
+                    } else {
+                        self.unfreeze_tab_if_needed(id);
+                    }
                     let _ = self.config.save();
                 }
                 Task::none()
@@ -785,7 +803,7 @@ impl IxoApp {
                 self.eco_popover_open = false;
                 self.tools_popover_open = false;
                 self.video_dl_popover_open = false;
-                self.task_mgr_open = false;
+                self.set_task_mgr_open(false);
                 self.task_mgr_ctx_menu = None;
                 self.cmd_palette_open = false;
                 self.workspace_all_modal_open = false;
@@ -865,7 +883,7 @@ impl IxoApp {
                 self.eco_popover_open = false;
                 self.tools_popover_open = false;
                 self.video_dl_popover_open = false;
-                self.task_mgr_open = false;
+                self.set_task_mgr_open(false);
                 self.task_mgr_ctx_menu = None;
                 self.cmd_palette_open = false;
                 let target_id = edit_id.unwrap_or_else(|| self.tabs.active_workspace_id.clone());
@@ -904,7 +922,7 @@ impl IxoApp {
                 self.eco_popover_open = false;
                 self.tools_popover_open = false;
                 self.video_dl_popover_open = false;
-                self.task_mgr_open = false;
+                self.set_task_mgr_open(false);
                 self.task_mgr_ctx_menu = None;
                 self.cmd_palette_open = false;
                 self.workspace_modal_open = false;
@@ -921,7 +939,7 @@ impl IxoApp {
                 self.eco_popover_open = false;
                 self.tools_popover_open = false;
                 self.video_dl_popover_open = false;
-                self.task_mgr_open = false;
+                self.set_task_mgr_open(false);
                 self.task_mgr_ctx_menu = None;
                 self.cmd_palette_open = false;
                 let active_ws = self.tabs.active_workspace_id.clone();
@@ -1067,7 +1085,7 @@ impl IxoApp {
                 self.eco_popover_open = false;
                 self.tools_popover_open = false;
                 self.video_dl_popover_open = false;
-                self.task_mgr_open = false;
+                self.set_task_mgr_open(false);
                 self.task_mgr_ctx_menu = None;
                 self.cmd_palette_open = false;
                 self.engine_picker_open = false;
@@ -1488,7 +1506,7 @@ impl IxoApp {
                 } else {
                     self.downloads.save();
                 }
-                self.save_session();
+                self.flush_session_save();
                 iced::exit()
             }
             other => return Err(other),

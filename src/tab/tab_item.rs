@@ -85,6 +85,8 @@ pub struct Tab {
     pub keep_awake_session: bool,
     pub typing_chars: u8,
     pub active_work_at: Option<Instant>,
+    pub is_frozen: bool,
+    pub hidden_since: Option<Instant>,
 }
 
 impl fmt::Debug for Tab {
@@ -98,6 +100,8 @@ impl fmt::Debug for Tab {
             .field("is_pinned", &self.is_pinned)
             .field("is_audio_playing", &self.is_audio_playing)
             .field("keep_awake_session", &self.keep_awake_session)
+            .field("is_frozen", &self.is_frozen)
+            .field("has_hidden_since", &self.hidden_since.is_some())
             .field("has_webview", &self.webview.is_some())
             .finish()
     }
@@ -126,6 +130,8 @@ impl Tab {
             keep_awake_session: false,
             typing_chars: 0,
             active_work_at: None,
+            is_frozen: false,
+            hidden_since: None,
         }
     }
 
@@ -150,6 +156,8 @@ impl Tab {
 
     pub fn mark_active(&mut self) {
         self.state = TabState::Active;
+        self.is_frozen = false;
+        self.hidden_since = None;
         self.last_accessed = Instant::now();
     }
 
@@ -158,7 +166,11 @@ impl Tab {
     pub fn mark_idle(&mut self) {
         if self.state == TabState::Active {
             self.state = TabState::Idle;
-            self.last_accessed = Instant::now();
+            let now = Instant::now();
+            self.last_accessed = now;
+            if self.hidden_since.is_none() {
+                self.hidden_since = Some(now);
+            }
         }
     }
 
@@ -168,6 +180,8 @@ impl Tab {
         self.is_audio_playing = false;
         self.can_go_back = false;
         self.can_go_forward = false;
+        self.is_frozen = false;
+        self.hidden_since = None;
         self.clear_active_work();
         self.webview = None;
         crate::ui::viewport::evict_gpu_tab(self.id);
@@ -188,6 +202,8 @@ impl Tab {
     pub fn attach_webview(&mut self, webview: CefTabHandle) {
         self.webview = Some(webview);
         self.state = TabState::Active;
+        self.is_frozen = false;
+        self.hidden_since = None;
         self.last_accessed = Instant::now();
     }
 

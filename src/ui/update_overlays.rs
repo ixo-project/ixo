@@ -616,6 +616,9 @@ impl IxoApp {
                         self.favicons.reload_if_cached(&u);
                     }
                 }
+                if self.favicons.len() > crate::ui::favicon_cache::MAX_FAVICON_HANDLES {
+                    self.prune_favicon_handles();
+                }
                 self.set_drawer(ActiveDrawer::Bookmarks);
                 Task::none()
             }
@@ -633,6 +636,9 @@ impl IxoApp {
                     if !self.favicons.has_handle(&u) {
                         self.favicons.reload_if_cached(&u);
                     }
+                }
+                if self.favicons.len() > crate::ui::favicon_cache::MAX_FAVICON_HANDLES {
+                    self.prune_favicon_handles();
                 }
                 self.set_drawer(ActiveDrawer::History);
                 Task::none()
@@ -946,6 +952,7 @@ impl IxoApp {
                 self.eco_popover_open = next;
                 if next {
                     self.cached_process_ram_bytes = crate::engine::process_tree_memory_bytes();
+                    self.last_mem_poll = Instant::now();
                 }
                 Task::none()
             }
@@ -1082,6 +1089,8 @@ impl IxoApp {
                     .collect();
                 for idx in stale_wps {
                     if let Some(live) = self.web_panel_views.remove(&idx) {
+                        crate::ui::viewport::evict_gpu_tab(live.tab_id);
+                        crate::ui::app::clear_tab_blocked_count_hook(live.tab_id);
                         live.webview.close_now();
                     }
                 }
@@ -1117,7 +1126,7 @@ impl IxoApp {
                 self.web_ctx_menu = None;
                 self.chrome_ctx_menu = None;
                 self.task_mgr_ctx_menu = None;
-                self.task_mgr_open = true;
+                self.set_task_mgr_open(true);
                 self.task_mgr_poll_count = 0;
                 self.task_mgr_expanded.insert("group:os".to_string());
                 if let Some(aid) = self.tabs.active_tab_id {
@@ -1128,7 +1137,7 @@ impl IxoApp {
                 Task::none()
             }
             Message::CloseTaskManager => {
-                self.task_mgr_open = false;
+                self.set_task_mgr_open(false);
                 self.task_mgr_ctx_menu = None;
                 Task::none()
             }
@@ -1237,7 +1246,7 @@ impl IxoApp {
             }
             Message::TaskMgrFocusTab(tid) => {
                 self.task_mgr_ctx_menu = None;
-                self.task_mgr_open = false;
+                self.set_task_mgr_open(false);
                 if let Some(ws_id) = self.tabs.get_tab(tid).map(|t| t.workspace_id.clone()) {
                     if ws_id != self.tabs.active_workspace_id {
                         let _ = self.update(Message::SwitchWorkspace(ws_id));
@@ -1308,7 +1317,7 @@ impl IxoApp {
             }
             Message::TaskMgrOpenPanel(idx) => {
                 self.task_mgr_ctx_menu = None;
-                self.task_mgr_open = false;
+                self.set_task_mgr_open(false);
                 return Ok(self.update(Message::ToggleWebPanel(idx)));
             }
             Message::TaskMgrSleepPanel(idx) => {
@@ -1450,6 +1459,8 @@ impl IxoApp {
                 self.web_panel_menu = None;
                 if idx < self.config.web_panels.len() {
                     if let Some(live) = self.web_panel_views.remove(&idx) {
+                        crate::ui::viewport::evict_gpu_tab(live.tab_id);
+                        crate::ui::app::clear_tab_blocked_count_hook(live.tab_id);
                         live.webview.close_now();
                     }
                     // Shift indices > idx down by 1 in web_panel_views.
@@ -1477,7 +1488,17 @@ impl IxoApp {
             }
             Message::ReloadWebPanel(idx) => {
                 self.web_panel_menu = None;
-                if let Some(live) = self.web_panel_views.get(&idx) {
+                if let Some(live) = self.web_panel_views.get_mut(&idx) {
+                    if live.is_frozen {
+                        live.is_frozen = false;
+                        if let Some(url) = live
+                            .webview
+                            .current_url()
+                            .or_else(|| self.config.web_panels.get(idx).map(|c| c.url.clone()))
+                        {
+                            crate::ui::app::spawn_cdp_set_tab_frozen(url, false);
+                        }
+                    }
                     live.webview.reload();
                 }
                 Task::none()

@@ -527,6 +527,7 @@ impl TabManager {
         let index = self.tabs.iter().position(|t| t.id == id)?;
         let mut tab = self.tabs.remove(index);
         tab.mark_sleeping();
+        crate::ui::app::clear_tab_blocked_count_hook(id);
 
         if self.tabs.is_empty() {
             self.active_tab_id = None;
@@ -577,6 +578,65 @@ impl TabManager {
             tab.keep_awake_session
         } else {
             false
+        }
+    }
+
+    /// Toggles `keep_awake_session` and immediately enforces `max_active_tabs` when turned off.
+    pub fn toggle_keep_awake_with_limit(&mut self, tab_id: u64) -> (bool, Vec<u64>) {
+        let kept = self.toggle_keep_awake(tab_id);
+        let hibernated = if !kept {
+            self.enforce_hibernation_limit()
+        } else {
+            Vec::new()
+        };
+        (kept, hibernated)
+    }
+
+    /// Updates a tab's audio state and immediately enforces `max_active_tabs` when audio stops.
+    pub fn set_tab_audio_playing(&mut self, tab_id: u64, playing: bool) -> Vec<u64> {
+        if let Some(tab) = self.get_tab_mut(tab_id) {
+            tab.is_audio_playing = playing;
+        }
+        if !playing {
+            self.enforce_hibernation_limit()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Toggles a tab's pinned status and immediately enforces `max_active_tabs` when unpinned.
+    pub fn toggle_pin_tab(&mut self, tab_id: u64) -> (bool, Vec<u64>) {
+        let pinned = if let Some(tab) = self.get_tab_mut(tab_id) {
+            tab.is_pinned = !tab.is_pinned;
+            tab.is_pinned
+        } else {
+            return (false, Vec::new());
+        };
+        let hibernated = if !pinned {
+            self.enforce_hibernation_limit()
+        } else {
+            Vec::new()
+        };
+        (pinned, hibernated)
+    }
+
+    /// Updates `keep_audio_awake` and immediately enforces `max_active_tabs` when disabled.
+    pub fn set_keep_audio_awake(&mut self, keep: bool) -> Vec<u64> {
+        self.keep_audio_awake = keep;
+        if !keep {
+            self.enforce_hibernation_limit()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Updates `keep_pinned_awake` and immediately enforces `max_active_tabs` when disabled.
+    pub fn set_keep_pinned_awake(&mut self, keep: bool) -> Vec<u64> {
+        self.keep_pinned_awake = keep;
+        if !keep {
+            self.enforce_hibernation_limit()
+        } else {
+            Vec::new()
         }
     }
 
@@ -1704,5 +1764,120 @@ mod tests {
             ),
             TabWakeStatus::NormalLive { remaining_secs: 0 }
         );
+    }
+
+    #[test]
+    fn test_c1_audio_stop_immediately_enforces_hibernation_limit() {
+        let mut manager = TabManager::new(1);
+        let (t_audio, _) = manager.create_tab("https://music.example/");
+        assert!(manager.set_tab_audio_playing(t_audio, true).is_empty());
+
+        // Opening t_active does not sleep t_audio while audio is playing.
+        let (t_active, hibernated) = manager.create_tab("https://docs.example/");
+        assert!(hibernated.is_empty());
+        assert!(!manager.get_tab(t_audio).unwrap().is_sleeping());
+
+        // Stopping audio clears the exemption and immediately hibernates t_audio.
+        let slept = manager.set_tab_audio_playing(t_audio, false);
+        assert_eq!(slept, vec![t_audio]);
+        assert!(manager.get_tab(t_audio).unwrap().is_sleeping());
+        assert!(!manager.get_tab(t_active).unwrap().is_sleeping());
+    }
+
+    #[test]
+    fn test_c1_unpin_immediately_enforces_hibernation_limit() {
+        let mut manager = TabManager::new(1);
+        let (t_pin, _) = manager.create_tab("https://pinned.example/");
+        let (pinned, hib1) = manager.toggle_pin_tab(t_pin);
+        assert!(pinned);
+        assert!(hib1.is_empty());
+
+        let (t_active, hib2) = manager.create_tab("https://active.example/");
+        assert!(hib2.is_empty());
+        assert!(!manager.get_tab(t_pin).unwrap().is_sleeping());
+
+        // Unpinning clears the exemption and immediately sleeps t_pin.
+        let (pinned_after, slept) = manager.toggle_pin_tab(t_pin);
+        assert!(!pinned_after);
+        assert_eq!(slept, vec![t_pin]);
+        assert!(manager.get_tab(t_pin).unwrap().is_sleeping());
+        assert!(!manager.get_tab(t_active).unwrap().is_sleeping());
+    }
+
+    #[test]
+    fn test_c1_clear_keep_awake_immediately_enforces_hibernation_limit() {
+        let mut manager = TabManager::new(1);
+        let (t_keep, _) = manager.create_tab("https://keep.example/");
+        let (kept, hib1) = manager.toggle_keep_awake_with_limit(t_keep);
+        assert!(kept);
+        assert!(hib1.is_empty());
+
+        let (t_active, hib2) = manager.create_tab("https://active.example/");
+        assert!(hib2.is_empty());
+        assert!(!manager.get_tab(t_keep).unwrap().is_sleeping());
+
+        let (kept_after, slept) = manager.toggle_keep_awake_with_limit(t_keep);
+        assert!(!kept_after);
+        assert_eq!(slept, vec![t_keep]);
+        assert!(manager.get_tab(t_keep).unwrap().is_sleeping());
+        assert!(!manager.get_tab(t_active).unwrap().is_sleeping());
+    }
+
+    #[test]
+    fn test_c1_disabling_keep_audio_or_pinned_settings_immediately_enforces_limit() {
+        let mut manager = TabManager::new(1);
+        let (t_audio, _) = manager.create_tab("https://radio.example/");
+        manager.get_tab_mut(t_audio).unwrap().is_audio_playing = true;
+        let (t_pin, _) = manager.create_tab("https://pin.example/");
+        manager.get_tab_mut(t_pin).unwrap().is_pinned = true;
+        let (t_active, hib) = manager.create_tab("https://active.example/");
+        assert!(hib.is_empty());
+
+        // Turning off keep_audio_awake sleeps t_audio immediately while t_pin stays awake.
+        let slept_audio = manager.set_keep_audio_awake(false);
+        assert_eq!(slept_audio, vec![t_audio]);
+        assert!(manager.get_tab(t_audio).unwrap().is_sleeping());
+        assert!(!manager.get_tab(t_pin).unwrap().is_sleeping());
+
+        // Turning off keep_pinned_awake sleeps t_pin immediately while t_active stays awake.
+        let slept_pin = manager.set_keep_pinned_awake(false);
+        assert_eq!(slept_pin, vec![t_pin]);
+        assert!(manager.get_tab(t_pin).unwrap().is_sleeping());
+        assert!(!manager.get_tab(t_active).unwrap().is_sleeping());
+    }
+
+    #[test]
+    fn test_c2_background_new_tab_stays_idle_and_records_hidden_since() {
+        let mut manager = TabManager::new(3);
+        let (t_active, _) = manager.create_tab("https://active.example/");
+        assert_eq!(manager.active_tab_id, Some(t_active));
+        assert!(manager.get_tab(t_active).unwrap().hidden_since.is_none());
+
+        // Open background tab (switch_immediately == false): must NOT steal focus and must
+        // start Idle with hidden_since recorded so visibility/freezing tracks it immediately.
+        let (t_bg, _) = manager.create_tab_with_options("https://bg.example/", true, false);
+        assert_eq!(manager.active_tab_id, Some(t_active));
+        let bg = manager.get_tab(t_bg).unwrap();
+        assert_eq!(bg.state, TabState::Idle);
+        assert!(bg.hidden_since.is_some());
+        assert!(!bg.is_frozen);
+
+        // Switching to the background tab clears hidden_since & is_frozen.
+        manager.get_tab_mut(t_bg).unwrap().is_frozen = true;
+        let (ok, _) = manager.switch_to_tab(t_bg);
+        assert!(ok);
+        let bg_now = manager.get_tab(t_bg).unwrap();
+        assert_eq!(bg_now.state, TabState::Active);
+        assert!(!bg_now.is_frozen);
+        assert!(bg_now.hidden_since.is_none());
+        // Previously active tab is now idle with hidden_since set.
+        assert!(manager.get_tab(t_active).unwrap().hidden_since.is_some());
+
+        // Sleeping clears is_frozen and hidden_since.
+        manager.get_tab_mut(t_active).unwrap().is_frozen = true;
+        manager.get_tab_mut(t_active).unwrap().mark_sleeping();
+        let slept = manager.get_tab(t_active).unwrap();
+        assert!(!slept.is_frozen);
+        assert!(slept.hidden_since.is_none());
     }
 }
