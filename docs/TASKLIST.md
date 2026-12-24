@@ -490,3 +490,103 @@
   - [x] Build lazy-cached, zero-crate SVG file-type icons with distinct shapes + crisp extension tags: archives (`zip`/`7z` zipper folder, `rar` WinRAR stacked books, `tar` sealed crate), installers (`deb` Debian swirl, `rpm` dial gauge, `exe`, `iso` disc, `dmg`, `apk`, `app`), documents (`pdf`, `docx`, `xlsx`, `pptx`, `pbix` Power BI bars, `txt`), media (`img`, `vid`, `mp3`, `yt-dlp` YouTube/TikTok/IG), and popular code languages (`rs`, `py`, `js`, `ts`, `tsx`/`jsx`, `html`, `css`, `json`/`toml`/`yaml`, `sql`, `sh`, `go`, `php`, `blade.php`, `c`, `cpp`, `java`, `kt`, `dart`, `vue`, `svelte`, `astro`, `graphql`, `cs`, `rb`, `ex`, `scala`, `swift`, `m`, `zig`, `lua`, `r`, `pl`, `ps1`, `nix`, `hs`, `sol`, `prisma`, `ipynb`)
 - [x] **36.2 — MPRIS Media Artwork Fallback (`src/engine/mod.rs`)**
   - [x] Fill missing `navigator.mediaSession.metadata.artwork` with `video.poster`, `og:image`, or the site's favicon when playback starts so Linux Waybar/Quickshell media widgets stop falling back to the Chromium logo
+
+---
+
+### Phase 37: Resource Usage Audit Fixes (CPU, GPU, I/O & Tab Sleep)
+- [-] **37.1 — Fix `CefViewport` Redraw Pacing for 24–60fps Video & Animations (`src/ui/viewport.rs`, `src/engine/mod.rs`)**
+  - [ ] Tune `rapid` frame-interval detection so 60fps video doesn't force continuous 144 FPS window redraws and 24–30fps video doesn't wake `frame_ready_stream()` to rebuild the full `IxoApp::view()` tree every frame
+- [-] **37.2 — Throttle `/proc` `smaps_rollup` & Favicon Disk Polling (`src/ui/update_events.rs`)**
+  - [ ] Run `request_process_tree_memory_refresh()` every 4s only while Eco popover or Task Manager is open (back off to 30–60s when closed)
+  - [ ] Only call `favicons.reload_if_cached()` for tabs/entries missing an in-memory handle instead of running `create_dir_all` + `fs::metadata` on every open tab every 4s
+- [-] **37.3 — Cache `detect_install_kind()` & Reorder Throttle in Updater (`src/browser/updater.rs`)**
+  - [ ] Cache `detect_install_kind()` in a `OnceLock<InstallKind>` and check the 5s throttle in `spawn_pacman_disk_check()` before querying package databases so Alt-Tab focus never forks `pacman`/`rpm`/`dpkg-query` synchronously on the UI thread
+- [-] **37.4 — Skip Redundant Favicon Refetch & Full-HTML Serialization (`src/ui/favicon_cache.rs`, `src/engine/mod.rs`)**
+  - [ ] Avoid clearing cached handles and re-downloading via `curl` in `cache_from_url()` when a valid icon is already cached on disk for the same host/URL
+  - [ ] Skip full-page `f.source(...)` HTML serialization in `on_load_end` when the host already has a valid cached favicon
+- [-] **37.5 — Tab Sleep Policy & Exempt/Background Bugfixes**
+  - [x] Keep `is_exempt_from_limit` (**A**) and `mark_idle()` resetting `last_accessed` (**D**) as-is so active tabs/videos don't unexpectedly reload
+  - [ ] Fix **C1**: call `enforce_hibernation_limit()` immediately when an exempt status clears (`AudioState { playing: false }`, unpin `TogglePinTab`, `TabToggleKeepAwake`, `SettingKeepAudioAwake` / `SettingKeepPinnedAwake`)
+  - [ ] Fix **C2**: call `sync_tab_visibility()` after `ensure_tab_webview()` in `OpenUrlInNewTab` when `switch_to_new_tab == false` so newly opened background tabs are immediately hidden
+  - [ ] *(Optional tuning)* Consider shortening Smart Hibernation grace (`ACTIVE_WORK_GRACE_SECS`: 30m → 10–15m) or raising typing threshold (5 → 15–20 chars) if RAM still feels high
+
+---
+
+### Phase 38: Deep RAM, VRAM & CPU Optimization (Zero-UX-Loss Audit)
+
+#### Round-2 Audit (Core Runtime, GPU Atlas, Adblock, CDP & Storage)
+- [-] **38.1 — Compact `ThreatDb` Hash Table (`src/filter/threats.rs`)** *[~25–45 MB RAM saved]*
+  - [ ] Replace `HashMap<String, ThreatKind>` (hundreds of thousands of heap `String`s) with a sorted `Vec<(u128, u8)>` (or `Vec<u64>` / `Vec<u128>` split by `ThreatKind`) queried via `binary_search`, plus `shrink_to_fit()` + `trim_process_heap()` after load/refresh (0% false negatives, practically 0% false positives with 128-bit hash)
+- [-] **38.2 — Cap Linux DMA-BUF Texture Ring to 6 Slots & Evict on Minimize (`src/ui/viewport.rs`)** *[~50–150 MB VRAM/shared RAM saved]*
+  - [ ] Lower `dmabuf_ring` eviction cap from `12` to `6` (matching the existing comment & swapchain depth) and verify `dmabuf_hit` ratio with `IXO_PERF_LOG=1` so 0 frame glitches occur
+- [-] **38.3 — `iced_wgpu` `Atlas::shrink()` & Compressed Built-in Wallpapers (`vendor/iced_wgpu/src/image/atlas.rs`, `assets/`)** *[~16–20 MB VRAM/RAM saved]*
+  - [ ] Add `Atlas::shrink()` in vendored `iced_wgpu` so texture layers freed by `deallocate()` actually release GPU/shared memory instead of staying allocated forever
+  - [ ] Convert `assets/ixo_bg1.png` (1.3 MB) & `assets/ixo_bg2.png` (826 KB) to high-quality WebP/JPG to cut binary size and decode spike
+- [-] **38.4 — `adblock::Engine` Binary Cache (`engine.dat`) & Deduplicate Hot-Path Checks (`src/filter/mod.rs`)** *[~20–40 MB startup RAM spike saved + faster startup/CPU]*
+  - [ ] Persist compiled `adblock::Engine` via `Engine::serialize()` / `Engine::deserialize()` into `filters/engine.dat` (invalidated when filter lists change) to skip text-parsing RAM spikes on startup
+  - [ ] Remove duplicate linear scans of `BLOCKED_HOST_SUFFIXES` / `BLOCKED_URL_PATTERNS` & per-request `request_url.to_lowercase()` already handled inside `adblock::Engine` — **keep** `if STRICT_MODE` (`STRICT_THIRD_PARTY_DOMAINS` / `PATHS`) intact
+- [-] **38.5 — Event-Driven UI Wakeups Replacing 100ms Tick Loop (`src/ui/app.rs`, `src/ipc.rs`)** *[Lower idle CPU & battery]*
+  - [ ] Wake `FRAME_WAKER` immediately when messages arrive on `ipc_rx` / `engine_rx` (<1ms latency) and slow idle housekeeping timer from `100ms` → `1000–2000ms`
+- [-] **38.6 — Stop Idle `cdp_mem` Background Polling & Enable Fast JS Throttling (`src/engine/cdp_mem.rs`, `src/engine/mod.rs`)** *[Lower idle CPU]*
+  - [ ] Only poll CDP `Performance.getMetrics` when Task Manager is open (or on demand) instead of attaching sessions to background tabs every 60s
+  - [ ] Add `QuickIntensiveWakeUpThrottlingAfterLoading` to Chromium `--enable-features` (throttles hidden JS timers after 10s instead of 5m; audio, WebSockets & notifications unaffected)
+- [-] **38.7 — Audit & Minimize Idle `Page.enable` DevTools Observer (`src/engine/mod.rs`)** *[Lower per-tab IPC/CPU overhead]*
+  - [ ] Verify whether `Page.disable` (or omitting `Page.enable`) still preserves `Page.addScriptToEvaluateOnNewDocument` & `Browser.setPermission` on navigation; keep user `F12` DevTools completely untouched
+- [-] **38.8 — Incremental SQLite History, Debounced Session Writes & Cached `SitePrefsStore` (`src/storage/`, `src/engine/mod.rs`)** *[Zero UI-thread hitches & disk churn]*
+  - [ ] Replace full `DELETE FROM history` + 2,000-row rewrite on every navigation/title change with incremental SQLite `INSERT/UPDATE` + pruning
+  - [ ] Debounce `save_session()` writes (e.g. 2–5s + flush on exit) and cache `SitePrefsStore` in memory (`RwLock`) instead of re-reading JSON from disk in 7 places inside `engine/mod.rs`
+
+#### Round-3 Audit (Tab Freezing, DevTools/WebPanel Leaks, `iced_wgpu` Trim Bug & Chromium Flags)
+- [-] **38.9 — Two-Stage Tab Lifecycle: Live → Chrome Native Freeze (`Page.setWebLifecycleState("frozen")`) → Sleeping (`src/engine/cdp_mem.rs`, `src/ui/app.rs`, `src/browser/tab.rs`)** *[~30–60% RAM & 0% CPU per background tab, ZERO reload!]*
+  - [ ] Add a middle **Frozen** stage via CDP `Page.setWebLifecycleState({ state: "frozen" })` + `HeapProfiler.collectGarbage` after ~60–90s hidden for background tabs (including Smart Hibernation form/reading/paused-video tabs) — **strictly skipping** tabs with playing audio, active screen share/WebRTC, granted `Notification` permission (e.g. WhatsApp Web/Discord/Gmail so real-time messages never pause), `keep_awake`, or `never_hibernate_hosts`
+  - [ ] Resume instantly (`<30ms`) via `Page.setWebLifecycleState({ state: "active" })` on tab switch with form inputs, scroll position, and paused YouTube timestamps 100% preserved
+- [-] **38.10 — Auto-Close Hidden DevTools (`F12`) After Grace Window (`src/ui/update_tabs.rs`, `src/ui/app.rs`)** *[~60–120 MB RAM saved]*
+  - [ ] Keep closed DevTools hidden for a 2–3 minute grace window (instant reopen while actively debugging), then automatically call `close_now()` + `evict_gpu_tab(u64::MAX - 1)` so the DevTools renderer + WebSocket bridge don't stay in RAM permanently
+- [-] **38.11 — Release Hidden Web Panel Buffers/Textures & Idle Auto-Freeze/Sleep (`src/ui/app.rs`)** *[~80–200 MB RAM + GPU texture saved]*
+  - [ ] Call `release_frame_buffer()` and `evict_gpu_tab(live.tab_id)` in `sync_web_panel_visibility()` whenever a Web Panel drawer is hidden (0% trade-off)
+  - [ ] Add idle auto-freeze for closed Web Panels **only** on sites without audio/granted `Notification` permission/`never_hibernate_hosts` (so sidebar WhatsApp/Discord notifications keep arriving)
+- [-] **38.12 — Fix `iced_wgpu` `raster::Cache::trim()` Wallpaper Leak, `StagingBelt` Retention & Zero-Copy Static Wallpaper (`vendor/iced_wgpu/src/image/`, `src/ui/app.rs`)** *[~16–24 MB VRAM/RAM saved]*
+  - [ ] Fix `raster::Cache::trim()` returning early when `should_trim == false` so leaving Startpage actually evicts the ~16 MB wallpaper texture even when the target tab's favicon is already cached
+  - [ ] Shrink/reset `worker::Instance` 4–8 MB `StagingBelt` pool after large wallpaper uploads
+  - [ ] Replace `WALLPAPER_*_BYTES.to_vec()` in `load_wallpaper_handle_for()` with zero-copy static slices (`Handle::from_bytes(WALLPAPER_*_BYTES)`)
+- [-] **38.13 — Release Frame Buffers, Evict GPU Textures & Hide Overlays on Window Minimize (`src/ui/app.rs`)** *[~30–100 MB VRAM/RAM saved while minimized]*
+  - [ ] In `set_window_minimized(true)`, call `release_frame_buffer()` + `evict_gpu_tab()` on visible tabs and also hide any open Glance, DevTools, or Web Panel webviews (restoring seamlessly on un-minimize)
+  - [ ] Trigger a debounced `spawn_background_memory_reclaim(true)` ~5–10s after minimizing (if not run recently) instead of waiting up to 60s so RAM drops promptly when switching to heavy apps/games
+- [-] **38.14 — Verified Unused Chromium Features & Eco Compositing Benchmark (`src/engine/mod.rs`)** *[Zero breaking changes; audited flag-by-flag]*
+  - [ ] Add only verified, non-redundant Privacy Sandbox / speculative-preload disables to `--disable-features`: `FencedFrames` (completes existing `Fledge`/`BrowsingTopics` disable), `SpeculationRulesPrefetchFuture`, `SpeculationRulesPointerHoverHeuristics`, `PreloadingHeuristicsMLModel` (completes existing `Prerender2` disable; prevents background hover pre-downloading of unclicked pages)
+  - [ ] *(Rejected after audit)* Do **NOT** disable `PaintHolding` (causes navigation blank-flash for ~0 MB gain), do **NOT** force-disable `Spellcheck` (affects red typo underlines; check if CEF even loads Hunspell `.bdic` first and expose as opt-in Settings toggle if needed), and skip redundant/no-op flags (`SafeBrowsingEnhancedProtection`, `ClientSideDetection`, `ScreenAI`, `SubresourceFilter`, `MetricsReporting`, `Ukm`) already disabled or absent in CEF
+  - [ ] Keep `--enable-prefer-compositing-to-lcd-text` **ON** in Normal Mode (prevents main-thread scroll jank in WA/Discord at 1080p); benchmark disabling it **only in Eco Mode** and revert if scroll smoothness degrades
+- [-] **38.15 — Bound In-Memory UI Caches (`src/ui/icons.rs`, `src/ui/favicon_cache.rs`)** *[Prevents long-session RAM creep]*
+  - [ ] Key `icon_cache()` by compact `u64` hash instead of owned full SVG `String`s and evict stale theme/workspace entries on theme switch
+  - [ ] Cap `FaviconCache::handles` (e.g. 128 MRU hosts, preserving active tabs, bookmarks toolbar & Startpage shortcuts)
+
+#### Round-4 Audit (GPU Pipeline Eviction Leaks, Cross-OS dGPU Wakeup & Dead Dependency Overhead)
+- [-] **38.16 — Implement `Pipeline::trim()` on `CefGpuPipeline` (`src/ui/viewport.rs`)** *[~100–175 MB VRAM/shared RAM leak fixed on Startpage/Settings/minimize]*
+  - [ ] Override `fn trim(&mut self) { drain_gpu_evictions(&mut self.tabs); }` on `impl Pipeline for CefGpuPipeline` so `PENDING_GPU_EVICTIONS` drains on the very next frame via `Engine::trim()` even when no `CefViewport` is on screen (Startpage, Settings, Downloads, or minimized)
+- [-] **38.17 — Evict GPU Textures on Glance & OAuth Popup Close (`src/ui/app.rs`)** *[~30–100 MB VRAM/shared RAM leak fixed]*
+  - [ ] Call `crate::ui::viewport::evict_gpu_tab(g.tab_id)` and `trim_process_heap()` inside `finalize_close_glance()` so closed Glance previews and OAuth popups don't remain pinned in `CefGpuPipeline.tabs`
+- [-] **38.18 — Default `WGPU_POWER_PREF="low"` Across All OSes & Render Modes (`src/engine/mod.rs`)** *[~50–150 MB dGPU RAM/VRAM + battery saved on hybrid laptops]*
+  - [ ] Set default `WGPU_POWER_PREF="low"` (when unset by user) on Windows (DX12 & OpenGL Compat), macOS, and Linux Compatibility Mode — not only Linux Zero-Copy — so `iced_wgpu` doesn't fall back to `PowerPreference::HighPerformance` and wake discrete GPUs just to draw browser chrome
+- [-] **38.19 — Remove Unused `iced` `"svg"` Feature & Audit `ashpd` Runtime (`Cargo.toml`, `src/engine/screen_share.rs`)** *[Smaller binary, removes duplicate `resvg 0.45`/`usvg 0.45` & dead `vector::Cache`]*
+  - [ ] Remove `"svg"` from `iced` features in `Cargo.toml` (0 usages of `iced::widget::svg` across `src/`; all SVGs rasterize via `src/ui/icons.rs`), eliminating the duplicate `resvg 0.45.1` + `usvg 0.45.1` crate graph and unused `iced_wgpu::image::vector::Cache`
+  - [ ] *(Verify before changing)* Evaluate switching `ashpd` from `async-std` to `tokio` on Linux so Wayland screen share doesn't pull a second async executor (`async-io`/`async-executor`/`blocking`) alongside `tokio`
+- [-] **38.20 — Clean Up Unbounded Long-Session Maps (`src/filter/mod.rs`, `src/engine/efficiency.rs`, `src/ui/favicon_cache.rs`)** *[Prevents long-session creep]*
+  - [ ] Remove closed `tab_id` entries from `ShieldRuntime::tab_blocked_counts`, prune dead PIDs from `PREV_SAMPLES`, and expire stale entries in `FAILED_HOSTS`
+
+#### Round-5 Audit (Zero-Copy Frame Handle Leak & CDP Pipe Buffer Retention)
+- [-] **38.21 — Clear `fb.accelerated = None` Inside `release_frame_buffer()` (`src/engine/mod.rs`)** *[~8–15 MB VRAM/shared RAM per hidden tab in Zero-Copy mode]*
+  - [ ] Set `fb.accelerated = None` in `CefTabHandle::release_frame_buffer()` so unconsumed Linux DMA-BUF `OwnedFd` / Windows DXGI `HANDLE` / macOS `IOSurface` frames are immediately released when a tab, DevTools, or Web Panel is hidden
+- [-] **38.22 — Zero-Copy Parse & Shrink `cdp_pipe::reader_loop` Buffer (`src/engine/cdp_pipe.rs`)** *[Fixes permanent 10–256 MB RAM retention after heavy DevTools inspection]*
+  - [ ] Parse JSON directly from `&buf[..pos]` instead of copying into a new `Vec<u8>` via `buf.drain(..=pos).collect()` (eliminates 2× RAM spike on large DevTools DOM/network/heap payloads)
+  - [ ] Call `buf.shrink_to(64 * 1024)` whenever `buf.is_empty() && buf.capacity() > 256 * 1024` so `ixo-cdp-pipe` never retains multi-megabyte buffers for the rest of the session
+
+---
+
+### Phase 39: Multi-Window Support ("Open in New Window")
+- [ ] **39.1 — Single-Process Multi-Window Architecture via `iced::daemon` + `window::open` (`src/main.rs`, `src/ui/app.rs`, `src/engine/mod.rs`, `src/ipc.rs`)**
+  - [x] Architecture locked to **Option A**: single-process multi-window (`iced::daemon` + `window::open`) so new windows share cookies/logins/bookmarks/history/extensions AND share one CEF GPU/Network/Adblock/ThreatDb runtime (saves ~250–400 MB RAM per extra window vs spawning a separate OS process, and avoids Chromium `SingletonLock` profile conflict)
+  - [ ] Refactor `IxoApp` root into per-window state keyed by `window::Id` (`HashMap<window::Id, WindowState>`) sharing global services (CEF runtime, bookmarks, history, passwords, adblock, threat DB, session store)
+  - [ ] Route IPC forwarded URLs, focus signals, and window close/exit cleanly across multiple open windows
+- [ ] **39.2 — Right-Click Context Menu & Shortcuts (`src/ui/panels.rs`, `src/ui/overlays.rs`, `src/ui/update_tabs.rs`, `src/ui/update_overlays.rs`)**
+  - [ ] Add **"Open Link in New Window"** to the webpage right-click context menu (`view_web_context_menu_overlay`)
+  - [ ] Add **"Open / Move Tab in New Window"** to the tab right-click context menu, plus **"New Window" (`Ctrl+N`)** in App Menu & Command Palette
