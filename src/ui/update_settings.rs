@@ -887,6 +887,28 @@ impl IxoApp {
                 let _ = self.config.save();
                 Task::none()
             }
+            Message::SettingLowRamSharedRenderer(v) => {
+                self.config.performance.low_ram_shared_renderer = v;
+                self.pending_confirm_low_ram_shared_renderer = false;
+                self.persist_config();
+                self.pending_window_requests
+                    .push(WindowRequest::SyncLowRamSharedRenderer(v));
+                self.settings_status_toast = Some(
+                    if v != crate::engine::low_ram_shared_renderer_active_at_boot() {
+                        if v {
+                            "Low-RAM Shared Renderer enabled — restart Ixo to apply"
+                        } else {
+                            "Low-RAM Shared Renderer disabled — restart Ixo to apply"
+                        }
+                    } else if v {
+                        "Low-RAM Shared Renderer remains active."
+                    } else {
+                        "Standard Site Isolation remains active."
+                    }
+                    .to_string(),
+                );
+                Task::none()
+            }
             Message::SettingNeverHibernateInputChanged(v) => {
                 self.settings_never_hibernate_input = v;
                 Task::none()

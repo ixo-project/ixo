@@ -262,6 +262,7 @@ pub enum WindowRequest {
     },
     CloseThisWindow,
     QuitApplication,
+    SyncLowRamSharedRenderer(bool),
 }
 
 /// Distinguishes how an [`IxoApp`] window is initialized by [`crate::ui::IxoDaemon`].
@@ -616,6 +617,10 @@ pub enum Message {
     SettingScrollSpeed(f32),
     SettingEcoMode(bool),
     SettingAutoEcoOnBattery(bool),
+    SettingLowRamSharedRenderer(bool),
+    EcoToggleLowRamSharedRenderer,
+    ConfirmEnableLowRamSharedRenderer,
+    DismissConfirmLowRamSharedRenderer,
     SettingNeverHibernateInputChanged(String),
     SettingAddNeverHibernateHost,
     SettingRemoveNeverHibernateHost(String),
@@ -1018,6 +1023,7 @@ pub struct IxoApp {
     pub(super) wp_custom_previews: HashMap<String, image::Handle>,
     pub(super) pending_confirm_quit: bool,
     pub(super) pending_confirm_close_others: Option<u64>,
+    pub(super) pending_confirm_low_ram_shared_renderer: bool,
     pub(super) devtools_open: bool,
     pub(super) devtools_bottom: bool,
     pub(super) devtools_tab_id: u64,
@@ -2442,6 +2448,7 @@ impl IxoApp {
             wp_custom_previews,
             pending_confirm_quit: false,
             pending_confirm_close_others: None,
+            pending_confirm_low_ram_shared_renderer: false,
             devtools_open: false,
             devtools_bottom: devtools_bottom_init,
             devtools_tab_id,
@@ -2682,6 +2689,14 @@ impl IxoApp {
 
     pub(super) fn take_window_requests(&mut self) -> Vec<WindowRequest> {
         std::mem::take(&mut self.pending_window_requests)
+    }
+
+    pub(super) fn persist_config(&self) {
+        // Avoid overwriting the user's real ~/.config/ixo/config.toml during unit tests.
+        #[cfg(not(test))]
+        {
+            let _ = self.config.save();
+        }
     }
 
     /// Collects all visible foreground URLs in this window (active tab, split pane, open Glance,
@@ -5914,6 +5929,9 @@ impl IxoApp {
         }
         if let Some(confirm_modal) = self.view_confirm_dialog_overlay() {
             layers = layers.push(confirm_modal);
+        }
+        if let Some(low_ram_modal) = self.view_low_ram_confirm_modal() {
+            layers = layers.push(low_ram_modal);
         }
         if let Some(split_zone) = self.view_drag_split_zone_overlay() {
             layers = layers.push(split_zone);

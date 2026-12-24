@@ -797,6 +797,10 @@ impl IxoApp {
                                 return self.update(Message::OpenTaskManager);
                             }
                         }
+                        if self.pending_confirm_low_ram_shared_renderer {
+                            self.pending_confirm_low_ram_shared_renderer = false;
+                            return Task::none();
+                        }
                         if self.web_fullscreen {
                             if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
                                 wv.exit_fullscreen();
@@ -855,6 +859,7 @@ impl IxoApp {
                         self.pending_external_protocol = None;
                         self.pending_confirm_quit = false;
                         self.pending_confirm_close_others = None;
+                        self.pending_confirm_low_ram_shared_renderer = false;
                         self.workspace_modal_open = false;
                         self.workspace_popover_open = false;
                         self.workspace_menu_open = false;
@@ -1105,6 +1110,7 @@ impl IxoApp {
                         && !self.url_focused
                         && !self.find_bar_open
                         && !self.cmd_palette_open
+                        && !self.pending_confirm_low_ram_shared_renderer
                     {
                         let is_typing = text
                             .as_ref()

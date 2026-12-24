@@ -1011,17 +1011,30 @@ fn current_time_hhmm() -> String {
     chrono::Local::now().format("%H:%M").to_string()
 }
 
+static LOW_RAM_SHARED_RENDERER_AT_BOOT: AtomicBool = AtomicBool::new(false);
+
+pub fn low_ram_shared_renderer_active_at_boot() -> bool {
+    LOW_RAM_SHARED_RENDERER_AT_BOOT.load(Ordering::Acquire)
+}
+
 /// Verified, non-redundant Chromium `--disable-features` shared across all platforms.
 const BASE_DISABLED_FEATURES: &str = "BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations,FedCm,LiveCaption,LiveCaptionMultiLanguage,GlobalMediaControls,LensOverlay,TabOrganization,HistoryEmbeddings,ReadingList,ShoppingList,BrowsingTopics,Fledge,InterestGroupStorage,AttributionReportingCrossAppWeb,ConversionMeasurement,SharedStorageAPI,PrivateAggregationApi,PrivacySandboxAdsAPIsOverride,FencedFrames,SpeculationRulesPrefetchFuture,SpeculationRulesPointerHoverHeuristics,PreloadingHeuristicsMLModel";
 
-fn chromium_disabled_features(is_linux: bool, disable_vulkan: bool) -> String {
-    let mut out = String::with_capacity(BASE_DISABLED_FEATURES.len() + 72);
+fn chromium_disabled_features(
+    is_linux: bool,
+    disable_vulkan: bool,
+    low_ram_shared_renderer: bool,
+) -> String {
+    let mut out = String::with_capacity(BASE_DISABLED_FEATURES.len() + 104);
     if is_linux {
         out.push_str("VaapiVideoDecoder,VaapiVideoEncoder,VaapiIgnoreDriverChecks,");
     }
     out.push_str(BASE_DISABLED_FEATURES);
     if is_linux && disable_vulkan {
         out.push_str(",Vulkan");
+    }
+    if low_ram_shared_renderer {
+        out.push_str(",SitePerProcess,IsolateOrigins");
     }
     out
 }
@@ -1040,11 +1053,29 @@ wrap_app! {
     impl App {
         fn on_before_command_line_processing(
             &self,
-            _process_type: Option<&CefString>,
+            process_type: Option<&CefString>,
             command_line: Option<&mut CommandLine>,
         ) {
             if let Some(cmd) = command_line {
                 let cfg = crate::config::Config::load();
+                let low_ram_shared = cfg.performance.low_ram_shared_renderer;
+                if low_ram_shared {
+                    LOW_RAM_SHARED_RENDERER_AT_BOOT.store(true, Ordering::Release);
+                    cmd.append_switch(Some(&CefString::from("disable-site-isolation-trials")));
+                    let is_browser_process = process_type
+                        .map(|s| s.to_string().is_empty())
+                        .unwrap_or(true)
+                        && !std::env::args_os()
+                            .any(|a| a.to_string_lossy().starts_with("--type="));
+                    if is_browser_process {
+                        static LOGGED_LOW_RAM: AtomicBool = AtomicBool::new(false);
+                        if !LOGGED_LOW_RAM.swap(true, Ordering::AcqRel) {
+                            eprintln!(
+                                "[ixo][mem] Low-RAM Shared Renderer mode active (Site Isolation disabled)"
+                            );
+                        }
+                    }
+                }
                 // Disable Chromium's mouse-wheel-only ScrollAnimator so CEF OSR executes
                 // 1:1 touchpad pixel deltas with 0ms lag and lets CefViewport drive 144Hz
                 // smooth-wheel physics cleanly for discrete mouse wheels.
@@ -1104,7 +1135,11 @@ wrap_app! {
                         disable_vulkan_feature = true;
                     }
                     cmd.append_switch(Some(&CefString::from("disable-accelerated-video-decode")));
-                    let linux_disabled = chromium_disabled_features(true, disable_vulkan_feature);
+                    let linux_disabled = chromium_disabled_features(
+                        true,
+                        disable_vulkan_feature,
+                        low_ram_shared,
+                    );
                     cmd.append_switch_with_value(
                         Some(&CefString::from("disable-features")),
                         Some(&CefString::from(linux_disabled.as_str())),
@@ -1112,7 +1147,7 @@ wrap_app! {
                 }
                 #[cfg(not(target_os = "linux"))]
                 {
-                    let disabled = chromium_disabled_features(false, false);
+                    let disabled = chromium_disabled_features(false, false, low_ram_shared);
                     cmd.append_switch_with_value(
                         Some(&CefString::from("disable-features")),
                         Some(&CefString::from(disabled.as_str())),
@@ -6117,7 +6152,7 @@ mod popup_tests {
             assert!(enabled.contains("IntensiveWakeUpThrottling"));
             assert!(enabled.contains("QuickIntensiveWakeUpThrottlingAfterLoading"));
 
-            let disabled = chromium_disabled_features(is_linux, false);
+            let disabled = chromium_disabled_features(is_linux, false, false);
             for required in [
                 "FencedFrames",
                 "SpeculationRulesPrefetchFuture",
@@ -6130,8 +6165,32 @@ mod popup_tests {
                 assert!(!disabled.contains(rejected), "unexpected {rejected}");
             }
         }
-        assert!(chromium_disabled_features(true, true).ends_with(",Vulkan"));
-        assert!(!chromium_disabled_features(true, false).contains("Vulkan"));
+        assert!(chromium_disabled_features(true, true, false).ends_with(",Vulkan"));
+        assert!(!chromium_disabled_features(true, false, false).contains("Vulkan"));
+    }
+
+    #[test]
+    fn chromium_disabled_features_appends_site_isolation_only_when_low_ram_enabled() {
+        for is_linux in [false, true] {
+            for disable_vulkan in [false, true] {
+                let off = chromium_disabled_features(is_linux, disable_vulkan, false);
+                let off_features: Vec<&str> = off.split(',').collect();
+                assert!(
+                    !off_features.contains(&"SitePerProcess"),
+                    "SitePerProcess must not be disabled by default"
+                );
+                assert!(
+                    !off_features.contains(&"IsolateOrigins"),
+                    "IsolateOrigins must not be disabled by default"
+                );
+
+                let on = chromium_disabled_features(is_linux, disable_vulkan, true);
+                let on_features: Vec<&str> = on.split(',').collect();
+                assert!(on_features.contains(&"SitePerProcess"));
+                assert!(on_features.contains(&"IsolateOrigins"));
+                assert!(on.ends_with(",SitePerProcess,IsolateOrigins"));
+            }
+        }
     }
 
     #[test]
