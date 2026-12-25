@@ -9,6 +9,8 @@ use base64::Engine as _;
 const POLL_INTERVAL: Duration = Duration::from_secs(15);
 const IO_TIMEOUT: Duration = Duration::from_millis(1500);
 const FAST_IO_TIMEOUT: Duration = Duration::from_millis(400);
+const GC_IO_TIMEOUT: Duration = Duration::from_millis(2500);
+const MAX_GC_TARGETS_PER_RECLAIM: usize = 16;
 const MAX_FRAME_BYTES: u64 = 1 << 20;
 const MAX_MESSAGES_PER_CALL: usize = 24;
 
@@ -534,22 +536,108 @@ fn call_with_params(
     Err(io::ErrorKind::TimedOut.into())
 }
 
-/// Triggers Chromium's non-destructive `moderate` memory pressure signal across the browser,
-/// GPU, and renderer processes, plus safe V8 garbage collection (`HeapProfiler.collectGarbage`)
-/// on live background pages. NEVER uses `Memory.forciblyPurgeJavaScriptMemory` (which destroys
-/// `WindowProxy` / JS execution contexts and breaks click handlers & WebSockets).
-pub fn reclaim_browser_memory(port: u16, exclude_urls: &[String], include_foreground_gc: bool) {
+fn memory_pressure_params(critical: bool) -> &'static str {
+    if critical {
+        "{\"level\":\"critical\"}"
+    } else {
+        "{\"level\":\"moderate\"}"
+    }
+}
+
+/// Selects and orders CDP targets eligible for safe `HeapProfiler.collectGarbage`:
+/// 1. Background `page` targets (non-excluded http/https)
+/// 2. `worker`, `shared_worker`, `service_worker`, and `iframe` targets (including `blob:` and
+///    `chrome-extension:` workers such as WhatsApp Web's DedicatedWorkers and extension SWs)
+/// 3. Foreground `page` targets (only when `include_foreground_gc` is true)
+fn select_reclaim_gc_targets<'a>(
+    targets: &'a [serde_json::Value],
+    excluded: &std::collections::HashSet<String>,
+    include_foreground_gc: bool,
+) -> Vec<&'a serde_json::Value> {
+    let mut bg_pages = Vec::new();
+    let mut workers_and_frames = Vec::new();
+    let mut fg_pages = Vec::new();
+
+    for target in targets {
+        let kind = target.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let url = target.get("url").and_then(|v| v.as_str()).unwrap_or("");
+        if url.is_empty()
+            || url.starts_with("devtools://")
+            || url.contains("chrome-devtools-frontend")
+        {
+            continue;
+        }
+        match kind {
+            "page" => {
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    continue;
+                }
+                if excluded.contains(&normalize_target_url(url)) {
+                    if include_foreground_gc {
+                        fg_pages.push(target);
+                    }
+                } else {
+                    bg_pages.push(target);
+                }
+            }
+            "worker" | "shared_worker" | "service_worker" => {
+                if url.starts_with("http://")
+                    || url.starts_with("https://")
+                    || url.starts_with("blob:http://")
+                    || url.starts_with("blob:https://")
+                    || url.starts_with("chrome-extension://")
+                {
+                    workers_and_frames.push(target);
+                }
+            }
+            "iframe" => {
+                if (url.starts_with("http://") || url.starts_with("https://"))
+                    && (include_foreground_gc || !excluded.contains(&normalize_target_url(url)))
+                {
+                    workers_and_frames.push(target);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut ordered = Vec::with_capacity(
+        (bg_pages.len() + workers_and_frames.len() + fg_pages.len())
+            .min(MAX_GC_TARGETS_PER_RECLAIM),
+    );
+    for t in bg_pages
+        .into_iter()
+        .chain(workers_and_frames)
+        .chain(fg_pages)
+        .take(MAX_GC_TARGETS_PER_RECLAIM)
+    {
+        ordered.push(t);
+    }
+    ordered
+}
+
+/// Triggers Chromium's non-destructive `moderate` or `critical` memory pressure signal across
+/// the browser, GPU, and renderer processes, plus safe V8 garbage collection
+/// (`HeapProfiler.collectGarbage`) on live pages, iframes, DedicatedWorkers, and ServiceWorkers.
+/// NEVER uses `Memory.forciblyPurgeJavaScriptMemory` (which destroys `WindowProxy` / JS
+/// execution contexts and breaks click handlers & WebSockets).
+pub fn reclaim_browser_memory(
+    port: u16,
+    exclude_urls: &[String],
+    include_foreground_gc: bool,
+    critical_pressure: bool,
+) {
     if !transport_available(port) {
         return;
     }
     let _ = browser_call(
         port,
         "Memory.simulatePressureNotification",
-        "{\"level\":\"moderate\"}",
-        FAST_IO_TIMEOUT,
+        memory_pressure_params(critical_pressure),
+        IO_TIMEOUT,
     );
 
-    let Ok(targets) = list_targets(port, FAST_IO_TIMEOUT) else {
+    let Ok(targets) = list_targets(port, IO_TIMEOUT) else {
         return;
     };
     let excluded: std::collections::HashSet<String> = exclude_urls
@@ -557,31 +645,13 @@ pub fn reclaim_browser_memory(port: u16, exclude_urls: &[String], include_foregr
         .map(|u| normalize_target_url(u))
         .collect();
 
-    let mut collected = 0usize;
-    for target in &targets {
-        if collected >= 8 {
-            break;
-        }
-        if target.get("type").and_then(|v| v.as_str()) != Some("page") {
-            continue;
-        }
-        let url = target.get("url").and_then(|v| v.as_str()).unwrap_or("");
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
-            continue;
-        }
-        if !include_foreground_gc && excluded.contains(&normalize_target_url(url)) {
-            continue;
-        }
-        if target_calls(
+    for target in select_reclaim_gc_targets(&targets, &excluded, include_foreground_gc) {
+        let _ = target_calls(
             port,
             target,
             &[("HeapProfiler.collectGarbage", "{}")],
-            FAST_IO_TIMEOUT,
-        )
-        .is_ok()
-        {
-            collected += 1;
-        }
+            GC_IO_TIMEOUT,
+        );
     }
 }
 
@@ -635,23 +705,33 @@ fn matching_page_targets_by_url<'a>(
         .collect()
 }
 
-fn freeze_cdp_commands(frozen: bool) -> &'static [(&'static str, &'static str)] {
+fn lifecycle_state_command(frozen: bool) -> (&'static str, &'static str) {
     if frozen {
-        &[
-            ("HeapProfiler.collectGarbage", "{}"),
-            ("Page.setWebLifecycleState", "{\"state\":\"frozen\"}"),
-        ]
+        ("Page.setWebLifecycleState", "{\"state\":\"frozen\"}")
     } else {
-        &[("Page.setWebLifecycleState", "{\"state\":\"active\"}")]
+        ("Page.setWebLifecycleState", "{\"state\":\"active\"}")
     }
+}
+
+/// Runs best-effort GC before freezing and ALWAYS sends `Page.setWebLifecycleState` even if
+/// GC times out or fails, so heavy SPAs cannot silently skip Stage-1 Freeze.
+fn execute_freeze_steps(
+    frozen: bool,
+    mut run_gc: impl FnMut() -> io::Result<()>,
+    mut run_lifecycle: impl FnMut((&'static str, &'static str)) -> io::Result<()>,
+) -> bool {
+    if frozen {
+        let _ = run_gc();
+    }
+    run_lifecycle(lifecycle_state_command(frozen)).is_ok()
 }
 
 /// Transitions a live Chromium page target matching `url` between Chrome's native `frozen`
 /// and `active` Page Lifecycle states via CDP `Page.setWebLifecycleState`.
 ///
-/// * `frozen == true`: runs V8 GC (`HeapProfiler.collectGarbage`) and freezes the hidden page
-///   so its JS timers/tasks pause with 0% CPU and ~30–60% lower RAM while preserving DOM,
-///   scroll, form inputs, and paused media state.
+/// * `frozen == true`: runs best-effort V8 GC (`HeapProfiler.collectGarbage`, 2.5s timeout)
+///   and unconditionally freezes the hidden page so its JS timers/tasks pause with 0% CPU
+///   and ~30–60% lower RAM while preserving DOM, scroll, form inputs, and paused media state.
 /// * `frozen == false`: resumes the page to `active` in `<30ms` with zero reload.
 pub fn set_tab_frozen_by_url(port: u16, url: &str, frozen: bool) -> bool {
     if !transport_available(port) {
@@ -661,17 +741,29 @@ pub fn set_tab_frozen_by_url(port: u16, url: &str, frozen: bool) -> bool {
     if !(normalized.starts_with("http://") || normalized.starts_with("https://")) {
         return false;
     }
-    let Ok(targets) = list_targets(port, FAST_IO_TIMEOUT) else {
+    let Ok(targets) = list_targets(port, IO_TIMEOUT) else {
         return false;
     };
     let matches = matching_page_targets_by_url(&targets, &normalized);
     if matches.is_empty() {
         return false;
     }
-    let cmds = freeze_cdp_commands(frozen);
     let mut any_ok = false;
     for target in matches {
-        if target_calls(port, target, cmds, FAST_IO_TIMEOUT).is_ok() {
+        let ok = execute_freeze_steps(
+            frozen,
+            || {
+                target_calls(
+                    port,
+                    target,
+                    &[("HeapProfiler.collectGarbage", "{}")],
+                    GC_IO_TIMEOUT,
+                )
+                .map(|_| ())
+            },
+            |cmd| target_calls(port, target, &[cmd], IO_TIMEOUT).map(|_| ()),
+        );
+        if ok {
             any_ok = true;
             if frozen {
                 break;
@@ -738,26 +830,84 @@ mod tests {
     }
 
     #[test]
-    fn freeze_cdp_commands_builds_valid_freeze_and_resume_payloads() {
-        let freeze = freeze_cdp_commands(true);
-        assert_eq!(freeze.len(), 2);
-        assert!(freeze
-            .iter()
-            .any(|(m, p)| *m == "HeapProfiler.collectGarbage" && *p == "{}"));
-        let freeze_state = freeze
-            .iter()
-            .find(|(m, _)| *m == "Page.setWebLifecycleState")
-            .expect("freeze lifecycle command");
-        let parsed_freeze: serde_json::Value =
-            serde_json::from_str(freeze_state.1).expect("valid freeze json");
-        assert_eq!(parsed_freeze, json!({ "state": "frozen" }));
+    fn pressure_level_payload_switches_between_moderate_and_critical() {
+        let mod_val: serde_json::Value =
+            serde_json::from_str(memory_pressure_params(false)).expect("valid moderate json");
+        assert_eq!(mod_val, json!({ "level": "moderate" }));
+        let crit_val: serde_json::Value =
+            serde_json::from_str(memory_pressure_params(true)).expect("valid critical json");
+        assert_eq!(crit_val, json!({ "level": "critical" }));
+    }
 
-        let resume = freeze_cdp_commands(false);
-        assert_eq!(resume.len(), 1);
-        assert_eq!(resume[0].0, "Page.setWebLifecycleState");
-        let parsed_resume: serde_json::Value =
-            serde_json::from_str(resume[0].1).expect("valid resume json");
-        assert_eq!(parsed_resume, json!({ "state": "active" }));
+    #[test]
+    fn reclaim_target_filter_includes_workers_and_service_workers_and_orders_priority() {
+        let targets = vec![
+            json!({ "id": "fg", "type": "page", "url": "https://www.youtube.com/watch?v=1" }),
+            json!({ "id": "dt", "type": "page", "url": "devtools://devtools/bundled/inspector.html" }),
+            json!({ "id": "w1", "type": "worker", "url": "blob:https://web.whatsapp.com/abc-123" }),
+            json!({ "id": "sw1", "type": "service_worker", "url": "chrome-extension://dagcmkpagjlhakfdhnbomgmjdpkdklff/background.js" }),
+            json!({ "id": "if1", "type": "iframe", "url": "https://accounts.google.com/frame" }),
+            json!({ "id": "bg", "type": "page", "url": "https://web.whatsapp.com/" }),
+        ];
+        let mut excluded = std::collections::HashSet::new();
+        excluded.insert(normalize_target_url("https://www.youtube.com/watch?v=1"));
+
+        let bg_only: Vec<&str> = select_reclaim_gc_targets(&targets, &excluded, false)
+            .into_iter()
+            .filter_map(|t| t.get("id").and_then(|v| v.as_str()))
+            .collect();
+        assert_eq!(bg_only, vec!["bg", "w1", "sw1", "if1"]);
+
+        let with_fg: Vec<&str> = select_reclaim_gc_targets(&targets, &excluded, true)
+            .into_iter()
+            .filter_map(|t| t.get("id").and_then(|v| v.as_str()))
+            .collect();
+        assert_eq!(with_fg, vec!["bg", "w1", "sw1", "if1", "fg"]);
+    }
+
+    #[test]
+    fn freeze_sends_lifecycle_state_even_when_gc_fails() {
+        let mut gc_ran = false;
+        let mut sent_cmd: Option<(&str, &str)> = None;
+        let ok = execute_freeze_steps(
+            true,
+            || {
+                gc_ran = true;
+                Err(io::ErrorKind::TimedOut.into())
+            },
+            |cmd| {
+                sent_cmd = Some(cmd);
+                Ok(())
+            },
+        );
+        assert!(ok, "freeze must still succeed when best-effort GC times out");
+        assert!(gc_ran);
+        let (method, params) = sent_cmd.expect("lifecycle state command must be sent");
+        assert_eq!(method, "Page.setWebLifecycleState");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(params).unwrap(),
+            json!({ "state": "frozen" })
+        );
+
+        let mut gc_ran_resume = false;
+        let mut resume_cmd: Option<(&str, &str)> = None;
+        let ok_resume = execute_freeze_steps(
+            false,
+            || {
+                gc_ran_resume = true;
+                Ok(())
+            },
+            |cmd| {
+                resume_cmd = Some(cmd);
+                Ok(())
+            },
+        );
+        assert!(ok_resume);
+        assert!(!gc_ran_resume, "unfreeze must not stall waiting for GC");
+        assert_eq!(
+            resume_cmd,
+            Some(("Page.setWebLifecycleState", "{\"state\":\"active\"}"))
+        );
     }
 
     #[test]

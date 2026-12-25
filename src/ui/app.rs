@@ -1154,7 +1154,83 @@ pub struct IxoApp {
     pub(super) started_at: Instant,
     pub(super) startup_trim_done: bool,
     pub(super) mem_reclaim_in_flight: Arc<AtomicBool>,
+    pub(super) freeze_res_tx: mpsc::Sender<FreezeResult>,
+    pub(super) freeze_res_rx: mpsc::Receiver<FreezeResult>,
+    pub(super) reclaim_done_tx: mpsc::Sender<(usize, u64, u64)>,
+    pub(super) reclaim_done_rx: mpsc::Receiver<(usize, u64, u64)>,
     pub(super) on_battery: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum FreezeResult {
+    Tab { tab_id: u64, ok: bool },
+    WebPanel { idx: usize, ok: bool },
+}
+
+const HIDDEN_TAB_FPS: i32 = 10;
+const RECLAIM_MODERATE_QUIET_BYTES: u64 = 400 * 1024 * 1024;
+const RECLAIM_MODERATE_ACTIVE_BYTES: u64 = 550 * 1024 * 1024;
+const RECLAIM_CRITICAL_ECO_BYTES: u64 = 750 * 1024 * 1024;
+const RECLAIM_CRITICAL_ACTIVE_BYTES: u64 = 1100 * 1024 * 1024;
+const RECLAIM_EMERGENCY_PASSIVE_BYTES: u64 = 1400 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AutoReclaimAction {
+    None,
+    Moderate { include_foreground_gc: bool },
+    Critical { include_foreground_gc: bool },
+}
+
+/// Two-tier adaptive auto-reclaim policy:
+/// * Tier 1 (`Moderate`): routine background GC + `moderate` pressure during idle windows.
+/// * Tier 2 (`Critical`): runaway guard above 1.1 GB (750 MB in Eco Mode) that escalates to
+///   Chromium's `critical` memory pressure and compacts foreground pages & workers too.
+pub(crate) fn decide_auto_reclaim(
+    ram_bytes: u64,
+    elapsed_since_last_secs: u64,
+    idle_secs: u64,
+    window_minimized: bool,
+    unfocused: bool,
+    eco_mode: bool,
+    allow_fg_reclaim: bool,
+) -> AutoReclaimAction {
+    let critical_threshold = if eco_mode {
+        RECLAIM_CRITICAL_ECO_BYTES
+    } else {
+        RECLAIM_CRITICAL_ACTIVE_BYTES
+    };
+    if ram_bytes >= critical_threshold {
+        if elapsed_since_last_secs >= 60 && (window_minimized || idle_secs >= 10) {
+            return AutoReclaimAction::Critical {
+                include_foreground_gc: true,
+            };
+        }
+        if ram_bytes >= RECLAIM_EMERGENCY_PASSIVE_BYTES
+            && elapsed_since_last_secs >= 90
+            && idle_secs >= 3
+        {
+            return AutoReclaimAction::Critical {
+                include_foreground_gc: true,
+            };
+        }
+    }
+
+    let is_quiet = window_minimized || unfocused || eco_mode;
+    let mod_interval = if is_quiet { 60 } else { 90 };
+    let mod_threshold = if is_quiet {
+        RECLAIM_MODERATE_QUIET_BYTES
+    } else {
+        RECLAIM_MODERATE_ACTIVE_BYTES
+    };
+    if ram_bytes >= mod_threshold
+        && elapsed_since_last_secs >= mod_interval
+        && (window_minimized || idle_secs >= 10)
+    {
+        return AutoReclaimAction::Moderate {
+            include_foreground_gc: allow_fg_reclaim,
+        };
+    }
+    AutoReclaimAction::None
 }
 
 pub(super) fn format_display_url(url: &str) -> String {
@@ -1198,6 +1274,14 @@ pub(crate) fn trim_process_heap() {
 }
 
 pub(super) fn spawn_cdp_set_tab_frozen(url: String, frozen: bool) {
+    spawn_cdp_set_tab_frozen_with_ack(url, frozen, None);
+}
+
+fn spawn_cdp_set_tab_frozen_with_ack(
+    url: String,
+    frozen: bool,
+    ack: Option<(mpsc::Sender<FreezeResult>, bool, u64)>,
+) {
     if url.is_empty() || is_internal_page(&url) || url == "about:blank" {
         return;
     }
@@ -1205,8 +1289,57 @@ pub(super) fn spawn_cdp_set_tab_frozen(url: String, frozen: bool) {
     let _ = std::thread::Builder::new()
         .name(if frozen { "ixo-tab-freeze" } else { "ixo-tab-unfreeze" }.to_string())
         .spawn(move || {
-            let _ = crate::engine::set_tab_frozen_by_url(port, &url, frozen);
+            let ok = crate::engine::set_tab_frozen_by_url(port, &url, frozen);
+            if let Some((tx, is_web_panel, id)) = ack {
+                let res = if is_web_panel {
+                    FreezeResult::WebPanel {
+                        idx: id as usize,
+                        ok,
+                    }
+                } else {
+                    FreezeResult::Tab { tab_id: id, ok }
+                };
+                let _ = tx.send(res);
+                crate::engine::wake_ui_event_loop();
+            }
         });
+}
+
+/// Real-time messaging/chat domains whose web apps deliver live notifications via an
+/// in-page WebSocket (unlike content sites such as YouTube whose Web Push runs via a
+/// ServiceWorker or does not require an unfrozen background tab).
+const REALTIME_NOTIFICATION_HOSTS: &[&str] = &[
+    "whatsapp.com",
+    "discord.com",
+    "telegram.org",
+    "slack.com",
+    "teams.microsoft.com",
+    "teams.live.com",
+    "element.io",
+    "messenger.com",
+    "chat.google.com",
+    "signal.org",
+    "line.me",
+    "wechat.com",
+    "web.skype.com",
+    "zulipchat.com",
+    "mattermost.com",
+    "guilded.gg",
+    "revolt.chat",
+];
+
+pub(super) fn is_realtime_notification_host(url: &str) -> bool {
+    let Some(host) = crate::storage::site_prefs::host_from_url(url)
+        .or_else(|| crate::filter::extract_host_lower(url))
+    else {
+        return false;
+    };
+    REALTIME_NOTIFICATION_HOSTS.iter().any(|rule| {
+        host == *rule
+            || (host.len() > rule.len()
+                && host.ends_with(rule)
+                && host.as_bytes()[host.len() - rule.len() - 1] == b'.')
+    })
 }
 
 pub(super) fn host_matches_never_hibernate(url: &str, never_hibernate_hosts: &[String]) -> bool {
@@ -1235,6 +1368,13 @@ pub(super) fn has_granted_notifications(url: &str, site_prefs: &SitePrefsStore) 
         return false;
     };
     site_prefs.permission(&host, SitePermissionKind::Notifications) == PermissionState::Allow
+}
+
+pub(super) fn should_exempt_notifications_from_freeze(
+    url: &str,
+    site_prefs: &SitePrefsStore,
+) -> bool {
+    has_granted_notifications(url, site_prefs) && is_realtime_notification_host(url)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1275,7 +1415,7 @@ pub(crate) fn can_freeze_tab_at(
         || tab.keep_awake_session
         || (tab.is_pinned && keep_pinned_awake)
         || host_matches_never_hibernate(&tab.url, never_hibernate_hosts)
-        || has_granted_notifications(&tab.url, site_prefs)
+        || should_exempt_notifications_from_freeze(&tab.url, site_prefs)
         || is_capturing
     {
         return false;
@@ -1308,13 +1448,13 @@ pub(crate) fn can_freeze_web_panel_at(
         return false;
     }
     if host_matches_never_hibernate(url, never_hibernate_hosts)
-        || has_granted_notifications(url, site_prefs)
+        || should_exempt_notifications_from_freeze(url, site_prefs)
     {
         return false;
     }
     if let Some(fb) = fallback_url {
         if host_matches_never_hibernate(fb, never_hibernate_hosts)
-            || has_granted_notifications(fb, site_prefs)
+            || should_exempt_notifications_from_freeze(fb, site_prefs)
         {
             return false;
         }
@@ -2268,6 +2408,8 @@ impl IxoApp {
             Vec::new()
         };
         let (task_mgr_tx, task_mgr_rx) = mpsc::channel();
+        let (freeze_res_tx, freeze_res_rx) = mpsc::channel();
+        let (reclaim_done_tx, reclaim_done_rx) = mpsc::channel();
         let mut task_mgr_expanded = HashSet::new();
         task_mgr_expanded.insert("group:os".to_string());
         let initial_update_status = if let Some(ready) =
@@ -2581,6 +2723,10 @@ impl IxoApp {
             started_at: Instant::now(),
             startup_trim_done: !is_primary,
             mem_reclaim_in_flight: Arc::new(AtomicBool::new(false)),
+            freeze_res_tx,
+            freeze_res_rx,
+            reclaim_done_tx,
+            reclaim_done_rx,
             on_battery: crate::engine::is_on_battery_power(),
         };
 
@@ -2953,7 +3099,11 @@ impl IxoApp {
                 tab.is_frozen = true;
             }
             self.frozen_tabs.insert(id, url.clone());
-            spawn_cdp_set_tab_frozen(url, true);
+            spawn_cdp_set_tab_frozen_with_ack(
+                url,
+                true,
+                Some((self.freeze_res_tx.clone(), false, id)),
+            );
         }
     }
 
@@ -3019,7 +3169,11 @@ impl IxoApp {
             if let Some(live) = self.web_panel_views.get_mut(&idx) {
                 live.is_frozen = true;
             }
-            spawn_cdp_set_tab_frozen(url, true);
+            spawn_cdp_set_tab_frozen_with_ack(
+                url,
+                true,
+                Some((self.freeze_res_tx.clone(), true, idx as u64)),
+            );
         }
     }
 
@@ -3925,9 +4079,19 @@ impl IxoApp {
         };
         let unfocused = self.unfocused_since.is_some();
         crate::engine::set_target_frame_rate(base_fps);
+        let active_id = self.tabs.active_tab_id;
+        let split_id = self.split_tab_id;
+        let active_wp = match self.active_drawer {
+            ActiveDrawer::WebPanel(i) => Some(i),
+            _ => None,
+        };
         for t in &self.tabs.tabs {
             if let Some(ref wv) = t.webview {
-                let tab_fps = if unfocused && !t.is_audio_playing {
+                let is_visible =
+                    !self.window_minimized && (Some(t.id) == active_id || Some(t.id) == split_id);
+                let tab_fps = if !is_visible {
+                    HIDDEN_TAB_FPS
+                } else if unfocused && !t.is_audio_playing {
                     20
                 } else {
                     base_fps
@@ -3937,15 +4101,33 @@ impl IxoApp {
         }
         if let Some(ref g) = self.glance {
             if let Some(ref wv) = g.webview {
-                wv.set_windowless_frame_rate(if unfocused { 20 } else { base_fps });
+                wv.set_windowless_frame_rate(if self.window_minimized {
+                    HIDDEN_TAB_FPS
+                } else if unfocused {
+                    20
+                } else {
+                    base_fps
+                });
             }
         }
         if let Some(ref dt) = self.devtools_webview {
-            dt.set_windowless_frame_rate(if unfocused { 20 } else { base_fps });
+            dt.set_windowless_frame_rate(if !self.devtools_open || self.window_minimized {
+                HIDDEN_TAB_FPS
+            } else if unfocused {
+                20
+            } else {
+                base_fps
+            });
         }
-        for live in self.web_panel_views.values() {
-            live.webview
-                .set_windowless_frame_rate(if unfocused { 20 } else { base_fps });
+        for (&idx, live) in &self.web_panel_views {
+            let wp_visible = Some(idx) == active_wp && !self.window_minimized;
+            live.webview.set_windowless_frame_rate(if !wp_visible {
+                HIDDEN_TAB_FPS
+            } else if unfocused {
+                20
+            } else {
+                base_fps
+            });
         }
         self.tabs.max_active_tabs = if eco {
             self.config.performance.max_active_tabs.min(2).max(1)
@@ -4194,6 +4376,12 @@ impl IxoApp {
         let live_ids: HashSet<u64> = self.tabs.tabs.iter().map(|t| t.id).collect();
         self.hover_thumbs.retain(|id, _| live_ids.contains(id));
 
+        let base_fps = if eco {
+            60
+        } else {
+            crate::engine::detect_display_refresh_rate()
+        };
+        let unfocused = self.unfocused_since.is_some();
         let mut released_any = false;
         let mut urls_to_unfreeze: Vec<String> = Vec::new();
         for tab in &mut self.tabs.tabs {
@@ -4215,6 +4403,14 @@ impl IxoApp {
                     };
                     wv.resize(vw, vh);
                     wv.set_hidden(self.window_minimized);
+                    let tab_fps = if self.window_minimized {
+                        HIDDEN_TAB_FPS
+                    } else if unfocused && !tab.is_audio_playing {
+                        20
+                    } else {
+                        base_fps
+                    };
+                    wv.set_windowless_frame_rate(tab_fps);
                     tab.hidden_since = None;
                     let was_frozen = tab.is_frozen || self.frozen_tabs.remove(&tab.id).is_some();
                     tab.is_frozen = false;
@@ -4229,6 +4425,7 @@ impl IxoApp {
                     }
                     wv.set_window_focus(false);
                     wv.set_hidden(true);
+                    wv.set_windowless_frame_rate(HIDDEN_TAB_FPS);
                     wv.release_frame_buffer();
                     crate::ui::viewport::evict_gpu_tab(tab.id);
                     if tab.hidden_since.is_none() {
@@ -4347,6 +4544,7 @@ impl IxoApp {
             let next_base = resolved.split('#').next().unwrap_or("");
             if prev_base != next_base || is_internal_page(&resolved) {
                 tab.clear_active_work();
+                tab.is_audio_playing = false;
             }
             tab.url = resolved.clone();
             if is_internal_page(&resolved) {
@@ -4383,7 +4581,8 @@ impl IxoApp {
 
     pub(super) fn open_tab_with_url(&mut self, url: &str) {
         let prev_active = self.tabs.active_tab_id;
-        let (id, _) = self.tabs.create_tab(url);
+        let (id, hibernated) = self.tabs.create_tab(url);
+        self.handle_hibernated_tabs(&hibernated);
         if self.config.tabs.open_next_to_active {
             if let Some(prev) = prev_active {
                 self.tabs.reorder_tab(id, prev, true);
@@ -4545,6 +4744,12 @@ impl IxoApp {
             _ => None,
         };
         let (pw, ph) = self.web_panel_dims();
+        let base_fps = if self.effective_eco_mode() {
+            60
+        } else {
+            crate::engine::detect_display_refresh_rate()
+        };
+        let unfocused = self.unfocused_since.is_some();
         let mut released_any = false;
         let mut urls_to_unfreeze: Vec<String> = Vec::new();
         for (&idx, live) in &mut self.web_panel_views {
@@ -4554,6 +4759,8 @@ impl IxoApp {
                     live.webview.resize(pw, ph);
                 }
                 live.webview.set_hidden(false);
+                live.webview
+                    .set_windowless_frame_rate(if unfocused { 20 } else { base_fps });
                 live.hidden_since = None;
                 if live.is_frozen {
                     live.is_frozen = false;
@@ -4569,6 +4776,7 @@ impl IxoApp {
             } else {
                 live.webview.set_window_focus(false);
                 live.webview.set_hidden(true);
+                live.webview.set_windowless_frame_rate(HIDDEN_TAB_FPS);
                 live.webview.release_frame_buffer();
                 crate::ui::viewport::evict_gpu_tab(live.tab_id);
                 if live.hidden_since.is_none() {
@@ -4600,15 +4808,49 @@ impl IxoApp {
         trim_process_heap();
     }
 
-    /// Runs non-destructive Chromium memory pressure (`moderate`) + background V8 heap compaction
-    /// + OS working-set/malloc trimming on a detached one-shot thread. Never freezes tabs, never
-    /// drops WebSockets, and never interrupts notifications or active playback.
-    pub(super) fn spawn_background_memory_reclaim(&mut self, include_foreground_gc: bool) {
+    /// Runs non-destructive Chromium memory pressure (`moderate` or `critical`) + V8 heap
+    /// compaction on pages, iframes, DedicatedWorkers, and ServiceWorkers + OS working-set
+    /// trimming on a detached one-shot thread. Never freezes tabs, never drops WebSockets,
+    /// and never interrupts notifications or active playback.
+    pub(super) fn spawn_background_memory_reclaim(
+        &mut self,
+        include_foreground_gc: bool,
+        critical_pressure: bool,
+        swap_in_background: bool,
+    ) {
+        self.spawn_memory_reclaim_inner(
+            include_foreground_gc,
+            critical_pressure,
+            swap_in_background,
+            None,
+        );
+    }
+
+    pub(super) fn spawn_manual_memory_reclaim(&mut self, slept_tabs: usize, before_bytes: u64) {
+        self.spawn_memory_reclaim_inner(
+            true,
+            true,
+            true,
+            Some((slept_tabs, before_bytes, self.reclaim_done_tx.clone())),
+        );
+    }
+
+    fn spawn_memory_reclaim_inner(
+        &mut self,
+        include_foreground_gc: bool,
+        critical_pressure: bool,
+        swap_in_background: bool,
+        manual_report: Option<(usize, u64, mpsc::Sender<(usize, u64, u64)>)>,
+    ) {
         if self
             .mem_reclaim_in_flight
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
+            if let Some((slept_tabs, before_bytes, tx)) = manual_report {
+                let after = crate::engine::process_tree_memory_bytes();
+                let _ = tx.send((slept_tabs, before_bytes, after));
+            }
             return;
         }
         self.last_auto_reclaim = Instant::now();
@@ -4627,19 +4869,34 @@ impl IxoApp {
         }
         let port = crate::engine::cdp_port();
         let flag = self.mem_reclaim_in_flight.clone();
-        let _ = std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("ixo-mem-reclaim".to_string())
             .spawn(move || {
-                crate::engine::reclaim_browser_memory(port, &exclude_urls, include_foreground_gc);
+                crate::engine::reclaim_browser_memory(
+                    port,
+                    &exclude_urls,
+                    include_foreground_gc,
+                    critical_pressure,
+                );
                 // Swap pages out only while Ixo is in the background (minimized or unfocused
-                // for a while); while it is in use that made every click wait on swap.
-                if include_foreground_gc {
+                // for a while) or when the user explicitly clicks "Free RAM Now".
+                if swap_in_background {
                     crate::engine::trim_os_working_sets_in_background();
                 } else {
                     crate::engine::trim_os_working_sets();
                 }
+                if let Some((slept_tabs, before_bytes, tx)) = manual_report {
+                    // Brief settle so any sleeping renderer processes finish exiting before measuring.
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    let after = crate::engine::process_tree_memory_bytes();
+                    let _ = tx.send((slept_tabs, before_bytes, after));
+                    crate::engine::wake_ui_event_loop();
+                }
                 flag.store(false, Ordering::Release);
             });
+        if spawned.is_err() {
+            self.mem_reclaim_in_flight.store(false, Ordering::Release);
+        }
     }
 
     pub(super) fn set_drawer(&mut self, next: ActiveDrawer) {
@@ -5102,6 +5359,41 @@ impl IxoApp {
                         self.update_status = UpdateStatus::Idle;
                     }
                 }
+            }
+        }
+        while let Ok(res) = self.freeze_res_rx.try_recv() {
+            match res {
+                FreezeResult::Tab { tab_id, ok } if !ok => {
+                    self.frozen_tabs.remove(&tab_id);
+                    if let Some(tab) = self.tabs.get_tab_mut(tab_id) {
+                        tab.is_frozen = false;
+                    }
+                }
+                FreezeResult::WebPanel { idx, ok } if !ok => {
+                    if let Some(live) = self.web_panel_views.get_mut(&idx) {
+                        live.is_frozen = false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        while let Ok((slept_tabs, before, after)) = self.reclaim_done_rx.try_recv() {
+            self.cached_process_ram_bytes = after;
+            let reclaimed_mb = before.saturating_sub(after) / (1024 * 1024);
+            let msg = if slept_tabs > 0 && reclaimed_mb > 0 {
+                format!("Slept {slept_tabs} tab(s) · Reclaimed ~{reclaimed_mb} MB")
+            } else if slept_tabs > 0 {
+                format!("Slept {slept_tabs} idle tab(s) · Heap trimmed")
+            } else if reclaimed_mb > 0 {
+                format!("Memory compacted · Reclaimed ~{reclaimed_mb} MB")
+            } else {
+                "Already optimal · All idle tabs sleeping".to_string()
+            };
+            let msg_clone = msg.clone();
+            self.free_ram_toast = Some((Instant::now(), msg));
+            if self.task_mgr_open {
+                self.task_mgr_status = Some((Instant::now(), msg_clone));
+                self.spawn_task_manager_refresh();
             }
         }
         while let Ok(snap) = self.task_mgr_rx.try_recv() {
@@ -6286,6 +6578,86 @@ mod lifecycle_tests {
             frozen_wp_idxs,
             vec![5],
             "only the non-colliding hidden Web Panel should freeze"
+        );
+    }
+
+    #[test]
+    fn stage1_freeze_policy_protects_chat_and_allows_non_chat_notification_hosts() {
+        let base = Instant::now();
+        let after_75s = base + Duration::from_secs(TAB_FREEZE_AFTER_SECS);
+        let mut prefs = SitePrefsStore::default();
+        for host in ["www.youtube.com", "web.whatsapp.com", "app.slack.com", "web.telegram.org"] {
+            prefs
+                .sites
+                .entry(host.to_string())
+                .or_default()
+                .permissions
+                .insert(SitePermissionKind::Notifications, PermissionState::Allow);
+        }
+        let never_hosts: Vec<String> = Vec::new();
+
+        // Paused YouTube with Notifications:Allow IS allowed to Stage-1 Freeze (Web Push SW stays intact).
+        let yt = make_hidden_tab(30, "https://www.youtube.com/watch?v=dQw4w9WgXcQ", base);
+        assert!(can_freeze_tab_at(&yt, Some(1), None, false, &never_hosts, &prefs, false, after_75s, false));
+
+        // Realtime chat apps with Notifications:Allow remain strictly exempt from freezing.
+        for (id, url) in [
+            (31, "https://web.whatsapp.com/"),
+            (32, "https://app.slack.com/client/T1/C1"),
+            (33, "https://web.telegram.org/k/"),
+        ] {
+            let tab = make_hidden_tab(id, url, base);
+            assert!(
+                !can_freeze_tab_at(&tab, Some(1), None, false, &never_hosts, &prefs, false, after_75s, false),
+                "chat app {url} with Notifications:Allow must not freeze"
+            );
+        }
+
+        // User-added never_hibernate_hosts overrides freeze even for non-chat domains.
+        let custom_never = vec!["youtube.com".to_string()];
+        assert!(!can_freeze_tab_at(&yt, Some(1), None, false, &custom_never, &prefs, false, after_75s, false));
+    }
+
+    #[test]
+    fn two_tier_auto_reclaim_escalates_to_critical_above_high_water_mark() {
+        const MB: u64 = 1024 * 1024;
+        // Below Tier-1 threshold -> None.
+        assert_eq!(
+            decide_auto_reclaim(350 * MB, 120, 30, false, false, false, false),
+            AutoReclaimAction::None
+        );
+        // Active focused window at 650 MB after 90s & 10s idle -> Tier-1 Moderate (bg only).
+        assert_eq!(
+            decide_auto_reclaim(650 * MB, 90, 10, false, false, false, false),
+            AutoReclaimAction::Moderate {
+                include_foreground_gc: false
+            }
+        );
+        // Active focused window at 1.2 GB after 60s & 10s idle -> Tier-2 Critical (includes fg GC!).
+        assert_eq!(
+            decide_auto_reclaim(1200 * MB, 60, 10, false, false, false, false),
+            AutoReclaimAction::Critical {
+                include_foreground_gc: true
+            }
+        );
+        // Emergency passive playback (>1.4 GB after 90s with just 3s idle) -> Tier-2 Critical.
+        assert_eq!(
+            decide_auto_reclaim(1500 * MB, 90, 3, false, false, false, false),
+            AutoReclaimAction::Critical {
+                include_foreground_gc: true
+            }
+        );
+        // Active typing/scrolling (idle < 3s) does NOT interrupt even at 1.5 GB.
+        assert_eq!(
+            decide_auto_reclaim(1500 * MB, 90, 1, false, false, false, false),
+            AutoReclaimAction::None
+        );
+        // Eco mode escalates to Critical earlier (750 MB).
+        assert_eq!(
+            decide_auto_reclaim(800 * MB, 60, 10, false, false, true, false),
+            AutoReclaimAction::Critical {
+                include_foreground_gc: true
+            }
         );
     }
 }

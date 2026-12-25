@@ -190,27 +190,42 @@ impl IxoApp {
             && self.last_auto_reclaim.elapsed().as_secs() >= 30
         {
             self.minimized_reclaim_triggered = true;
-            self.spawn_background_memory_reclaim(allow_fg_reclaim);
+            let high_ram = self.cached_process_ram_bytes >= 750 * 1024 * 1024;
+            self.spawn_background_memory_reclaim(allow_fg_reclaim, high_ram, allow_fg_reclaim);
         }
 
-        // Automatic, notification-safe memory reclaim: gently flushes stale decoded
-        // image/GPU caches & compacts background V8 heaps during idle moments so heavy
-        // SPAs stay lean without manual "Free RAM Now" clicks and without disconnecting
-        // WebSockets or missing notifications.
-        let is_quiet = self.window_minimized
-            || self.unfocused_since.is_some()
-            || self.effective_eco_mode();
-        let reclaim_interval_secs = if is_quiet { 60 } else { 90 };
-        let reclaim_threshold_bytes = if is_quiet {
-            420 * 1024 * 1024
-        } else {
-            600 * 1024 * 1024
-        };
-        if self.last_auto_reclaim.elapsed().as_secs() >= reclaim_interval_secs
-            && (self.window_minimized || self.last_activity_at.elapsed().as_secs() >= 12)
-            && self.cached_process_ram_bytes >= reclaim_threshold_bytes
-        {
-            self.spawn_background_memory_reclaim(allow_fg_reclaim);
+        // Two-tier adaptive, notification-safe memory reclaim:
+        // * Tier 1 (Moderate): gently flushes stale caches & compacts background pages/workers.
+        // * Tier 2 (Critical): above high-water mark (1.1 GB / 750 MB eco), escalates to
+        //   Chromium `critical` pressure and runs V8 GC on foreground pages & workers too.
+        match crate::ui::app::decide_auto_reclaim(
+            self.cached_process_ram_bytes,
+            self.last_auto_reclaim.elapsed().as_secs(),
+            self.last_activity_at.elapsed().as_secs(),
+            self.window_minimized,
+            self.unfocused_since.is_some(),
+            self.effective_eco_mode(),
+            allow_fg_reclaim,
+        ) {
+            crate::ui::app::AutoReclaimAction::None => {}
+            crate::ui::app::AutoReclaimAction::Moderate {
+                include_foreground_gc,
+            } => {
+                self.spawn_background_memory_reclaim(
+                    include_foreground_gc,
+                    false,
+                    allow_fg_reclaim,
+                );
+            }
+            crate::ui::app::AutoReclaimAction::Critical {
+                include_foreground_gc,
+            } => {
+                self.spawn_background_memory_reclaim(
+                    include_foreground_gc,
+                    true,
+                    allow_fg_reclaim,
+                );
+            }
         }
 
         if let Some(fs) = self.pending_fullscreen_mode.take() {

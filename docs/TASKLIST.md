@@ -626,3 +626,29 @@
   - [x] Smoke test `scripts/ixo-mcp.py` (`initialize` + `tools/list` -> 20 tools)
   - [x] Live verification against running Ixo (`IXO_DEBUG_IPC=1 IXO_CDP_PORT=1`): `ping`, `state`, `window-geo`, `screenshot` (captures both Iced chrome and CEF webview pixel-perfectly), `shot-hypr`, `open-settings Appearance`, `close-settings`, `cdp-targets`, `cdp-eval`, and live MCP `tools/call` (`ixo_state`) all passed
 
+---
+
+### Phase 42: Memory Management Audit & Runaway Renderer Fixes (`fix/memory-management-audit`)
+- [x] **42.1 — Fix Renderer Process Co-Location Trap, V8/GPU Budgets & Linux Cgroup Ownership (`src/engine/efficiency.rs`, `src/engine/mod.rs`)**
+  - [x] Replace hardcoded `--renderer-process-limit=2` (which packed transient tabs into surviving WhatsApp/YouTube renderers and prevented OS process exit on hibernation) with `efficiency::renderer_process_limit()` scaled above `max_active_tabs` + exempt headroom while keeping `--process-per-site`
+  - [x] Tighten `renderer_js_heap_limit_mb()` (`1024 MB` → `640 MB` on >=12 GB RAM), add `--max-semi-space-size` (`4`/`8` MB) for multi-worker SPAs like WhatsApp Web, and lower `gpu_memory_budget_mb()` (`384 MB` → `256 MB`)
+  - [x] Add opt-in `IXO_ENABLE_VAAPI=1` Linux video decode toggle (keeping safe software default)
+  - [x] Fix `linux_reclaim_idle_pages()` cgroup guard to verify actual `cgroup.procs ⊆ linux_descendant_tree()` ownership (handles `app-org.chromium.Chromium-<pid>.scope` safely without ever touching shared `session-*.scope`)
+- [x] **42.2 — Upgrade CDP Memory Reclaim, Worker GC, Freeze Reliability & Pressure Escalation (`src/engine/cdp_mem.rs`)**
+  - [x] Use dedicated `GC_IO_TIMEOUT = 2500ms` for `HeapProfiler.collectGarbage` and freeze operations instead of 400ms
+  - [x] Run `Page.setWebLifecycleState("frozen")` even if pre-freeze GC times out so Stage-1 Freeze never silently aborts
+  - [x] Extend `reclaim_browser_memory()` to support `critical` vs `moderate` pressure escalation and GC `page`, `iframe`, `worker`, `shared_worker`, and `service_worker` targets (never using `Memory.forciblyPurgeJavaScriptMemory`)
+- [x] **42.3 — Fix Zombie Browser Race, Audio Guard Stale State, `permStatuses` Leak & `close_now()` Cleanup (`src/engine/mod.rs`)**
+  - [x] Add shared `closed: Arc<AtomicBool>` between `CefTabHandle` and `IxoLifeSpanHandler::on_after_created` to prevent orphaned zombie `CefBrowser` instances on fast close/hibernate
+  - [x] Emit `AudioState { playing: false }` on main-frame `on_load_start` / `navigate_active` and harden `__ixoAudioHooked` against detached `<video>` elements (`abort`/`suspend`/`pagehide`/`visibilitychange` + auto-stopping 4s watchdog while active)
+  - [x] Replace unbounded `permStatuses` array in `build_notification_bridge_boot_js()` with pruned `WeakRef` tracking (capped at 16)
+  - [x] Drop `DEVTOOLS_REGS[tab_id]` and call `release_frame_buffer()` immediately inside `CefTabHandle::close_now()`
+- [x] **42.4 — Two-Tier Auto-Reclaim, Freeze Retry, Chat-Scoped Notification Exemption, Hidden-Tab FPS Cap & Accurate `FreeRamNow` (`src/ui/app.rs`, `src/ui/update_events.rs`, `src/ui/update_overlays.rs`, `src/ui/update_tabs.rs`)**
+  - [x] Implement two-tier auto-reclaim in `handle_window_tick()` (Tier 1 moderate background reclaim; Tier 2 critical pressure + foreground/worker GC above high-water mark)
+  - [x] Report `spawn_cdp_set_tab_frozen` completion over a channel and revert `tab.is_frozen` on failure so the next 15s tick retries cleanly
+  - [x] Scope Stage-1 Freeze notification exemption to `never_hibernate_hosts` + realtime/chat hosts (`Option A`) so paused hidden YouTube tabs freeze at 75s
+  - [x] Cap hidden background tabs' `windowless_frame_rate` to `10 FPS` (restoring `base_fps` when visible)
+  - [x] Report post-reclaim measured RAM delta asynchronously for `Message::FreeRamNow` and wire ignored `hibernated` vectors through `handle_hibernated_tabs()`
+- [x] **42.5 — Unit Tests & Full Verification**
+  - [x] Add targeted unit tests for all Phase 42 fixes and verify `cargo check` (0 warnings) & `cargo test` (248/248 passed)
+
