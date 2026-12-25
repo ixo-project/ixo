@@ -1081,9 +1081,21 @@ fn current_time_hhmm() -> String {
 /// Verified, non-redundant Chromium `--disable-features` shared across all platforms.
 const BASE_DISABLED_FEATURES: &str = "BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations,FedCm,LiveCaption,LiveCaptionMultiLanguage,GlobalMediaControls,LensOverlay,TabOrganization,HistoryEmbeddings,ReadingList,ShoppingList,BrowsingTopics,Fledge,InterestGroupStorage,AttributionReportingCrossAppWeb,ConversionMeasurement,SharedStorageAPI,PrivateAggregationApi,PrivacySandboxAdsAPIsOverride,FencedFrames,SpeculationRulesPrefetchFuture,SpeculationRulesPointerHoverHeuristics,PreloadingHeuristicsMLModel";
 
-fn chromium_disabled_features(is_linux: bool, disable_vulkan: bool) -> String {
+#[cfg(target_os = "linux")]
+fn linux_vaapi_opt_in() -> bool {
+    std::env::var("IXO_ENABLE_VAAPI")
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "on" | "yes"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn chromium_disabled_features(is_linux: bool, disable_vulkan: bool, enable_vaapi: bool) -> String {
     let mut out = String::with_capacity(BASE_DISABLED_FEATURES.len() + 72);
-    if is_linux {
+    if is_linux && !enable_vaapi {
         out.push_str("VaapiVideoDecoder,VaapiVideoEncoder,VaapiIgnoreDriverChecks,");
     }
     out.push_str(BASE_DISABLED_FEATURES);
@@ -1170,8 +1182,14 @@ wrap_app! {
                         cmd.append_switch(Some(&CefString::from("disable-vulkan")));
                         disable_vulkan_feature = true;
                     }
-                    cmd.append_switch(Some(&CefString::from("disable-accelerated-video-decode")));
-                    let linux_disabled = chromium_disabled_features(true, disable_vulkan_feature);
+                    let enable_vaapi = linux_vaapi_opt_in();
+                    if !enable_vaapi {
+                        cmd.append_switch(Some(&CefString::from(
+                            "disable-accelerated-video-decode",
+                        )));
+                    }
+                    let linux_disabled =
+                        chromium_disabled_features(true, disable_vulkan_feature, enable_vaapi);
                     cmd.append_switch_with_value(
                         Some(&CefString::from("disable-features")),
                         Some(&CefString::from(linux_disabled.as_str())),
@@ -1179,7 +1197,7 @@ wrap_app! {
                 }
                 #[cfg(not(target_os = "linux"))]
                 {
-                    let disabled = chromium_disabled_features(false, false);
+                    let disabled = chromium_disabled_features(false, false, false);
                     cmd.append_switch_with_value(
                         Some(&CefString::from("disable-features")),
                         Some(&CefString::from(disabled.as_str())),
@@ -1188,9 +1206,16 @@ wrap_app! {
                 cmd.append_switch(Some(&CefString::from("process-per-site")));
                 cmd.append_switch(Some(&CefString::from("disable-field-trial-config")));
                 let eco_startup = cfg.performance.eco_mode;
+                let total_ram_mb = efficiency::total_physical_memory_mb();
+                let proc_limit = efficiency::renderer_process_limit(
+                    eco_startup,
+                    cfg.performance.max_active_tabs,
+                    total_ram_mb,
+                )
+                .to_string();
                 cmd.append_switch_with_value(
                     Some(&CefString::from("renderer-process-limit")),
-                    Some(&CefString::from(if eco_startup { "1" } else { "2" })),
+                    Some(&CefString::from(proc_limit.as_str())),
                 );
                 cmd.append_switch_with_value(
                     Some(&CefString::from("disk-cache-size")),
@@ -1208,20 +1233,17 @@ wrap_app! {
                     Some(&CefString::from("num-raster-threads")),
                     Some(&CefString::from("2")),
                 );
-                let gpu_budget = efficiency::gpu_memory_budget_mb(
-                    eco_startup,
-                    efficiency::total_physical_memory_mb(),
-                )
-                .to_string();
+                let gpu_budget =
+                    efficiency::gpu_memory_budget_mb(eco_startup, total_ram_mb).to_string();
                 cmd.append_switch_with_value(
                     Some(&CefString::from("force-gpu-mem-available-mb")),
                     Some(&CefString::from(gpu_budget.as_str())),
                 );
-                let heap_mb = efficiency::renderer_js_heap_limit_mb(
-                    eco_startup,
-                    efficiency::total_physical_memory_mb(),
+                let heap_mb = efficiency::renderer_js_heap_limit_mb(eco_startup, total_ram_mb);
+                let semi_mb = efficiency::renderer_semi_space_limit_mb(eco_startup);
+                let js_flags = format!(
+                    "--max-old-space-size={heap_mb} --max-semi-space-size={semi_mb} --optimize-for-size"
                 );
-                let js_flags = format!("--max-old-space-size={heap_mb} --optimize-for-size");
                 cmd.append_switch_with_value(
                     Some(&CefString::from("js-flags")),
                     Some(&CefString::from(js_flags.as_str())),
@@ -4057,6 +4079,7 @@ wrap_life_span_handler! {
     struct IxoLifeSpanHandler {
         tab_id: u64,
         browser_slot: Arc<Mutex<Option<SendBrowser>>>,
+        closed: Arc<AtomicBool>,
         tx: EngineEventSender,
         is_popup: bool,
     }
@@ -4065,12 +4088,26 @@ wrap_life_span_handler! {
         fn on_after_created(&self, browser: Option<&mut Browser>) {
             if let Some(b) = browser {
                 let cloned = b.clone();
+                let already_closed = if let Ok(mut slot) = self.browser_slot.lock() {
+                    if self.closed.load(Ordering::SeqCst) {
+                        true
+                    } else {
+                        *slot = Some(SendBrowser(cloned.clone()));
+                        false
+                    }
+                } else {
+                    self.closed.load(Ordering::SeqCst)
+                };
+                if already_closed {
+                    if let Some(host) = cloned.host() {
+                        host.close_dev_tools();
+                        host.close_browser(1);
+                    }
+                    return;
+                }
                 if let Some(host) = cloned.host() {
                     host.was_resized();
                     install_early_document_scripts(self.tab_id, &host);
-                }
-                if let Ok(mut slot) = self.browser_slot.lock() {
-                    *slot = Some(SendBrowser(cloned));
                 }
             }
         }
@@ -4278,6 +4315,10 @@ wrap_load_handler! {
             if let Some(f) = frame {
                 if f.is_main() != 0 {
                     screen_share::stop_tab_screen_shares(self.tab_id);
+                    let _ = self.tx.send(EngineEvent::AudioState {
+                        tab_id: self.tab_id,
+                        playing: false,
+                    });
                     self.main_loading.store(true, Ordering::Relaxed);
                     let can_back = browser.as_ref().map(|b| b.can_go_back() != 0).unwrap_or(false);
                     let can_fwd = browser.as_ref().map(|b| b.can_go_forward() != 0).unwrap_or(false);
@@ -4387,6 +4428,17 @@ wrap_load_handler! {
                         window.__ixoAudioHooked = true;
                         let lastAudio = false;
                         const activeMedia = new Set();
+                        let pruneTimer = 0;
+                        function syncPruneTimer() {
+                            if (activeMedia.size > 0) {
+                                if (!pruneTimer) {
+                                    pruneTimer = setInterval(emitAudio, 4000);
+                                }
+                            } else if (pruneTimer) {
+                                clearInterval(pruneTimer);
+                                pruneTimer = 0;
+                            }
+                        }
                         function emitAudio() {
                             let playing = false;
                             for (const m of activeMedia) {
@@ -4398,6 +4450,7 @@ wrap_load_handler! {
                                     playing = true;
                                 }
                             }
+                            syncPruneTimer();
                             if (playing !== lastAudio) {
                                 lastAudio = playing;
                                 (window.__ixoLog || console.log)('__IXO_AUDIO__:' + (playing ? '1' : '0'));
@@ -4434,7 +4487,7 @@ wrap_load_handler! {
                         function onMediaEvent(e) {
                             const t = e && e.target;
                             if (t && (t.tagName === 'AUDIO' || t.tagName === 'VIDEO')) {
-                                if (!t.paused && !t.ended && !t.muted && t.volume > 0) {
+                                if (t.isConnected && !t.paused && !t.ended && !t.muted && t.volume > 0) {
                                     activeMedia.add(t);
                                     ensureMediaArtwork(t);
                                 } else {
@@ -4443,9 +4496,18 @@ wrap_load_handler! {
                             }
                             emitAudio();
                         }
-                        for (const ev of ['play', 'playing', 'pause', 'ended', 'emptied', 'volumechange']) {
+                        for (const ev of ['play', 'playing', 'pause', 'ended', 'emptied', 'abort', 'suspend', 'volumechange']) {
                             document.addEventListener(ev, onMediaEvent, { capture: true, passive: true });
                         }
+                        document.addEventListener('visibilitychange', emitAudio, { passive: true });
+                        window.addEventListener('pagehide', function() {
+                            activeMedia.clear();
+                            syncPruneTimer();
+                            if (lastAudio) {
+                                lastAudio = false;
+                                (window.__ixoLog || console.log)('__IXO_AUDIO__:0');
+                            }
+                        }, { passive: true });
                         for (const m of document.querySelectorAll('audio,video')) {
                             if (!m.paused && !m.ended && !m.muted && m.volume > 0) activeMedia.add(m);
                         }
@@ -5176,15 +5238,36 @@ fn build_notification_bridge_boot_js() -> String {
             let perm = initPerm;
             const resolvers = [];
             const permStatuses = [];
+            const MAX_PERM_STATUSES = 16;
+            const hasWeakRef = typeof WeakRef === 'function';
+            function derefStatus(entry) {{
+                if (!entry) return null;
+                return hasWeakRef && typeof entry.deref === 'function' ? entry.deref() : entry;
+            }}
+            function prunePermStatuses() {{
+                let write = 0;
+                for (let i = 0; i < permStatuses.length; i++) {{
+                    if (derefStatus(permStatuses[i])) {{
+                        permStatuses[write++] = permStatuses[i];
+                    }}
+                }}
+                permStatuses.length = write;
+                if (permStatuses.length > MAX_PERM_STATUSES) {{
+                    permStatuses.splice(0, permStatuses.length - MAX_PERM_STATUSES);
+                }}
+            }}
             function toPermApiState(p) {{
                 return p === 'default' ? 'prompt' : p;
             }}
             window.__ixoSetNotifPerm = function(p) {{
                 perm = p;
                 const st = toPermApiState(p);
+                prunePermStatuses();
                 for (let i = 0; i < permStatuses.length; i++) {{
+                    const item = derefStatus(permStatuses[i]);
+                    if (!item) continue;
                     try {{
-                        permStatuses[i]._setState(st);
+                        item._setState(st);
                     }} catch (_) {{}}
                 }}
                 while (resolvers.length) {{
@@ -5362,7 +5445,8 @@ fn build_notification_bridge_boot_js() -> String {
                                     for (let i = 0; i < ls.length; i++) ls[i](ev);
                                 }}
                             }};
-                            permStatuses.push(status);
+                            prunePermStatuses();
+                            permStatuses.push(hasWeakRef ? new WeakRef(status) : status);
                             return Promise.resolve(status);
                         }}
                         return origQuery(desc);
@@ -5632,6 +5716,7 @@ fn wants_native_popup(disposition: WindowOpenDisposition, page_host: &str, targe
 pub struct CefTabHandle {
     pub tab_id: u64,
     browser: Arc<Mutex<Option<SendBrowser>>>,
+    closed: Arc<AtomicBool>,
     size_slot: Arc<Mutex<(i32, i32)>>,
     frame: Arc<Mutex<FrameBuffer>>,
     frame_gen: Arc<AtomicU64>,
@@ -5674,6 +5759,7 @@ impl CefTabHandle {
         is_popup: bool,
     ) -> TabParts {
         let browser = Arc::new(Mutex::new(None));
+        let closed = Arc::new(AtomicBool::new(false));
         let size_slot = Arc::new(Mutex::new((init_w.max(320), init_h.max(240))));
         let frame = Arc::new(Mutex::new(FrameBuffer::default()));
         let frame_gen = Arc::new(AtomicU64::new(0));
@@ -5705,7 +5791,7 @@ impl CefTabHandle {
             IxoDialogHandler::new(),
             IxoDisplayHandler::new(tab_id, tx.clone()),
             IxoDownloadHandler::new(tx.clone()),
-            IxoLifeSpanHandler::new(tab_id, browser.clone(), tx.clone(), is_popup),
+            IxoLifeSpanHandler::new(tab_id, browser.clone(), closed.clone(), tx.clone(), is_popup),
             IxoLoadHandler::new(tab_id, Arc::new(AtomicBool::new(false)), tx),
             request_handler,
             permission_handler,
@@ -5722,6 +5808,7 @@ impl CefTabHandle {
             handle: Self {
                 tab_id,
                 browser,
+                closed,
                 size_slot,
                 frame,
                 frame_gen,
@@ -6176,6 +6263,7 @@ impl CefTabHandle {
     }
 
     pub fn close_now(&self) {
+        self.closed.store(true, Ordering::SeqCst);
         if self.web_drag.active.swap(false, Ordering::AcqRel) {
             let _ = self.web_drag.tx.send(EngineEvent::WebDragEnded);
             wake_ui_event_loop();
@@ -6183,6 +6271,12 @@ impl CefTabHandle {
         if let Ok(mut g) = self.web_drag.inner.lock() {
             *g = None;
         }
+        if let Some(regs) = DEVTOOLS_REGS.get() {
+            if let Ok(mut regs) = regs.lock() {
+                regs.remove(&self.tab_id);
+            }
+        }
+        self.release_frame_buffer();
         let browser = self
             .browser
             .lock()
@@ -6295,7 +6389,7 @@ mod popup_tests {
             assert!(enabled.contains("IntensiveWakeUpThrottling"));
             assert!(enabled.contains("QuickIntensiveWakeUpThrottlingAfterLoading"));
 
-            let disabled = chromium_disabled_features(is_linux, false);
+            let disabled = chromium_disabled_features(is_linux, false, false);
             for required in [
                 "FencedFrames",
                 "SpeculationRulesPrefetchFuture",
@@ -6308,8 +6402,10 @@ mod popup_tests {
                 assert!(!disabled.contains(rejected), "unexpected {rejected}");
             }
         }
-        assert!(chromium_disabled_features(true, true).ends_with(",Vulkan"));
-        assert!(!chromium_disabled_features(true, false).contains("Vulkan"));
+        assert!(chromium_disabled_features(true, true, false).ends_with(",Vulkan"));
+        assert!(!chromium_disabled_features(true, false, false).contains("Vulkan"));
+        assert!(chromium_disabled_features(true, false, false).contains("VaapiVideoDecoder"));
+        assert!(!chromium_disabled_features(true, false, true).contains("VaapiVideoDecoder"));
     }
 
     #[test]
@@ -6390,5 +6486,13 @@ mod popup_tests {
         wake_ui_event_loop();
         assert!(counter.0.load(Ordering::SeqCst) > before);
         assert_eq!(stream.as_mut().poll_next(&mut cx), Poll::Ready(Some(())));
+    }
+
+    #[test]
+    fn notification_bridge_boot_js_prunes_permission_statuses() {
+        let js = build_notification_bridge_boot_js();
+        assert!(js.contains("prunePermStatuses"));
+        assert!(js.contains("WeakRef"));
+        assert!(js.contains("MAX_PERM_STATUSES"));
     }
 }

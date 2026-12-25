@@ -1069,13 +1069,35 @@ fn linux_has_active_swap() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn is_dedicated_ixo_cgroup_path(cgroup_rel: &str) -> bool {
+fn is_reclaimable_cgroup_scope_path(cgroup_rel: &str) -> bool {
     let trimmed = cgroup_rel.trim().trim_end_matches('/');
     let Some(leaf) = trimmed.rsplit('/').next() else {
         return false;
     };
     let lower = leaf.to_ascii_lowercase();
-    (lower.ends_with(".scope") || lower.ends_with(".service")) && lower.contains("ixo")
+    if lower.is_empty() || lower.starts_with("session-") {
+        return false;
+    }
+    lower.ends_with(".scope") || lower.ends_with(".service")
+}
+
+#[cfg(target_os = "linux")]
+fn cgroup_procs_owned_by(procs_txt: &str, own_pids: &std::collections::HashSet<u32>) -> bool {
+    let mut saw_any = false;
+    for line in procs_txt.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(pid) = trimmed.parse::<u32>() else {
+            return false;
+        };
+        if !own_pids.contains(&pid) {
+            return false;
+        }
+        saw_any = true;
+    }
+    saw_any
 }
 
 #[cfg(target_os = "linux")]
@@ -1083,20 +1105,29 @@ fn linux_reclaim_idle_pages() {
     if !linux_has_active_swap() {
         return;
     }
-    // Prefer cgroup v2 memory.reclaim ONLY when Ixo owns a dedicated systemd scope/service
-    // (never touch a shared terminal or IDE scope). Moves cold pages of Ixo + Chromium
-    // children into zram/swap cleanly without root privileges.
+    // Prefer cgroup v2 memory.reclaim ONLY when Ixo exclusively owns its systemd scope/service
+    // (every PID in cgroup.procs belongs to Ixo's process tree; handles desktop-assigned names
+    // like `app-org.chromium.Chromium-<pid>.scope` while strictly rejecting shared terminal,
+    // IDE, or desktop `session-*.scope` cgroups).
     if let Ok(cg) = std::fs::read_to_string("/proc/self/cgroup") {
         if let Some(rel) = cg.lines().find_map(|l| l.strip_prefix("0::")) {
             let rel = rel.trim();
-            if is_dedicated_ixo_cgroup_path(rel) {
-                let reclaim_path = format!("/sys/fs/cgroup{rel}/memory.reclaim");
-                if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&reclaim_path) {
-                    use std::io::Write;
-                    let footprint = process_tree_memory_bytes();
-                    let target = (footprint / 2).clamp(32 * 1024 * 1024, 128 * 1024 * 1024);
-                    let _ = write!(f, "{target}");
-                    return;
+            if is_reclaimable_cgroup_scope_path(rel) {
+                let procs_path = format!("/sys/fs/cgroup{rel}/cgroup.procs");
+                let (_, own_pids) = linux_descendant_tree();
+                if let Ok(procs_txt) = std::fs::read_to_string(&procs_path) {
+                    if cgroup_procs_owned_by(&procs_txt, &own_pids) {
+                        let reclaim_path = format!("/sys/fs/cgroup{rel}/memory.reclaim");
+                        if let Ok(mut f) =
+                            std::fs::OpenOptions::new().write(true).open(&reclaim_path)
+                        {
+                            use std::io::Write;
+                            let footprint = process_tree_memory_bytes();
+                            let target = (footprint / 2).clamp(32 * 1024 * 1024, 256 * 1024 * 1024);
+                            let _ = write!(f, "{target}");
+                            return;
+                        }
+                    }
                 }
             }
         }
@@ -1222,20 +1253,28 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn dedicated_ixo_cgroup_guard_rejects_shared_scopes() {
-        assert!(is_dedicated_ixo_cgroup_path(
+    fn cgroup_ownership_accepts_dedicated_chromium_scope_and_rejects_session_scope() {
+        use std::collections::HashSet;
+
+        assert!(is_reclaimable_cgroup_scope_path(
             "/user.slice/user-1000.slice/user@1000.service/app.slice/app-ixo-12345.scope"
         ));
-        assert!(is_dedicated_ixo_cgroup_path(
+        assert!(is_reclaimable_cgroup_scope_path(
+            "/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.chromium.Chromium-29755.scope"
+        ));
+        assert!(is_reclaimable_cgroup_scope_path(
             "/user.slice/user-1000.slice/user@1000.service/app.slice/ixo.service"
         ));
-        assert!(!is_dedicated_ixo_cgroup_path(
-            "/user.slice/user-1000.slice/user@1000.service/app.slice/app-com.microsoft.VSCode-108431.scope"
-        ));
-        assert!(!is_dedicated_ixo_cgroup_path(
+        assert!(!is_reclaimable_cgroup_scope_path(
             "/user.slice/user-1000.slice/session-2.scope"
         ));
-        assert!(!is_dedicated_ixo_cgroup_path("/"));
+        assert!(!is_reclaimable_cgroup_scope_path("/"));
+
+        let own: HashSet<u32> = [29755, 29945].into_iter().collect();
+        assert!(cgroup_procs_owned_by("29755\n29945\n", &own));
+        // Shared IDE/terminal scope containing any foreign PID must be rejected.
+        assert!(!cgroup_procs_owned_by("108431\n29755\n29945\n", &own));
+        assert!(!cgroup_procs_owned_by("", &own));
     }
 
     #[test]
@@ -1425,33 +1464,65 @@ pub fn total_physical_memory_mb() -> Option<u64> {
     }
 }
 
-/// V8 old-space cap (`--max-old-space-size`, MiB) for renderer processes.
+/// Renderer process ceiling (`--renderer-process-limit`).
 ///
-/// One renderer process (and its single main-thread V8 heap) serves a whole site, so a
-/// too-small cap makes heavy web apps such as WhatsApp Web, Google Sheets or Figma crash
-/// with "Out of memory" instead of just using a bit more RAM. The cap is only a ceiling:
-/// light pages never get near it, and `--optimize-for-size` keeps V8 frugal below it.
-pub fn renderer_js_heap_limit_mb(eco: bool, total_ram_mb: Option<u64>) -> u32 {
-    match (eco, total_ram_mb) {
-        (_, None) => 512,
-        (true, Some(ram)) if ram < 6 * 1024 => 384,
-        (true, Some(_)) => 512,
-        (false, Some(ram)) if ram < 6 * 1024 => 448,
-        (false, Some(ram)) if ram < 12 * 1024 => 640,
-        (false, Some(_)) => 1024,
+/// Hardcoding this to 1–2 while `max_active_tabs` (default 3) plus exempt tabs
+/// (`never_hibernate_hosts`, playing audio, pinned) keep 3–5 sites awake forces transient
+/// heavy tabs (Google Docs, video sites, GitHub) into the same OS renderer process as
+/// long-lived tabs like WhatsApp Web or YouTube. When the transient tabs hibernate, the
+/// shared OS process cannot exit and retains fragmented V8/PartitionAlloc/glibc memory
+/// indefinitely. Scaling above `max_active_tabs` lets each site run in its own isolated
+/// process (with `--process-per-site` still sharing same-site tabs) so hibernation truly
+/// terminates the OS process and returns 100% of its RAM.
+pub fn renderer_process_limit(eco: bool, max_active_tabs: usize, total_ram_mb: Option<u64>) -> u32 {
+    if eco {
+        return max_active_tabs.saturating_add(2).clamp(4, 6) as u32;
+    }
+    match total_ram_mb {
+        Some(ram) if ram < 6 * 1024 => max_active_tabs.saturating_add(2).clamp(4, 6) as u32,
+        Some(ram) if ram < 12 * 1024 => max_active_tabs.saturating_add(3).clamp(6, 8) as u32,
+        Some(_) => max_active_tabs.saturating_add(4).clamp(6, 10) as u32,
+        None => max_active_tabs.saturating_add(3).clamp(6, 8) as u32,
     }
 }
 
-/// GPU tile memory budget (`force-gpu-mem-available-mb`). A fixed 160 MB made big or HiDPI
-/// screens checkerboard while scrolling; machines with more RAM (and usually better GPUs) get
-/// more room, small and eco setups keep the lean budget.
+/// V8 old-space cap (`--max-old-space-size`, MiB) per V8 isolate in renderer processes.
+///
+/// Kept comfortably above the old 256/320 MB floor so heavy web apps (WhatsApp Web, Figma,
+/// Google Docs) do not OOM-crash, while tightening the upper ceiling from 1024 MB to 640 MB
+/// so V8 triggers mark-compact GC much earlier instead of letting runaway SPAs grow near 1 GB.
+pub fn renderer_js_heap_limit_mb(eco: bool, total_ram_mb: Option<u64>) -> u32 {
+    match (eco, total_ram_mb) {
+        (_, None) => 512,
+        (true, Some(ram)) if ram < 6 * 1024 => 320,
+        (true, Some(_)) => 448,
+        (false, Some(ram)) if ram < 6 * 1024 => 448,
+        (false, Some(ram)) if ram < 12 * 1024 => 512,
+        (false, Some(_)) => 640,
+    }
+}
+
+/// V8 young-generation semi-space cap (`--max-semi-space-size`, MiB) per isolate.
+///
+/// Cuts per-isolate nursery footprint in multi-worker SPAs (e.g. WhatsApp Web runs 10+
+/// DedicatedWorkers, each with its own V8 isolate).
+pub fn renderer_semi_space_limit_mb(eco: bool) -> u32 {
+    if eco {
+        4
+    } else {
+        8
+    }
+}
+
+/// GPU tile memory budget (`force-gpu-mem-available-mb`). Balances smooth scrolling on
+/// HiDPI displays against keeping the GPU process lean on Compatibility/OSR setups.
 pub fn gpu_memory_budget_mb(eco: bool, total_ram_mb: Option<u64>) -> u32 {
     match (eco, total_ram_mb) {
         (true, _) => 96,
         (false, None) => 160,
-        (false, Some(ram)) if ram < 6 * 1024 => 160,
-        (false, Some(ram)) if ram < 12 * 1024 => 256,
-        (false, Some(_)) => 384,
+        (false, Some(ram)) if ram < 6 * 1024 => 128,
+        (false, Some(ram)) if ram < 12 * 1024 => 192,
+        (false, Some(_)) => 256,
     }
 }
 
@@ -1460,22 +1531,35 @@ mod heap_limit_tests {
     use super::*;
 
     #[test]
-    fn heap_limit_scales_with_ram_and_eco() {
+    fn renderer_process_limit_scales_above_active_tabs_without_co_locating_all_sites() {
+        assert_eq!(renderer_process_limit(false, 3, Some(4 * 1024)), 5);
+        assert_eq!(renderer_process_limit(false, 3, Some(8 * 1024)), 6);
+        assert_eq!(renderer_process_limit(false, 3, Some(16 * 1024)), 7);
+        assert_eq!(renderer_process_limit(false, 8, Some(24 * 1024)), 10);
+        assert_eq!(renderer_process_limit(true, 3, Some(16 * 1024)), 5);
+        assert_eq!(renderer_process_limit(true, 1, Some(4 * 1024)), 4);
+        assert_eq!(renderer_process_limit(false, 3, None), 6);
+    }
+
+    #[test]
+    fn heap_limit_and_semi_space_stay_balanced_across_ram_tiers() {
         assert_eq!(renderer_js_heap_limit_mb(false, Some(4 * 1024)), 448);
-        assert_eq!(renderer_js_heap_limit_mb(false, Some(8 * 1024)), 640);
-        assert_eq!(renderer_js_heap_limit_mb(false, Some(16 * 1024)), 1024);
-        assert_eq!(renderer_js_heap_limit_mb(true, Some(4 * 1024)), 384);
-        assert_eq!(renderer_js_heap_limit_mb(true, Some(16 * 1024)), 512);
+        assert_eq!(renderer_js_heap_limit_mb(false, Some(8 * 1024)), 512);
+        assert_eq!(renderer_js_heap_limit_mb(false, Some(16 * 1024)), 640);
+        assert_eq!(renderer_js_heap_limit_mb(true, Some(4 * 1024)), 320);
+        assert_eq!(renderer_js_heap_limit_mb(true, Some(16 * 1024)), 448);
         assert_eq!(renderer_js_heap_limit_mb(false, None), 512);
+        assert_eq!(renderer_semi_space_limit_mb(false), 8);
+        assert_eq!(renderer_semi_space_limit_mb(true), 4);
         assert!(total_physical_memory_mb().unwrap_or(1) > 0);
     }
 
     #[test]
     fn gpu_budget_scales_with_ram_and_eco() {
         assert_eq!(gpu_memory_budget_mb(true, Some(32 * 1024)), 96);
-        assert_eq!(gpu_memory_budget_mb(false, Some(4 * 1024)), 160);
-        assert_eq!(gpu_memory_budget_mb(false, Some(8 * 1024)), 256);
-        assert_eq!(gpu_memory_budget_mb(false, Some(16 * 1024)), 384);
+        assert_eq!(gpu_memory_budget_mb(false, Some(4 * 1024)), 128);
+        assert_eq!(gpu_memory_budget_mb(false, Some(8 * 1024)), 192);
+        assert_eq!(gpu_memory_budget_mb(false, Some(16 * 1024)), 256);
         assert_eq!(gpu_memory_budget_mb(false, None), 160);
     }
 }

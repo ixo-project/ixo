@@ -1095,24 +1095,16 @@ impl IxoApp {
                     }
                 }
                 crate::ui::app::trim_process_heap();
-                self.spawn_background_memory_reclaim(true);
-                let after = crate::engine::process_tree_memory_bytes();
-                self.cached_process_ram_bytes = after;
-                let reclaimed_mb = before.saturating_sub(after) / (1024 * 1024);
-                let msg = if slept_tabs > 0 && reclaimed_mb > 0 {
-                    format!("Slept {slept_tabs} tab(s) · Reclaimed ~{reclaimed_mb} MB")
-                } else if slept_tabs > 0 {
-                    format!("Slept {slept_tabs} idle tab(s) · Heap trimmed")
-                } else if reclaimed_mb > 0 {
-                    format!("Heap trimmed · Reclaimed ~{reclaimed_mb} MB")
+                self.spawn_manual_memory_reclaim(slept_tabs, before);
+                let pending_msg = if slept_tabs > 0 {
+                    format!("Slept {slept_tabs} tab(s) · Reclaiming memory…")
                 } else {
-                    "Already optimal · All idle tabs sleeping".to_string()
+                    "Reclaiming memory…".to_string()
                 };
-                let msg_clone = msg.clone();
-                self.free_ram_toast = Some((Instant::now(), msg));
+                let pending_clone = pending_msg.clone();
+                self.free_ram_toast = Some((Instant::now(), pending_msg));
                 if self.task_mgr_open {
-                    self.task_mgr_status = Some((Instant::now(), msg_clone));
-                    self.spawn_task_manager_refresh_delayed(180);
+                    self.task_mgr_status = Some((Instant::now(), pending_clone));
                 }
                 Task::none()
             }

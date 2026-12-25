@@ -145,7 +145,8 @@ impl IxoApp {
             }
             Message::NewTabInContainer(cid) => {
                 self.chrome_ctx_menu = None;
-                let (id, _) = self.tabs.create_tab("ixo://start");
+                let (id, hibernated) = self.tabs.create_tab("ixo://start");
+                self.handle_hibernated_tabs(&hibernated);
                 if let Some(t) = self.tabs.get_tab_mut(id) {
                     t.title = "New Tab".to_string();
                     t.container_id = Some(cid);
@@ -602,7 +603,8 @@ impl IxoApp {
                 if self.split_tab_id == Some(id) {
                     self.split_tab_id = None;
                 }
-                let (switched, _) = self.tabs.switch_to_tab(id);
+                let (switched, hibernated) = self.tabs.switch_to_tab(id);
+                self.handle_hibernated_tabs(&hibernated);
                 if switched {
                     if self.config.tabs.mute_inactive_tabs {
                         for t in &mut self.tabs.tabs {
