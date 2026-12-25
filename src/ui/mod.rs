@@ -1,6 +1,7 @@
 pub mod app;
 pub mod chrome;
 pub mod daemon;
+pub(crate) mod debug_ipc;
 pub mod favicon_cache;
 pub mod file_icons;
 pub mod icons;

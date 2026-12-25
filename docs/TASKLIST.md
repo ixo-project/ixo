@@ -600,3 +600,29 @@
 - [x] **40.2 — Eco Popover Confirmation Modal & Settings Warning Card (`src/ui/overlays.rs`, `src/ui/settings_view.rs`, `src/ui/update_overlays.rs`, `src/ui/update_settings.rs`, `src/ui/daemon.rs`)**
   - [x] In **Eco Popover**: add **"Freeze Only (1h Sleep)"** toggle switch that opens a warning confirmation dialog when turning ON (`Cancel`/Escape/backdrop keeps OFF; `OK, Enable` enables immediately); turning OFF switches directly without popup
   - [x] In **Settings → Memory & Performance**: add direct **"Freeze Only Mode (1h Auto-Sleep)"** toggle card with an inline amber warning box explaining the higher RAM usage trade-off vs normal Hibernate mode
+
+---
+
+### Phase 41: Agent Testing & Universal MCP Control (`IXO_DEBUG_IPC=1`)
+- [x] **41.1 — Modular Debug Control Socket (`src/ui/debug_ipc/`)** *[Env-gated via `IXO_DEBUG_IPC=1`; 0 RAM/CPU/socket overhead when unset]*
+  - [x] Create `src/ui/debug_ipc/mod.rs` — env gate, `DebugCommand`, `DebugRequest`, `DebugReply` types, `start_if_enabled()` returning `Option<mpsc::Receiver<DebugRequest>>`
+  - [x] Create `src/ui/debug_ipc/server.rs` — Unix socket listener at `<data_dir>/debug.sock` (`0600` perms, stale-socket cleanup, 64 KB line cap, 2s timeout, no `unwrap()` panics, wakes UI via `wake_ui_event_loop()`)
+  - [x] Create `src/ui/debug_ipc/handlers.rs` — JSON `state` dump, semantic actions (`ping`, `open_url`, `new_tab`, `close_tab`, `switch_tab`, `open_settings`, `close_settings`, `toggle_drawer`, `resize`, `focus`, `close_overlays`), and background-thread PNG encoder for `iced::window::screenshot`
+  - [x] Add unit tests for JSON request parsing, invalid command error replies, and socket permission setup
+- [x] **41.2 — Minimal `IxoDaemon` Wiring (`src/ui/mod.rs`, `src/ui/daemon.rs`)**
+  - [x] Expose `pub(crate) mod debug_ipc;` in `src/ui/mod.rs`
+  - [x] Add `debug_rx` and `drain_debug_requests()` wiring (uses `Task::then` so no extra `DaemonMessage` variant is needed; zero bloat in `app.rs`)
+- [x] **41.3 — Unified CLI Helper (`scripts/ixo-ctl.py`)** *[Pure Python 3 stdlib; 0 pip deps]*
+  - [x] Debug IPC commands: `ping`, `state`, `screenshot`, `open-url`, `new-tab`, `close-tab`, `switch-tab`, `open-settings`, `close-settings`, `drawer`, `close-overlays`, `resize`
+  - [x] Hyprland/Wayland OS-level commands: `window-geo`, `focus`, `shot-hypr`, `click`, `move`, `scroll`, `type`, `key` (window-relative coords using `hyprctl`, `grim`, `ydotool`, `wtype`)
+  - [x] CEF CDP commands (`IXO_CDP_PORT=1`): `cdp-targets`, `cdp-eval`, `cdp-shot` (auto-discovers dynamic `cdp_port` from `state`, pure-Python stdlib RFC 6455 WebSocket client)
+- [x] **41.4 — Universal External Stdio MCP Server (`scripts/ixo-mcp.py`)** *[Pure Python 3 stdlib; works with Antigravity, OpenCode, Claude Code, Cursor, etc.]*
+  - [x] Implement stdio JSON-RPC 2.0 MCP server (`initialize`, `tools/list`, `tools/call`) wrapping `scripts/ixo-ctl.py`
+  - [x] Expose 20 typed tools (`ixo_state`, `ixo_screenshot`, `ixo_open_url`, `ixo_new_tab`, `ixo_close_tab`, `ixo_switch_tab`, `ixo_open_settings`, `ixo_close_settings`, `ixo_toggle_drawer`, `ixo_close_overlays`, `ixo_resize`, `ixo_focus`, `ixo_window_geo`, `ixo_click`, `ixo_move`, `ixo_scroll`, `ixo_type`, `ixo_key`, `ixo_cdp_targets`, `ixo_cdp_eval`)
+- [x] **41.5 — Agent Testing Documentation (`docs/AGENT_TESTING.md`)**
+  - [x] Document launch command (`IXO_DEBUG_IPC=1 IXO_CDP_PORT=1 cargo run`), MCP JSON config snippet for other agents, and CLI cheat sheet
+- [x] **41.6 — Verification & Smoke Tests**
+  - [x] Run `cargo test debug_ipc`, `cargo check`, `cargo test` (242/242 passed), and `python3 -m py_compile scripts/ixo-ctl.py scripts/ixo-mcp.py`
+  - [x] Smoke test `scripts/ixo-mcp.py` (`initialize` + `tools/list` -> 20 tools)
+  - [x] Live verification against running Ixo (`IXO_DEBUG_IPC=1 IXO_CDP_PORT=1`): `ping`, `state`, `window-geo`, `screenshot` (captures both Iced chrome and CEF webview pixel-perfectly), `shot-hypr`, `open-settings Appearance`, `close-settings`, `cdp-targets`, `cdp-eval`, and live MCP `tools/call` (`ixo_state`) all passed
+

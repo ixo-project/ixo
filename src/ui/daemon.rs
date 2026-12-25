@@ -117,6 +117,7 @@ pub struct IxoDaemon {
     focused_window_id: Option<window::Id>,
     last_focused_window_id: Option<window::Id>,
     ipc_rx: Option<mpsc::Receiver<crate::ipc::Forwarded>>,
+    debug_rx: Option<mpsc::Receiver<crate::ui::debug_ipc::DebugRequest>>,
     last_synced_foreground_urls: Vec<String>,
     last_synced_task_mgr_open: bool,
     last_synced_efficiency: bool,
@@ -132,6 +133,7 @@ impl IxoDaemon {
         } else {
             None
         };
+        let debug_rx = crate::ui::debug_ipc::start_if_enabled();
 
         let saved_session = crate::storage::SessionState::load_raw();
         let init_w = saved_session
@@ -160,6 +162,7 @@ impl IxoDaemon {
             focused_window_id: Some(first_id),
             last_focused_window_id: Some(first_id),
             ipc_rx,
+            debug_rx,
             last_synced_foreground_urls: Vec::new(),
             last_synced_task_mgr_open: false,
             last_synced_efficiency: false,
@@ -376,6 +379,8 @@ impl IxoDaemon {
             }
         }
 
+        tasks.extend(self.drain_debug_requests());
+
         // Sync global foreground URLs before ticking so per-window background freezing always
         // sees every other window's visible tabs.
         self.sync_global_aggregates();
@@ -429,6 +434,37 @@ impl IxoDaemon {
 
         self.sync_global_aggregates();
         Task::batch(tasks)
+    }
+
+    fn drain_debug_requests(&mut self) -> Vec<Task<DaemonMessage>> {
+        let mut reqs = Vec::new();
+        if let Some(ref rx) = self.debug_rx {
+            while let Ok(req) = rx.try_recv() {
+                reqs.push(req);
+            }
+        }
+        if reqs.is_empty() {
+            return Vec::new();
+        }
+        let mut tasks = Vec::new();
+        for req in reqs {
+            if let Some(target_wid) = self.ipc_target_window() {
+                if let Some(app) = self.windows.get_mut(&target_wid) {
+                    tasks.push(crate::ui::debug_ipc::handlers::handle_request(
+                        target_wid, app, req,
+                    ));
+                    let win_reqs = app.take_window_requests();
+                    if !win_reqs.is_empty() {
+                        tasks.push(self.process_window_requests(target_wid, win_reqs));
+                    }
+                } else {
+                    req.reply(crate::ui::debug_ipc::DebugReply::err("no active window"));
+                }
+            } else {
+                req.reply(crate::ui::debug_ipc::DebugReply::err("no open window"));
+            }
+        }
+        tasks
     }
 
     fn ipc_target_window(&self) -> Option<window::Id> {
@@ -759,6 +795,7 @@ mod tests {
             focused_window_id: Some(secondary_id),
             last_focused_window_id: Some(secondary_id),
             ipc_rx: None,
+            debug_rx: None,
             last_synced_foreground_urls: Vec::new(),
             last_synced_task_mgr_open: false,
             last_synced_efficiency: false,
@@ -797,6 +834,7 @@ mod tests {
             focused_window_id: Some(primary_id),
             last_focused_window_id: Some(primary_id),
             ipc_rx: None,
+            debug_rx: None,
             last_synced_foreground_urls: Vec::new(),
             last_synced_task_mgr_open: false,
             last_synced_efficiency: false,
@@ -922,6 +960,7 @@ mod tests {
             focused_window_id: Some(w1_id),
             last_focused_window_id: Some(w1_id),
             ipc_rx: None,
+            debug_rx: None,
             last_synced_foreground_urls: Vec::new(),
             last_synced_task_mgr_open: false,
             last_synced_efficiency: false,
