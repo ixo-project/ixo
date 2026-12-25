@@ -7,6 +7,23 @@ same pull request that changes the version in `Cargo.toml`.
 Versions follow `major.minor.patch`: new features raise the minor number, fixes only raise the
 patch number.
 
+## [1.8.11] - 2026-12-25
+
+Fixed runaway renderer memory bloat (Phase 42 memory management audit) so hibernated tabs genuinely
+release their OS renderer processes, heavy multi-worker SPAs stay bounded, and Stage-1 Freeze /
+CDP memory reclamation fire reliably.
+
+### Bug Fixes
+
+- **Renderer Process Isolation (`--renderer-process-limit`):** Replaced the hardcoded limit of `2` (which packed transient tabs into surviving WhatsApp/YouTube renderer processes and prevented OS process exit on hibernation) with a scaled limit (`4–6` in eco/low-RAM, `6–10` normal) while keeping `--process-per-site`.
+- **Tighter V8, Semi-Space, GPU & Background FPS Budgets:** Lowered `--max-old-space-size` (`1024 MB` → `640 MB` on >=12 GB RAM, `512 MB` on 6–12 GB, `320/448 MB` eco), added `--max-semi-space-size` (`4`/`8` MB) for multi-worker SPAs, reduced GPU memory budget (`384 MB` → `256 MB`), and capped hidden tabs and Web Panels at `10 FPS`. Added opt-in `IXO_ENABLE_VAAPI=1` Linux video decode toggle (safe software default unchanged).
+- **Reliable CDP Worker GC, Pressure Escalation & Stage-1 Freeze:** Raised `HeapProfiler.collectGarbage` timeout from `400ms` to `2500ms`, decoupled `Page.setWebLifecycleState("frozen")` from GC timeouts with automatic retry on failure, added two-tier auto-reclaim (`moderate` routine + `critical` high-water-mark with foreground & worker GC covering `page`, `iframe`, `worker`, `shared_worker`, and `service_worker`), and reported accurate post-reclaim RAM delta asynchronously in **Free RAM Now**.
+- **Lifecycle Leak & Race Fixes:** Fixed the `close_now()` vs `on_after_created()` zombie browser race via shared `closed: Arc<AtomicBool>`, removed `DEVTOOLS_REGS` and frame buffers immediately on close, reset stale `AudioState` on main-frame navigation and hardened detached `<video>` pruning, bounded `permStatuses` with pruned `WeakRef`s, scoped Stage-1 Freeze notification exemption to realtime chat/messaging hosts + `never_hibernate_hosts` (so paused hidden YouTube tabs freeze at 75s), wired ignored `hibernated` tab vectors through `handle_hibernated_tabs()`, and fixed Linux cgroup v2 ownership verification for `app-org.chromium.Chromium-*.scope`.
+
+### Contributors
+
+- [@ryhndastra](https://github.com/ryhndastra)
+
 ## [1.8.10] - 2026-12-24
 
 Added **Freeze Only Mode (`1h Auto-Sleep`)** so users can stop frequent tab-switch reloads while

@@ -1,6 +1,6 @@
 [package]
 name = "ixo"
-version = "1.8.10"
+version = "1.8.11"
 edition = "2021"
 authors = ["sho"]
 description = "Ultra-lightweight, cross-platform, GPU-accelerated native Rust browser"

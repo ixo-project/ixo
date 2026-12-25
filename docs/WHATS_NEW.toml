@@ -2,20 +2,20 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "New Freeze Only Mode (1h Auto-Sleep) to prevent surprise tab reloads while keeping background CPU at 0%."
+tagline = "Memory management overhaul: hibernated tabs now genuinely exit OS renderer processes, with tighter V8/GPU limits and reliable worker GC."
 
 [[new]]
-title = "Freeze Only Mode (1h Auto-Sleep)"
-summary = "Toggle in Eco Popover (with warning confirmation) or Settings → Memory & Performance. Skips max-active-tab reloads, keeps 75s native Freeze (0% CPU, <30ms resume), and auto-hibernates untouched tabs after 1 hour."
+title = "Two-Tier Auto-Reclaim & Accurate Free RAM Now"
+summary = "Escalates from routine moderate cleanup to critical pressure + worker/foreground GC when RAM runs high, and Free RAM Now reports the true reclaimed delta after processes exit."
 
 [[new]]
-title = "Instant Multi-Window Sync"
-summary = "Turning Freeze Only Mode on or off applies immediately across all open Ixo windows without restarting."
+title = "Opt-In Linux VA-API Video Decode"
+summary = "Launch with IXO_ENABLE_VAAPI=1 on Linux to test hardware video decoding while keeping the safe software decode default unchanged."
 
 [[fixes]]
-title = "Consistent 1-Hour Sleep Countdown & Wake Indicator"
-summary = "Idle hibernation checks, tab wake-star brightness, and hover tooltips now accurately reflect the 1-hour sleep timer while Freeze Only Mode is enabled."
+title = "Renderer Co-Location Bloat & Tighter V8/GPU Budgets"
+summary = "Replaced --renderer-process-limit=2 with a scaled limit so hibernated tabs exit to 0 MB instead of accumulating inside surviving WhatsApp/YouTube renderers, tightened V8 heap/semi-space and GPU caps, and limited hidden tabs to 10 FPS."
 
 [[fixes]]
-title = "Safe Unit Test Config Isolation"
-summary = "Guarded Config::save() under #[cfg(test)] so running unit tests never mutates local user configuration files."
+title = "Reliable Stage-1 Freeze, Worker GC & Lifecycle Leaks"
+summary = "Decoupled pre-freeze GC timeouts from freezing with automatic retry, extended GC to workers and service workers, scoped notification freeze exemption to realtime chat apps, fixed the zombie browser close race, hardened audio state detection, and bounded permStatuses."

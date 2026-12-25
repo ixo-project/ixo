@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.8.10</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
+  <strong>Status:</strong> <code>v1.8.11</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
 </p>
 
 <p align="center">
@@ -29,12 +29,14 @@
 
 ---
 
-## What's New in v1.8.10
+## What's New in v1.8.11
 
-- **Freeze Only Mode (`1h Auto-Sleep`):** Opt-in toggle in the **Eco Popover** (with a confirmation warning popup before enabling) and **Settings → Tabs & Browsing → Memory & Performance** (with an inline RAM trade-off note). Skips `max_active_tabs` reloads while keeping 75s native Freeze (0% CPU, `<30ms` resume) and still auto-hibernates tabs untouched for 1 hour to 0 MB. Applies immediately across all open windows without restarting.
+- **Memory Management Audit & Runaway Renderer Fixes:** Scaled `--renderer-process-limit` above `max_active_tabs` so hibernated tabs truly exit their OS renderer processes, tightened V8 (`--max-old-space-size` / `--max-semi-space-size`), GPU (`256 MB`), and hidden-tab (`10 FPS`) budgets, upgraded CDP reclaim to GC workers/service workers with two-tier `moderate`/`critical` pressure escalation and reliable Stage-1 Freeze retry, fixed zombie browser race / stale audio guard / `permStatuses` leaks, scoped freeze notification exemption to chat apps (allowing paused hidden YouTube tabs to freeze at 75s), and added opt-in `IXO_ENABLE_VAAPI=1` Linux video decode.
 
 <details>
-<summary>Previous releases (v1.8.9 – v1.3.5)</summary>
+<summary>Previous releases (v1.8.10 – v1.3.5)</summary>
+
+- **v1.8.10:** Freeze Only Mode (`1h Auto-Sleep`) toggle in the Eco Popover and Settings with instant multi-window sync.
 
 - **v1.8.9:** Single-process Multi-Window (`Ctrl+N`), zero-reload 75s native tab Freeze, HTML `<select>` dropdown popup rendering fix, Linux Wayland/X11 copy-paste fix, and 27 zero-UX-loss RAM, VRAM & CPU optimizations.
 
