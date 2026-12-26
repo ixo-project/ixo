@@ -3032,15 +3032,26 @@ impl IxoApp {
         let p = self.palette();
         let accent = self.ui_accent();
         let eco_on = self.effective_eco_mode();
-        let real_tabs: Vec<_> = self
-            .tabs
-            .tabs
-            .iter()
-            .filter(|t| !t.url.is_empty() && t.url != "ixo://start" && t.url != "about:blank")
-            .collect();
-        let awake_tabs = real_tabs.iter().filter(|t| !t.is_sleeping()).count();
-        let sleeping_tabs = real_tabs.iter().filter(|t| t.is_sleeping()).count();
-        let live_panels = self.web_panel_views.len();
+        let global_stats = crate::engine::global_window_stats_snapshot();
+        let (awake_tabs, sleeping_tabs, live_panels) = if global_stats.window_count > 0 {
+            (
+                global_stats.awake_tabs,
+                global_stats.sleeping_tabs,
+                global_stats.live_panels,
+            )
+        } else {
+            let real_tabs: Vec<_> = self
+                .tabs
+                .tabs
+                .iter()
+                .filter(|t| !crate::ui::app::is_internal_page(&t.url) && !t.url.is_empty())
+                .collect();
+            (
+                real_tabs.iter().filter(|t| !t.is_sleeping()).count(),
+                self.tabs.tabs.iter().filter(|t| t.is_sleeping()).count(),
+                self.web_panel_views.len(),
+            )
+        };
         let ram_str = if self.cached_process_ram_bytes > 0 {
             crate::storage::format_bytes(self.cached_process_ram_bytes)
         } else {

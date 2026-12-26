@@ -244,10 +244,35 @@ impl IxoApp {
             .unwrap_or(self.cached_process_ram_bytes);
         let total_cpu = snap.map(|s| s.total_cpu_percent).unwrap_or(0.0);
         let os_proc_count = snap.map(|s| s.processes.len()).unwrap_or(0);
-        let awake_tabs = self.tabs.tabs.iter().filter(|t| !t.is_sleeping()).count();
-        let sleeping_tabs = self.tabs.tabs.iter().filter(|t| t.is_sleeping()).count();
+        let global_stats = crate::engine::global_window_stats_snapshot();
+        let (awake_tabs, sleeping_tabs, window_count) = if global_stats.window_count > 0 {
+            (
+                global_stats.awake_tabs,
+                global_stats.sleeping_tabs,
+                global_stats.window_count,
+            )
+        } else {
+            (
+                self.tabs
+                    .tabs
+                    .iter()
+                    .filter(|t| !t.is_sleeping() && !is_internal_page(&t.url) && !t.url.is_empty())
+                    .count(),
+                self.tabs.tabs.iter().filter(|t| t.is_sleeping()).count(),
+                1,
+            )
+        };
         let cdp_targets: &[CdpTargetInfo] =
             snap.map(|s| s.cdp_targets.as_slice()).unwrap_or(&[]);
+        let proc_by_pid: HashMap<u32, &OsProcessInfo> = snap
+            .map(|s| s.processes.iter().map(|pr| (pr.pid, pr)).collect())
+            .unwrap_or_default();
+        let mut pid_share_counts: HashMap<u32, usize> = HashMap::new();
+        if let Some(s) = snap {
+            for &pid in s.tab_pids.values() {
+                *pid_share_counts.entry(pid).or_insert(0) += 1;
+            }
+        }
 
         let (targets_by_tab, targets_by_panel, unmatched_targets) =
             self.group_cdp_targets(cdp_targets);
@@ -264,9 +289,15 @@ impl IxoApp {
                 column![
                     text("Ixo Task Manager").size(15.5).color(p.text),
                     text(if os_proc_count > 0 {
-                        format!(
-                            "{os_proc_count} real OS processes · {awake_tabs} awake · {sleeping_tabs} sleeping"
-                        )
+                        if window_count > 1 {
+                            format!(
+                                "{os_proc_count} real OS processes · {awake_tabs} awake · {sleeping_tabs} sleeping · {window_count} windows"
+                            )
+                        } else {
+                            format!(
+                                "{os_proc_count} real OS processes · {awake_tabs} awake · {sleeping_tabs} sleeping"
+                            )
+                        }
                     } else {
                         "Scanning real OS processes & Chromium targets…".to_string()
                     })
@@ -492,6 +523,17 @@ impl IxoApp {
                 }
             };
 
+            let tab_pid = if tab.is_sleeping() || is_internal_page(&tab.url) {
+                None
+            } else {
+                snap.and_then(|s| s.tab_pids.get(&tid).copied())
+            };
+            let tab_os_proc = tab_pid.and_then(|pid| proc_by_pid.get(&pid).copied());
+            let pid_shared = tab_pid
+                .and_then(|pid| pid_share_counts.get(&pid).copied())
+                .unwrap_or(1)
+                > 1;
+
             let ws_name = self
                 .tabs
                 .workspaces
@@ -508,16 +550,21 @@ impl IxoApp {
             let host = crate::ui::favicon_cache::extract_host(&tab.url)
                 .unwrap_or_else(|| tab.url.clone());
 
+            let heap_suffix = if tab_os_proc.is_some() && tab_heap_bytes > 0 {
+                format!(" · {} JS", format_mem_precise(tab_heap_bytes))
+            } else {
+                String::new()
+            };
             let status_txt = if tab.is_sleeping() {
                 format!("{ws_name} · Sleeping (0 MB)")
             } else if is_internal_page(&tab.url) {
                 format!("{ws_name} · Native Rust UI")
             } else if tab.is_audio_playing {
-                format!("{ws_name} · Playing Audio · {host}")
+                format!("{ws_name} · Playing Audio · {host}{heap_suffix}")
             } else if is_current {
-                format!("{ws_name} · Active Tab · {host}")
+                format!("{ws_name} · Active Tab · {host}{heap_suffix}")
             } else {
-                format!("{ws_name} · {host}")
+                format!("{ws_name} · {host}{heap_suffix}")
             };
 
             let chevron: Element<'_, Message> = if has_children {
@@ -539,6 +586,12 @@ impl IxoApp {
 
             let mem_text = if tab.is_sleeping() || is_internal_page(&tab.url) {
                 "0 MB".to_string()
+            } else if let Some(pr) = tab_os_proc {
+                if pid_shared {
+                    format!("{} (shared)", format_mem_precise(pr.mem_bytes))
+                } else {
+                    format_mem_precise(pr.mem_bytes)
+                }
             } else if tab_heap_bytes > 0 {
                 format!("{} JS", format_mem_precise(tab_heap_bytes))
             } else {
@@ -546,6 +599,12 @@ impl IxoApp {
             };
             let mem_col = if tab.is_sleeping() || is_internal_page(&tab.url) {
                 green
+            } else if let Some(pr) = tab_os_proc {
+                if pr.mem_bytes >= 450 * 1024 * 1024 {
+                    amber
+                } else {
+                    p.text
+                }
             } else if tab_heap_bytes >= 150 * 1024 * 1024 {
                 amber
             } else {
@@ -556,8 +615,22 @@ impl IxoApp {
                 "Sleep".to_string()
             } else if is_internal_page(&tab.url) {
                 "Native".to_string()
+            } else if let Some(pid) = tab_pid {
+                format!("{pid}")
             } else {
                 "Tab".to_string()
+            };
+            let (cpu_text, cpu_col) = if let Some(pr) = tab_os_proc {
+                let col = if pr.cpu_percent >= 25.0 {
+                    danger
+                } else if pr.cpu_percent >= 10.0 {
+                    amber
+                } else {
+                    p.text_muted
+                };
+                (format_cpu_pct(pr.cpu_percent), col)
+            } else {
+                ("—".to_string(), p.text_muted)
             };
 
             let mut title_row = row![
@@ -622,7 +695,7 @@ impl IxoApp {
                     container(text(pid_text).size(11.0).color(p.text_muted))
                         .width(Length::Fixed(78.0))
                         .align_x(Alignment::End),
-                    container(text("—").size(11.5).color(p.text_muted))
+                    container(text(cpu_text).size(11.5).color(cpu_col))
                         .width(Length::Fixed(74.0))
                         .align_x(Alignment::End),
                     container(text(mem_text).size(11.5).color(mem_col))
@@ -783,11 +856,33 @@ impl IxoApp {
             if t.is_sleeping() || is_internal_page(&t.url) {
                 0
             } else {
+                if let Some(pid) = snap.and_then(|s| s.tab_pids.get(&t.id).copied()) {
+                    if let Some(pr) = proc_by_pid.get(&pid) {
+                        return pr.mem_bytes;
+                    }
+                }
                 let cdp_sum: u64 = targets_by_tab
                     .get(&t.id)
                     .map(|v| v.iter().map(|c| c.js_heap_bytes).sum())
                     .unwrap_or(0);
                 cdp_sum.max(t.mem_bytes)
+            }
+        };
+        let tab_cpu_key = |t: &crate::tab::Tab| -> f32 {
+            if t.is_sleeping() || is_internal_page(&t.url) {
+                0.0
+            } else {
+                snap.and_then(|s| s.tab_pids.get(&t.id).copied())
+                    .and_then(|pid| proc_by_pid.get(&pid))
+                    .map(|pr| pr.cpu_percent)
+                    .unwrap_or(0.0)
+            }
+        };
+        let tab_pid_key = |t: &crate::tab::Tab| -> u32 {
+            if t.is_sleeping() || is_internal_page(&t.url) {
+                0
+            } else {
+                snap.and_then(|s| s.tab_pids.get(&t.id).copied()).unwrap_or(0)
             }
         };
         other_tabs.sort_by(|a, b| {
@@ -796,7 +891,14 @@ impl IxoApp {
                     .title
                     .to_ascii_lowercase()
                     .cmp(&b.title.to_ascii_lowercase()),
-                TaskMgrSort::Memory | TaskMgrSort::Cpu | TaskMgrSort::Pid => {
+                TaskMgrSort::Cpu => tab_cpu_key(a)
+                    .partial_cmp(&tab_cpu_key(b))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| tab_mem_key(a).cmp(&tab_mem_key(b))),
+                TaskMgrSort::Pid => tab_pid_key(a)
+                    .cmp(&tab_pid_key(b))
+                    .then_with(|| (!a.is_sleeping()).cmp(&(!b.is_sleeping()))),
+                TaskMgrSort::Memory => {
                     tab_mem_key(a).cmp(&tab_mem_key(b)).then_with(|| {
                         (!a.is_sleeping()).cmp(&(!b.is_sleeping()))
                     })
@@ -839,6 +941,15 @@ impl IxoApp {
                 let is_expanded = has_children && self.task_mgr_expanded.contains(&expand_key);
                 let is_sel = self.task_mgr_selected == Some(TaskMgrRowId::WebPanel(wp_idx));
                 let wp_heap: u64 = wp_children.iter().map(|c| c.js_heap_bytes).sum();
+                let wp_pid = self
+                    .web_panel_views
+                    .get(&wp_idx)
+                    .and_then(|live| snap.and_then(|s| s.tab_pids.get(&live.tab_id).copied()));
+                let wp_os_proc = wp_pid.and_then(|pid| proc_by_pid.get(&pid).copied());
+                let wp_pid_shared = wp_pid
+                    .and_then(|pid| pid_share_counts.get(&pid).copied())
+                    .unwrap_or(1)
+                    > 1;
                 let row_bg = if is_sel {
                     Color::from_rgba(accent.r, accent.g, accent.b, 0.15)
                 } else {
@@ -862,6 +973,24 @@ impl IxoApp {
                     Space::new().width(Length::Fixed(18.0)).into()
                 };
 
+                let wp_pid_txt = wp_pid
+                    .map(|pid| format!("{pid}"))
+                    .unwrap_or_else(|| "Panel".to_string());
+                let wp_cpu_txt = wp_os_proc
+                    .map(|pr| format_cpu_pct(pr.cpu_percent))
+                    .unwrap_or_else(|| "—".to_string());
+                let wp_mem_txt = if let Some(pr) = wp_os_proc {
+                    if wp_pid_shared {
+                        format!("{} (shared)", format_mem_precise(pr.mem_bytes))
+                    } else {
+                        format_mem_precise(pr.mem_bytes)
+                    }
+                } else if wp_heap > 0 {
+                    format!("{} JS", format_mem_precise(wp_heap))
+                } else {
+                    "Awake".to_string()
+                };
+
                 let wp_row = container(
                     row![
                         chevron,
@@ -883,23 +1012,15 @@ impl IxoApp {
                         ]
                         .spacing(1)
                         .width(Length::Fill),
-                        container(text("Panel").size(11.0).color(p.text_muted))
+                        container(text(wp_pid_txt).size(11.0).color(p.text_muted))
                             .width(Length::Fixed(78.0))
                             .align_x(Alignment::End),
-                        container(text("—").size(11.5).color(p.text_muted))
+                        container(text(wp_cpu_txt).size(11.5).color(p.text_muted))
                             .width(Length::Fixed(74.0))
                             .align_x(Alignment::End),
-                        container(
-                            text(if wp_heap > 0 {
-                                format!("{} JS", format_mem_precise(wp_heap))
-                            } else {
-                                "Awake".to_string()
-                            })
-                            .size(11.5)
-                            .color(p.text),
-                        )
-                        .width(Length::Fixed(108.0))
-                        .align_x(Alignment::End),
+                        container(text(wp_mem_txt).size(11.5).color(p.text))
+                            .width(Length::Fixed(108.0))
+                            .align_x(Alignment::End),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),

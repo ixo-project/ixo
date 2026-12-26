@@ -186,6 +186,10 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     hash
 }
 
+/// Hard safety ceiling so repeated workspace/container accent changes never accumulate
+/// unbounded 2x supersampled RGBA icon handles between explicit theme resets.
+const MAX_ICON_CACHE_ENTRIES: usize = 256;
+
 fn icon_cache() -> &'static std::sync::Mutex<
     std::collections::HashMap<(u64, Option<(u8, u8, u8)>, u32), iced::widget::image::Handle>,
 > {
@@ -297,6 +301,9 @@ fn rasterize_svg_to_image(
 
     let handle = iced::widget::image::Handle::from_rgba(ss, ss, rgba);
     if let Ok(mut guard) = icon_cache().lock() {
+        if guard.len() >= MAX_ICON_CACHE_ENTRIES {
+            guard.clear();
+        }
         guard.insert(key, handle.clone());
     }
     handle
@@ -421,5 +428,19 @@ mod tests {
             let guard = icon_cache().lock().unwrap();
             assert!(guard.is_empty());
         }
+    }
+
+    #[test]
+    fn test_icon_cache_respects_hard_entry_ceiling() {
+        clear_icon_cache();
+        for i in 0..(MAX_ICON_CACHE_ENTRIES + 20) {
+            let r = (i % 256) as u8;
+            let g = ((i / 16) % 256) as u8;
+            let hex = format!("#{r:02x}{g:02x}33");
+            let _ = icon_handle_colored(ICON_PLUS, &hex, 12);
+        }
+        let len = icon_cache().lock().unwrap().len();
+        assert!(len <= MAX_ICON_CACHE_ENTRIES);
+        clear_icon_cache();
     }
 }

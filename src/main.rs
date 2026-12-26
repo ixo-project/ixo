@@ -151,20 +151,27 @@ fn show_startup_failure() {
 }
 
 fn tune_os_allocator() {
+    let is_browser_process = !std::env::args_os()
+        .any(|a| a.to_string_lossy().starts_with("--type="));
+    if is_browser_process && std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
+        // `iced_futures` spawns 1 Tokio runtime worker thread per logical CPU by default
+        // (12+ idle threads on modern laptops). Ixo only runs lightweight UI timers/subs
+        // on Tokio, so 2 workers cut ~10 idle threads and reduce glibc arena fragmentation.
+        std::env::set_var("TOKIO_WORKER_THREADS", "2");
+    }
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
-        // CEF shared-library builds on Linux fall back from PartitionAlloc-Everywhere to glibc
-        // malloc for many C++/Blink/FFmpeg/Skia buffers. By default glibc ratchets
-        // M_MMAP_THRESHOLD up to 32 MB and creates dozens of 64 MB per-thread arenas, causing
-        // renderers (video/chat SPAs) and Ixo Browser Core to retain 300-450 MB of fragmented
-        // freed buffers. Fixing M_MMAP_THRESHOLD=128KB forces every >=128KB buffer (video frames,
-        // decoded images, filter lists) to mmap/munmap immediately back to the kernel on free,
-        // and capping M_ARENA_MAX=2 stops 50-thread arena bloat across all CEF subprocesses.
+        // CEF shared-library builds on Linux route C/FFmpeg/dav1d/Skia buffers through glibc
+        // `__libc_malloc`. By default glibc ratchets M_MMAP_THRESHOLD up to 32 MB and creates
+        // dozens of 64 MB per-thread arenas, causing media renderers and Core to retain
+        // hundreds of MB of fragmented freed buffers. Fixing M_MMAP_THRESHOLD=64KB forces
+        // >=64KB video/audio/image/filter buffers straight to mmap/munmap immediately on free,
+        // while M_ARENA_MAX=2 + periodic renderer `malloc_trim(0)` keeps small-object arenas flat.
         if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
             std::env::set_var("MALLOC_ARENA_MAX", "2");
         }
         if std::env::var_os("MALLOC_MMAP_THRESHOLD_").is_none() {
-            std::env::set_var("MALLOC_MMAP_THRESHOLD_", "131072");
+            std::env::set_var("MALLOC_MMAP_THRESHOLD_", "65536");
         }
         if std::env::var_os("MALLOC_TRIM_THRESHOLD_").is_none() {
             std::env::set_var("MALLOC_TRIM_THRESHOLD_", "65536");
@@ -177,7 +184,7 @@ fn tune_os_allocator() {
         const M_ARENA_MAX: std::os::raw::c_int = -8;
         unsafe {
             let _ = mallopt(M_ARENA_MAX, 2);
-            let _ = mallopt(M_MMAP_THRESHOLD, 128 * 1024);
+            let _ = mallopt(M_MMAP_THRESHOLD, 64 * 1024);
             let _ = mallopt(M_TRIM_THRESHOLD, 64 * 1024);
         }
     }

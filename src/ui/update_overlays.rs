@@ -1094,6 +1094,20 @@ impl IxoApp {
                         live.webview.close_now();
                     }
                 }
+                // Immediately release hidden DevTools webview (don't wait for the grace timer)
+                // and finalize any closing Glance preview.
+                if !self.devtools_open {
+                    if let Some(dt) = self.devtools_webview.take() {
+                        dt.close_now();
+                        crate::ui::viewport::evict_gpu_tab(self.devtools_tab_id);
+                        crate::filter::clear_tab_blocked_count(self.devtools_tab_id);
+                        self.devtools_target_tab = None;
+                        self.devtools_hidden_since = None;
+                    }
+                }
+                if self.glance.as_ref().is_some_and(|g| g.closing_at.is_some()) {
+                    self.finalize_close_glance();
+                }
                 crate::ui::app::trim_process_heap();
                 self.spawn_manual_memory_reclaim(slept_tabs, before);
                 let pending_msg = if slept_tabs > 0 {
@@ -1858,6 +1872,7 @@ impl IxoApp {
                 self.chrome_ctx_menu = None;
                 self.download_menu_id = None;
                 self.downloads.clear_completed();
+                self.prune_download_scans();
                 Task::none()
             }
             Message::CancelDownload(id) => {
@@ -1914,11 +1929,13 @@ impl IxoApp {
                     }
                 }
                 self.downloads.remove_entry(id);
+                self.download_scans.remove(&id);
                 Task::none()
             }
             Message::RemoveDownloadEntry(id) => {
                 self.download_menu_id = None;
                 self.downloads.remove_entry(id);
+                self.download_scans.remove(&id);
                 Task::none()
             }
             Message::PwSearchChanged(v) => {

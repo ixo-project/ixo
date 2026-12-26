@@ -10,13 +10,24 @@
 //! level navigation shows a warning; a match inside an iframe is cancelled silently.
 //!
 //! Memory layout: hosts are stored as sorted, deduplicated 128-bit truncated SHA-256 hashes in
-//! flat `Vec<u128>` buffers (16 bytes/host, zero per-entry heap `String`s) and path prefixes are
-//! packed into a single contiguous string arena, queried via `binary_search` / `partition_point`.
+//! flat `Vec<u128>` buffers (16 bytes/host, zero per-entry heap `String`s). Path-prefix rules
+//! (~290k rules spanning only ~463 unique hosts) are compiled once into an indexed binary file
+//! (`threats.bin` + `threats.bin.meta`) and kept on disk; RAM retains only the sorted unique
+//! path-host bucket index (~15 KB), seeking the single matching host's slice on demand on the
+//! <0.01% of navigations hitting one of those hosts.
 
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
+
+const THREATS_BIN_FILE: &str = "threats.bin";
+const THREATS_BIN_META_FILE: &str = "threats.bin.meta";
+const THREATS_BIN_MAGIC: &[u8; 8] = b"IXOTDB01";
+const THREATS_BIN_VERSION: &str = "ixo-threats-bin-v1";
+const THREATS_BIN_HEADER_LEN: usize = 24;
+const THREATS_BIN_BUCKET_LEN: usize = 28;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThreatKind {
@@ -40,13 +51,24 @@ impl ThreatKind {
             ThreatKind::Phishing => 1,
         }
     }
+
+    #[inline]
+    fn from_rank(rank: u8) -> Option<Self> {
+        match rank {
+            0 => Some(ThreatKind::Malware),
+            1 => Some(ThreatKind::Phishing),
+            _ => None,
+        }
+    }
 }
 
-#[derive(Clone, Copy)]
-struct PathSpan {
-    offset: u32,
-    len: u32,
-    kind: ThreatKind,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PathHostBucket {
+    host_hash: u128,
+    /// Byte offset from the start of the blob section (when `inline_blobs` is used) or
+    /// absolute byte offset inside `bin_path` (when backed by `threats.bin` on disk).
+    blob_offset: u64,
+    blob_len: u32,
 }
 
 #[derive(Default)]
@@ -55,17 +77,30 @@ struct ThreatDb {
     malware_hosts: Vec<u128>,
     /// Sorted 128-bit hashes of lowercase phishing hosts (disjoint from `malware_hosts`).
     phishing_hosts: Vec<u128>,
-    /// Sorted 128-bit host hashes parallel to `path_spans`; for equal hashes, malware rules
-    /// appear before phishing rules.
-    path_hosts: Vec<u128>,
-    path_spans: Vec<PathSpan>,
-    /// Contiguous UTF-8 arena storing all lowercase path prefixes (each starting with '/').
-    path_arena: String,
+    /// Sorted unique host hashes that have one or more path-prefix rules, with byte slice
+    /// pointers into `threats.bin` (or `inline_blobs` for unit tests / read-only fallback).
+    path_buckets: Vec<PathHostBucket>,
+    /// Total deduplicated path rules represented by `path_buckets`.
+    total_path_rules: usize,
+    /// On-disk indexed binary path (`<data>/filters/threats.bin`) queried only when a host
+    /// matches `path_buckets`.
+    bin_path: Option<PathBuf>,
+    /// Optional in-memory blob fallback used in unit tests and if `threats.bin` cannot be
+    /// persisted to disk.
+    inline_blobs: Option<Vec<u8>>,
 }
 
 impl ThreatDb {
     fn len(&self) -> usize {
-        self.malware_hosts.len() + self.phishing_hosts.len() + self.path_hosts.len()
+        self.malware_hosts.len() + self.phishing_hosts.len() + self.total_path_rules
+    }
+
+    #[cfg(test)]
+    fn estimated_ram_bytes(&self) -> usize {
+        self.malware_hosts.len() * std::mem::size_of::<u128>()
+            + self.phishing_hosts.len() * std::mem::size_of::<u128>()
+            + self.path_buckets.len() * std::mem::size_of::<PathHostBucket>()
+            + self.inline_blobs.as_ref().map_or(0, Vec::len)
     }
 }
 
@@ -76,8 +111,17 @@ struct ThreatDbBuilder {
     paths: Vec<(u128, u8, String)>,
 }
 
+struct BuiltThreatIndex {
+    malware_hosts: Vec<u128>,
+    phishing_hosts: Vec<u128>,
+    /// Offsets in `path_buckets` are relative to the start of `path_blobs`.
+    path_buckets: Vec<PathHostBucket>,
+    total_path_rules: usize,
+    path_blobs: Vec<u8>,
+}
+
 impl ThreatDbBuilder {
-    fn build(mut self) -> ThreatDb {
+    fn build_index(mut self) -> BuiltThreatIndex {
         self.malware_hosts.sort_unstable();
         self.malware_hosts.dedup();
         self.malware_hosts.shrink_to_fit();
@@ -99,48 +143,257 @@ impl ThreatDbBuilder {
         self.phishing_hosts.shrink_to_fit();
 
         // Deduplicate identical (host_hash, path) pairs keeping the highest-precedence kind.
-        self.paths
-            .sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)).then_with(|| a.1.cmp(&b.1)));
+        self.paths.sort_unstable_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.1.cmp(&b.1))
+        });
         self.paths
             .dedup_by(|later, earlier| later.0 == earlier.0 && later.2 == earlier.2);
         // Order by (host_hash, precedence_rank, path) so malware path rules match before phishing.
-        self.paths
-            .sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+        self.paths.sort_unstable_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
 
-        let total_arena_bytes: usize = self.paths.iter().map(|(_, _, p)| p.len()).sum();
-        let mut path_hosts = Vec::with_capacity(self.paths.len());
-        let mut path_spans = Vec::with_capacity(self.paths.len());
-        let mut path_arena = String::with_capacity(total_arena_bytes);
+        let total_blob_est: usize = self.paths.iter().map(|(_, _, p)| 3 + p.len()).sum();
+        let mut path_buckets: Vec<PathHostBucket> = Vec::new();
+        let mut path_blobs: Vec<u8> = Vec::with_capacity(total_blob_est);
+        let mut total_path_rules = 0usize;
 
-        for (host_hash, rank, prefix) in self.paths {
-            let Ok(offset) = u32::try_from(path_arena.len()) else {
-                break;
-            };
-            let Ok(len) = u32::try_from(prefix.len()) else {
-                continue;
-            };
-            let kind = if rank == 0 {
-                ThreatKind::Malware
-            } else {
-                ThreatKind::Phishing
-            };
-            path_arena.push_str(&prefix);
-            path_hosts.push(host_hash);
-            path_spans.push(PathSpan { offset, len, kind });
+        let mut i = 0usize;
+        while i < self.paths.len() {
+            let host_hash = self.paths[i].0;
+            let start_off = path_blobs.len() as u64;
+            while i < self.paths.len() && self.paths[i].0 == host_hash {
+                let (_, rank, ref prefix) = self.paths[i];
+                let bytes = prefix.as_bytes();
+                if let Ok(plen) = u16::try_from(bytes.len()) {
+                    if path_blobs.len().saturating_add(3 + bytes.len()) <= u32::MAX as usize {
+                        path_blobs.push(rank);
+                        path_blobs.extend_from_slice(&plen.to_le_bytes());
+                        path_blobs.extend_from_slice(bytes);
+                        total_path_rules += 1;
+                    }
+                }
+                i += 1;
+            }
+            let blob_len = (path_blobs.len() as u64).saturating_sub(start_off);
+            if let Ok(len_u32) = u32::try_from(blob_len) {
+                if len_u32 > 0 {
+                    path_buckets.push(PathHostBucket {
+                        host_hash,
+                        blob_offset: start_off,
+                        blob_len: len_u32,
+                    });
+                }
+            }
         }
 
-        path_hosts.shrink_to_fit();
-        path_spans.shrink_to_fit();
-        path_arena.shrink_to_fit();
+        path_buckets.shrink_to_fit();
+        path_blobs.shrink_to_fit();
 
-        ThreatDb {
+        BuiltThreatIndex {
             malware_hosts: self.malware_hosts,
             phishing_hosts: self.phishing_hosts,
-            path_hosts,
-            path_spans,
-            path_arena,
+            path_buckets,
+            total_path_rules,
+            path_blobs,
         }
     }
+
+    #[cfg(test)]
+    fn build(self) -> ThreatDb {
+        let idx = self.build_index();
+        ThreatDb {
+            malware_hosts: idx.malware_hosts,
+            phishing_hosts: idx.phishing_hosts,
+            path_buckets: idx.path_buckets,
+            total_path_rules: idx.total_path_rules,
+            bin_path: None,
+            inline_blobs: Some(idx.path_blobs),
+        }
+    }
+}
+
+fn compute_sources_fingerprint(filters_dir: &Path) -> String {
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    ctx.update(THREATS_BIN_VERSION.as_bytes());
+    ctx.update(&[0]);
+    for &(fname, _) in SOURCES {
+        ctx.update(fname.as_bytes());
+        ctx.update(&[0]);
+        let fpath = filters_dir.join(fname);
+        if let Ok(meta) = std::fs::metadata(&fpath) {
+            ctx.update(b"present");
+            ctx.update(&meta.len().to_le_bytes());
+            if let Ok(modified) = meta.modified() {
+                if let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH) {
+                    ctx.update(&dur.as_secs().to_le_bytes());
+                    ctx.update(&dur.subsec_nanos().to_le_bytes());
+                }
+            }
+        } else {
+            ctx.update(b"missing");
+        }
+        ctx.update(&[0]);
+    }
+    let digest = ctx.finish();
+    let mut hex = String::with_capacity(64);
+    for byte in digest.as_ref() {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+fn write_threats_bin(bin_path: &Path, idx: &BuiltThreatIndex) -> std::io::Result<Vec<PathHostBucket>> {
+    let mal_cnt = u32::try_from(idx.malware_hosts.len()).unwrap_or(u32::MAX);
+    let phish_cnt = u32::try_from(idx.phishing_hosts.len()).unwrap_or(u32::MAX);
+    let bucket_cnt = u32::try_from(idx.path_buckets.len()).unwrap_or(u32::MAX);
+    let rule_cnt = u32::try_from(idx.total_path_rules).unwrap_or(u32::MAX);
+
+    let blobs_base = (THREATS_BIN_HEADER_LEN
+        + (mal_cnt as usize) * 16
+        + (phish_cnt as usize) * 16
+        + (bucket_cnt as usize) * THREATS_BIN_BUCKET_LEN) as u64;
+
+    let mut disk_buckets = Vec::with_capacity(bucket_cnt as usize);
+    let mut raw = Vec::with_capacity((blobs_base as usize).saturating_add(idx.path_blobs.len()));
+    raw.extend_from_slice(THREATS_BIN_MAGIC);
+    raw.extend_from_slice(&mal_cnt.to_le_bytes());
+    raw.extend_from_slice(&phish_cnt.to_le_bytes());
+    raw.extend_from_slice(&bucket_cnt.to_le_bytes());
+    raw.extend_from_slice(&rule_cnt.to_le_bytes());
+
+    for &h in idx.malware_hosts.iter().take(mal_cnt as usize) {
+        raw.extend_from_slice(&h.to_le_bytes());
+    }
+    for &h in idx.phishing_hosts.iter().take(phish_cnt as usize) {
+        raw.extend_from_slice(&h.to_le_bytes());
+    }
+    for b in idx.path_buckets.iter().take(bucket_cnt as usize) {
+        let abs_off = blobs_base.saturating_add(b.blob_offset);
+        raw.extend_from_slice(&b.host_hash.to_le_bytes());
+        raw.extend_from_slice(&abs_off.to_le_bytes());
+        raw.extend_from_slice(&b.blob_len.to_le_bytes());
+        disk_buckets.push(PathHostBucket {
+            host_hash: b.host_hash,
+            blob_offset: abs_off,
+            blob_len: b.blob_len,
+        });
+    }
+    raw.extend_from_slice(&idx.path_blobs);
+    crate::storage::atomic_write(bin_path, &raw)?;
+    disk_buckets.shrink_to_fit();
+    Ok(disk_buckets)
+}
+
+fn load_index_from_threats_bin(bin_path: &Path) -> Option<ThreatDb> {
+    let mut file = std::fs::File::open(bin_path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    if file_len < THREATS_BIN_HEADER_LEN as u64 {
+        return None;
+    }
+    let mut hdr = [0u8; THREATS_BIN_HEADER_LEN];
+    file.read_exact(&mut hdr).ok()?;
+    if &hdr[0..8] != THREATS_BIN_MAGIC {
+        return None;
+    }
+    let mal_cnt = u32::from_le_bytes(hdr[8..12].try_into().ok()?) as usize;
+    let phish_cnt = u32::from_le_bytes(hdr[12..16].try_into().ok()?) as usize;
+    let bucket_cnt = u32::from_le_bytes(hdr[16..20].try_into().ok()?) as usize;
+    let total_path_rules = u32::from_le_bytes(hdr[20..24].try_into().ok()?) as usize;
+
+    let index_bytes = mal_cnt
+        .checked_mul(16)?
+        .checked_add(phish_cnt.checked_mul(16)?)?
+        .checked_add(bucket_cnt.checked_mul(THREATS_BIN_BUCKET_LEN)?)?;
+    let blobs_base = (THREATS_BIN_HEADER_LEN as u64).checked_add(index_bytes as u64)?;
+    if blobs_base > file_len {
+        return None;
+    }
+
+    let mut index_buf = vec![0u8; index_bytes];
+    file.read_exact(&mut index_buf).ok()?;
+    let mut pos = 0usize;
+
+    let mut malware_hosts = Vec::with_capacity(mal_cnt);
+    for _ in 0..mal_cnt {
+        let h = u128::from_le_bytes(index_buf[pos..pos + 16].try_into().ok()?);
+        malware_hosts.push(h);
+        pos += 16;
+    }
+
+    let mut phishing_hosts = Vec::with_capacity(phish_cnt);
+    for _ in 0..phish_cnt {
+        let h = u128::from_le_bytes(index_buf[pos..pos + 16].try_into().ok()?);
+        phishing_hosts.push(h);
+        pos += 16;
+    }
+
+    let mut path_buckets = Vec::with_capacity(bucket_cnt);
+    for _ in 0..bucket_cnt {
+        let host_hash = u128::from_le_bytes(index_buf[pos..pos + 16].try_into().ok()?);
+        let blob_offset = u64::from_le_bytes(index_buf[pos + 16..pos + 24].try_into().ok()?);
+        let blob_len = u32::from_le_bytes(index_buf[pos + 24..pos + 28].try_into().ok()?);
+        if blob_offset < blobs_base || blob_offset.checked_add(u64::from(blob_len))? > file_len {
+            return None;
+        }
+        path_buckets.push(PathHostBucket {
+            host_hash,
+            blob_offset,
+            blob_len,
+        });
+        pos += THREATS_BIN_BUCKET_LEN;
+    }
+
+    Some(ThreatDb {
+        malware_hosts,
+        phishing_hosts,
+        path_buckets,
+        total_path_rules,
+        bin_path: Some(bin_path.to_path_buf()),
+        inline_blobs: None,
+    })
+}
+
+fn scan_path_blob(blob: &[u8], path: &str) -> Option<ThreatKind> {
+    let mut pos = 0usize;
+    while pos + 3 <= blob.len() {
+        let rank = blob[pos];
+        let plen = u16::from_le_bytes([blob[pos + 1], blob[pos + 2]]) as usize;
+        pos += 3;
+        if pos + plen > blob.len() {
+            break;
+        }
+        if let Ok(prefix) = std::str::from_utf8(&blob[pos..pos + plen]) {
+            if path.starts_with(prefix) {
+                return ThreatKind::from_rank(rank);
+            }
+        }
+        pos += plen;
+    }
+    None
+}
+
+fn lookup_path_bucket(db: &ThreatDb, bucket: PathHostBucket, path: &str) -> Option<ThreatKind> {
+    let len = bucket.blob_len as usize;
+    if len == 0 {
+        return None;
+    }
+    if let Some(ref inline) = db.inline_blobs {
+        let start = bucket.blob_offset as usize;
+        let end = start.checked_add(len)?;
+        return scan_path_blob(inline.get(start..end)?, path);
+    }
+    let bin_path = db.bin_path.as_ref()?;
+    let mut file = std::fs::File::open(bin_path).ok()?;
+    file.seek(SeekFrom::Start(bucket.blob_offset)).ok()?;
+    let mut buf = vec![0u8; len];
+    file.read_exact(&mut buf).ok()?;
+    scan_path_blob(&buf, path)
 }
 
 /// Deterministic 128-bit truncated SHA-256 hash of a lowercase host string.
@@ -228,9 +481,23 @@ fn kind_for_file(name: &str) -> ThreatKind {
     }
 }
 
-fn load_from_disk() -> ThreatDb {
+fn load_or_build_from_dir(dir: &Path) -> (ThreatDb, bool) {
+    let expected_fp = compute_sources_fingerprint(dir);
+    let bin_path = dir.join(THREATS_BIN_FILE);
+    let meta_path = dir.join(THREATS_BIN_META_FILE);
+
+    if std::fs::read_to_string(&meta_path)
+        .ok()
+        .as_deref()
+        .map(str::trim)
+        == Some(expected_fp.as_str())
+    {
+        if let Some(db) = load_index_from_threats_bin(&bin_path) {
+            return (db, true);
+        }
+    }
+
     let mut builder = ThreatDbBuilder::default();
-    let dir = crate::storage::data_dir().join("filters");
     let mut line = String::new();
     for (name, _) in SOURCES {
         let Ok(file) = std::fs::File::open(dir.join(name)) else {
@@ -247,8 +514,36 @@ fn load_from_disk() -> ThreatDb {
         }
     }
     drop(line);
-    let db = builder.build();
+    let idx = builder.build_index();
+
+    let db = match write_threats_bin(&bin_path, &idx) {
+        Ok(disk_buckets) => {
+            let _ = crate::storage::atomic_write(&meta_path, expected_fp.as_bytes());
+            ThreatDb {
+                malware_hosts: idx.malware_hosts,
+                phishing_hosts: idx.phishing_hosts,
+                path_buckets: disk_buckets,
+                total_path_rules: idx.total_path_rules,
+                bin_path: Some(bin_path),
+                inline_blobs: None,
+            }
+        }
+        Err(_) => ThreatDb {
+            malware_hosts: idx.malware_hosts,
+            phishing_hosts: idx.phishing_hosts,
+            path_buckets: idx.path_buckets,
+            total_path_rules: idx.total_path_rules,
+            bin_path: None,
+            inline_blobs: Some(idx.path_blobs),
+        },
+    };
     trim_heap_after_load();
+    (db, false)
+}
+
+fn load_from_disk() -> ThreatDb {
+    let dir = crate::storage::data_dir().join("filters");
+    let (db, _) = load_or_build_from_dir(&dir);
     db
 }
 
@@ -397,16 +692,10 @@ fn lookup(db: &ThreatDb, url: &str) -> Option<ThreatKind> {
         if db.phishing_hosts.binary_search(&hash).is_ok() {
             return Some(ThreatKind::Phishing);
         }
-        let start = db.path_hosts.partition_point(|&h| h < hash);
-        let mut i = start;
-        while i < db.path_hosts.len() && db.path_hosts[i] == hash {
-            let span = db.path_spans[i];
-            let prefix =
-                &db.path_arena[span.offset as usize..(span.offset + span.len) as usize];
-            if path.starts_with(prefix) {
-                return Some(span.kind);
+        if let Ok(idx) = db.path_buckets.binary_search_by_key(&hash, |b| b.host_hash) {
+            if let Some(kind) = lookup_path_bucket(db, db.path_buckets[idx], &path) {
+                return Some(kind);
             }
-            i += 1;
         }
         match candidate.split_once('.') {
             Some((_, parent)) if parent.contains('.') => candidate = parent,
@@ -596,7 +885,8 @@ mod tests {
         // Deduplication ensures overlapping entries aren't double-counted.
         assert_eq!(db.malware_hosts.len(), 3);
         assert_eq!(db.phishing_hosts.len(), 1);
-        assert_eq!(db.path_hosts.len(), 2);
+        assert_eq!(db.path_buckets.len(), 1);
+        assert_eq!(db.total_path_rules, 2);
         assert_eq!(db.len(), 6);
     }
 
@@ -640,5 +930,71 @@ mod tests {
             let clean = format!("https://safe-site-{i}.example.org/");
             assert_eq!(lookup(&db, &clean), None);
         }
+    }
+
+    #[test]
+    fn threats_bin_indexed_disk_roundtrip_and_tiny_ram_footprint() {
+        let dir = std::env::temp_dir().join(format!("ixo-threats-bin-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut malware_txt = String::from("||evil-root.test^\n||shared-host.test/bad/bin\n");
+        for i in 0..1500 {
+            use std::fmt::Write as _;
+            let _ = writeln!(malware_txt, "||bulk-host.test/drop/payload-{i:04}/very-long-malware-path-segment-for-ram-test");
+        }
+        std::fs::write(dir.join("threats-malware.txt"), &malware_txt).unwrap();
+        std::fs::write(
+            dir.join("threats-phishing.txt"),
+            "||phish-root.test^\n||shared-host.test/bad/bin\n||shared-host.test/phish/login\n",
+        )
+        .unwrap();
+
+        // 1. Cold build writes `threats.bin` + meta and discards raw path blobs from RAM
+        let (db1, hit1) = load_or_build_from_dir(&dir);
+        assert!(!hit1);
+        assert!(db1.inline_blobs.is_none());
+        assert!(db1.bin_path.as_ref().is_some_and(|p| p.exists()));
+        assert_eq!(db1.path_buckets.len(), 2); // only `bulk-host.test` and `shared-host.test`!
+        assert_eq!(db1.total_path_rules, 1502);
+        // 1502 long path strings (~130 KB on disk) occupy only ~128 bytes of RAM in the index!
+        assert!(db1.estimated_ram_bytes() < 2048);
+
+        assert_eq!(lookup(&db1, "https://sub.evil-root.test/"), Some(ThreatKind::Malware));
+        assert_eq!(lookup(&db1, "https://phish-root.test/auth"), Some(ThreatKind::Phishing));
+        assert_eq!(
+            lookup(&db1, "https://shared-host.test/bad/bin/exe"),
+            Some(ThreatKind::Malware)
+        );
+        assert_eq!(
+            lookup(&db1, "https://shared-host.test/phish/login/step2"),
+            Some(ThreatKind::Phishing)
+        );
+        assert_eq!(
+            lookup(&db1, "https://bulk-host.test/drop/payload-1499/very-long-malware-path-segment-for-ram-test/a"),
+            Some(ThreatKind::Malware)
+        );
+        assert_eq!(lookup(&db1, "https://bulk-host.test/safe"), None);
+
+        // 2. Warm reload hits `threats.bin` directly without reparsing text lists
+        let (db2, hit2) = load_or_build_from_dir(&dir);
+        assert!(hit2);
+        assert!(db2.inline_blobs.is_none());
+        assert_eq!(
+            lookup(&db2, "https://shared-host.test/phish/login"),
+            Some(ThreatKind::Phishing)
+        );
+        assert_eq!(
+            lookup(&db2, "https://bulk-host.test/drop/payload-0042/very-long-malware-path-segment-for-ram-test"),
+            Some(ThreatKind::Malware)
+        );
+
+        // 3. Corrupt `threats.bin` self-heals from text files
+        std::fs::write(dir.join(THREATS_BIN_FILE), b"bad-magic").unwrap();
+        let (db3, hit3) = load_or_build_from_dir(&dir);
+        assert!(!hit3);
+        assert_eq!(lookup(&db3, "https://evil-root.test/"), Some(ThreatKind::Malware));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

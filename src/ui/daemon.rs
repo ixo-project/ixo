@@ -631,6 +631,51 @@ impl IxoDaemon {
     fn sync_global_aggregates(&mut self) {
         crate::ui::viewport::set_open_window_count(self.windows.len());
 
+        let mut awake_tabs = 0usize;
+        let mut sleeping_tabs = 0usize;
+        let mut live_panels = 0usize;
+        let mut protected_worker_hosts: HashSet<String> = HashSet::new();
+        for app in self.windows.values() {
+            for tab in &app.tabs.tabs {
+                if tab.is_sleeping() {
+                    sleeping_tabs += 1;
+                } else if !crate::ui::app::is_internal_page(&tab.url) && !tab.url.is_empty() {
+                    awake_tabs += 1;
+                    if let Some(host) = crate::filter::extract_host_lower(&tab.url) {
+                        protected_worker_hosts.insert(host);
+                    }
+                }
+            }
+            live_panels += app.web_panel_views.len();
+            for &wp_idx in app.web_panel_views.keys() {
+                if let Some(cfg) = app.config.web_panels.get(wp_idx) {
+                    if let Some(host) = crate::filter::extract_host_lower(&cfg.url) {
+                        protected_worker_hosts.insert(host);
+                    }
+                }
+            }
+            if let Some(ref g) = app.glance {
+                if g.closing_at.is_none() {
+                    if let Some(host) = crate::filter::extract_host_lower(&g.url) {
+                        protected_worker_hosts.insert(host);
+                    }
+                }
+            }
+            for rule in &app.config.performance.never_hibernate_hosts {
+                let r = rule.trim().to_ascii_lowercase();
+                if !r.is_empty() {
+                    protected_worker_hosts.insert(r);
+                }
+            }
+        }
+        crate::engine::set_global_window_stats(crate::engine::GlobalWindowStats {
+            window_count: self.windows.len(),
+            awake_tabs,
+            sleeping_tabs,
+            live_panels,
+            protected_worker_hosts,
+        });
+
         let any_task_mgr = any_window_has_task_manager_open(self.windows.values());
         if any_task_mgr != self.last_synced_task_mgr_open {
             self.last_synced_task_mgr_open = any_task_mgr;

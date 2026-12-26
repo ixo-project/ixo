@@ -1,7 +1,74 @@
 (() => {
   if (!/(^|\.)youtube\.com$/.test(location.hostname)) return;
 
-  const adKeys = ['adPlacements', 'playerAds', 'adSlots', 'adBreakHeartbeatParams'];
+  // Pre-seed YouTube's ad-status bait globals at document_start so inline probes
+  // see ads as healthy even before the local 200 OK surrogate scripts execute.
+  try {
+    if (typeof window.google_ad_status === 'undefined') {
+      window.google_ad_status = 1;
+    }
+    if (!window.adsbygoogle) {
+      const stub = [];
+      stub.loaded = true;
+      stub.push = function () {
+        return 0;
+      };
+      window.adsbygoogle = stub;
+    }
+  } catch (_) {}
+
+  // Mask `.toString()` on patched built-ins so integrity checks see `[native code]`.
+  const nativeToStringMap = new WeakMap();
+  const origFnToString = Function.prototype.toString;
+  const registerNativeMask = (fn, origFn, fallbackName) => {
+    try {
+      const nativeStr =
+        typeof origFn === 'function'
+          ? origFnToString.call(origFn)
+          : `function ${fallbackName}() { [native code] }`;
+      nativeToStringMap.set(fn, nativeStr);
+      if (typeof origFn === 'function') {
+        const nameDesc = Object.getOwnPropertyDescriptor(origFn, 'name');
+        if (nameDesc) {
+          Object.defineProperty(fn, 'name', {
+            value: nameDesc.value,
+            configurable: true,
+          });
+        }
+        const lenDesc = Object.getOwnPropertyDescriptor(origFn, 'length');
+        if (lenDesc) {
+          Object.defineProperty(fn, 'length', {
+            value: lenDesc.value,
+            configurable: true,
+          });
+        }
+      }
+    } catch (_) {}
+    return fn;
+  };
+  try {
+    const maskedToString = function toString() {
+      if (typeof this === 'function' && nativeToStringMap.has(this)) {
+        return nativeToStringMap.get(this);
+      }
+      return origFnToString.apply(this, arguments);
+    };
+    registerNativeMask(maskedToString, origFnToString, 'toString');
+    Object.defineProperty(Function.prototype, 'toString', {
+      value: maskedToString,
+      writable: true,
+      configurable: true,
+    });
+  } catch (_) {}
+
+  const adKeys = [
+    'adPlacements',
+    'playerAds',
+    'adSlots',
+    'adBreakHeartbeatParams',
+    'adBreakParams',
+    'adBlockEnforcement',
+  ];
   const adRendererRe =
     /^(adSlot|inFeedAd|displayAd|promoted|compactPromoted|bannerPromo|brandVideo|statementBanner|feedAd|sparkleAd|searchPyv|primetimePromo|mealbarPromo|videoMastheadAd)/i;
 
@@ -11,6 +78,43 @@
       if (adRendererRe.test(k)) return true;
     }
     return false;
+  };
+
+  const isEnforcementAction = (action) => {
+    if (!action || typeof action !== 'object') return false;
+    const popup = action.openPopupAction && action.openPopupAction.popup;
+    if (!popup || typeof popup !== 'object') return false;
+    if (popup.enforcementMessageViewModel || popup.bkaEnforcementMessageViewModel) return true;
+    const dlg = popup.confirmDialogRenderer || popup.upsellDialogRenderer;
+    if (dlg && (dlg.bkaEnforcementMessageViewModel || dlg.enforcementMessageViewModel)) {
+      return true;
+    }
+    return false;
+  };
+
+  const stripEnforcement = (obj) => {
+    if (!obj || typeof obj !== 'object') return;
+    const msgRenderers = obj.auxiliaryUi && obj.auxiliaryUi.messageRenderers;
+    if (msgRenderers && typeof msgRenderers === 'object') {
+      if ('bkaEnforcementMessageViewModel' in msgRenderers) {
+        delete msgRenderers.bkaEnforcementMessageViewModel;
+      }
+      if ('enforcementMessageViewModel' in msgRenderers) {
+        delete msgRenderers.enforcementMessageViewModel;
+      }
+    }
+    if ('bkaEnforcementMessageViewModel' in obj) delete obj.bkaEnforcementMessageViewModel;
+    if ('enforcementMessageViewModel' in obj) delete obj.enforcementMessageViewModel;
+    const errScreen =
+      obj.playabilityStatus &&
+      obj.playabilityStatus.errorScreen &&
+      obj.playabilityStatus.errorScreen.playerErrorMessageRenderer;
+    if (errScreen && typeof errScreen === 'object') {
+      if (errScreen.bkaEnforcementMessageViewModel || errScreen.enforcementMessageViewModel) {
+        delete errScreen.bkaEnforcementMessageViewModel;
+        delete errScreen.enforcementMessageViewModel;
+      }
+    }
   };
 
   const isAdRichItem = (item) =>
@@ -128,18 +232,23 @@
 
   const cleanActions = (actions) => {
     if (!Array.isArray(actions)) return;
+    let write = 0;
     for (let i = 0; i < actions.length; i++) {
       const a = actions[i];
-      if (!a || typeof a !== 'object') continue;
-      const reload = a.reloadContinuationItemsCommand;
-      if (reload && Array.isArray(reload.continuationItems)) {
-        cleanRichGridList(reload.continuationItems);
+      if (isEnforcementAction(a)) continue;
+      if (a && typeof a === 'object') {
+        const reload = a.reloadContinuationItemsCommand;
+        if (reload && Array.isArray(reload.continuationItems)) {
+          cleanRichGridList(reload.continuationItems);
+        }
+        const append = a.appendContinuationItemsAction;
+        if (append && Array.isArray(append.continuationItems)) {
+          cleanRichGridList(append.continuationItems);
+        }
       }
-      const append = a.appendContinuationItemsAction;
-      if (append && Array.isArray(append.continuationItems)) {
-        cleanRichGridList(append.continuationItems);
-      }
+      actions[write++] = a;
     }
+    if (write !== actions.length) actions.length = write;
   };
 
   const prune = (obj) => {
@@ -159,6 +268,7 @@
       for (const key of adKeys) {
         if (key in obj) delete obj[key];
       }
+      stripEnforcement(obj);
       if (obj.playerResponse && typeof obj.playerResponse === 'object') {
         prune(obj.playerResponse);
       }
@@ -202,31 +312,37 @@
   };
 
   const parse = JSON.parse;
-  JSON.parse = function (...args) {
+  const wrappedParse = function parse(...args) {
     return prune(parse.apply(this, args));
   };
+  registerNativeMask(wrappedParse, parse, 'parse');
+  JSON.parse = wrappedParse;
 
   const json = Response.prototype.json;
-  Response.prototype.json = function (...args) {
+  const wrappedJson = function json(...args) {
     return json.apply(this, args).then(prune);
   };
+  registerNativeMask(wrappedJson, json, 'json');
+  Response.prototype.json = wrappedJson;
 
   try {
     const desc = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'response');
     if (desc && typeof desc.get === 'function') {
       const seen = new WeakSet();
       const origGet = desc.get;
+      const wrappedGet = function () {
+        const val = origGet.call(this);
+        if (this.responseType === 'json' && val && typeof val === 'object' && !seen.has(val)) {
+          seen.add(val);
+          prune(val);
+        }
+        return val;
+      };
+      registerNativeMask(wrappedGet, origGet, 'get response');
       Object.defineProperty(XMLHttpRequest.prototype, 'response', {
         configurable: true,
         enumerable: desc.enumerable,
-        get() {
-          const val = origGet.call(this);
-          if (this.responseType === 'json' && val && typeof val === 'object' && !seen.has(val)) {
-            seen.add(val);
-            prune(val);
-          }
-          return val;
-        },
+        get: wrappedGet,
       });
     }
   } catch (_) {}
@@ -246,4 +362,58 @@
   };
   hookWindowProp('ytInitialPlayerResponse');
   hookWindowProp('ytInitialData');
+
+  // Lightweight fallback: if YouTube renders an already-cached enforcement dialog
+  // (`ytd-enforcement-message-view-model`), dismiss it and resume playback cleanly.
+  const dismissEnforcementOverlay = () => {
+    try {
+      const el = document.querySelector('ytd-enforcement-message-view-model');
+      if (!el) return;
+      const dialog = el.closest('tp-yt-paper-dialog') || el;
+      dialog.remove();
+      const backdrops = document.querySelectorAll('tp-yt-iron-overlay-backdrop');
+      for (const bd of backdrops) {
+        if (bd.opened || bd.hasAttribute('opened')) bd.remove();
+      }
+      if (document.body && document.body.style.overflow === 'hidden') {
+        document.body.style.overflow = '';
+      }
+      const video = document.querySelector('video.html5-main-video');
+      if (video && video.paused && !video.ended && video.readyState >= 2) {
+        video.play().catch(() => {});
+      }
+    } catch (_) {}
+  };
+
+  try {
+    const attachObserver = () => {
+      const root = document.documentElement || document.body;
+      if (!root) return;
+      dismissEnforcementOverlay();
+      const obs = new MutationObserver((mutations) => {
+        for (let i = 0; i < mutations.length; i++) {
+          const added = mutations[i].addedNodes;
+          for (let j = 0; j < added.length; j++) {
+            const node = added[j];
+            if (node.nodeType !== 1) continue;
+            const tag = node.tagName;
+            if (
+              tag === 'YTD-ENFORCEMENT-MESSAGE-VIEW-MODEL' ||
+              tag === 'TP-YT-PAPER-DIALOG' ||
+              (node.querySelector && node.querySelector('ytd-enforcement-message-view-model'))
+            ) {
+              dismissEnforcementOverlay();
+              return;
+            }
+          }
+        }
+      });
+      obs.observe(root, { childList: true, subtree: true });
+    };
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', attachObserver, { once: true });
+    } else {
+      attachObserver();
+    }
+  } catch (_) {}
 })();

@@ -6,7 +6,8 @@ mod screen_share;
 pub mod widevine;
 pub use cdp_mem::{
     close_cdp_target, foreground_urls_snapshot, normalize_target_url, reclaim_browser_memory,
-    set_foreground_urls, set_tab_frozen_by_url, set_task_manager_open, CdpTargetInfo,
+    set_foreground_urls, set_tab_frozen_by_url, set_task_manager_open, stop_sleeping_tab_workers,
+    CdpTargetInfo,
 };
 
 /// Live DevTools targets (pages, iframes, workers) in the `/json` shape.
@@ -24,9 +25,10 @@ pub fn devtools_host() -> String {
     cdp_mem::devtools_host(cdp_port())
 }
 pub use efficiency::{
-    latest_process_tree_memory_bytes, process_tree_memory_bytes,
-    request_process_tree_memory_refresh, set_efficiency_mode, snapshot_task_manager,
-    terminate_child_process, trim_os_working_sets, trim_os_working_sets_in_background, OsProcessInfo, ProcessRole,
+    global_window_stats_snapshot, latest_process_tree_memory_bytes, process_tree_memory_bytes,
+    request_process_tree_memory_refresh, set_efficiency_mode, set_global_window_stats,
+    snapshot_task_manager, terminate_child_process, trim_os_working_sets,
+    trim_os_working_sets_in_background, GlobalWindowStats, OsProcessInfo, ProcessRole,
     TaskManagerSnapshot,
 };
 #[cfg(windows)]
@@ -41,12 +43,16 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicU64, AtomicU8, O
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
 use cef::{
-    rc::Rc as _, wrap_string_visitor, CefStringVisitor, ImplCefStringVisitor, WrapCefStringVisitor,
-    wrap_dev_tools_message_observer, BrowserHost, DevToolsMessageObserver,
-    ImplDevToolsMessageObserver, Registration, WrapDevToolsMessageObserver,
+    rc::Rc as _, wrap_browser_process_handler, wrap_render_process_handler, wrap_string_visitor,
+    BrowserHost, BrowserProcessHandler, CefStringVisitor, DictionaryValue,
+    ImplBrowserProcessHandler, ImplCefStringVisitor, ImplDictionaryValue, ImplListValue,
+    ImplProcessMessage, ImplRenderProcessHandler, ImplV8Context, ProcessId, ProcessMessage,
+    RenderProcessHandler, V8Context, WrapBrowserProcessHandler, WrapCefStringVisitor,
+    WrapRenderProcessHandler,
     wrap_app, wrap_client, wrap_context_menu_handler, wrap_cookie_visitor, wrap_display_handler, wrap_download_handler,
     wrap_dialog_handler, wrap_life_span_handler, wrap_load_handler, wrap_permission_handler, wrap_render_handler,
-    wrap_request_handler, wrap_resource_request_handler, wrap_task, AcceleratedPaintInfo, AlphaType, App,
+    wrap_request_handler, wrap_resource_handler, wrap_resource_request_handler, wrap_task,
+    AcceleratedPaintInfo, AlphaType, App,
     BeforeDownloadCallback, Browser,
     BrowserSettings, Callback, CefString, CefStringList, Client, ColorType, CommandLine, ContextMenuHandler,
     ContextMenuParams, Cookie, CookieVisitor, CursorInfo, CursorType, DialogHandler, DisplayHandler, DragData, DragOperationsMask, DownloadHandler, DownloadItem, DownloadItemCallback, Frame,
@@ -56,16 +62,19 @@ use cef::{
     ImplDownloadHandler, ImplDownloadItem, ImplDownloadItemCallback, ImplFrame, ImplImage,
     ImplLifeSpanHandler, ImplLoadHandler, ImplMediaAccessCallback, ImplPermissionHandler,
     ImplPermissionPromptCallback, ImplPreferenceManager, ImplRenderHandler, ImplRequest,
-    ImplRequestHandler, ImplResourceRequestHandler, ImplRunContextMenuCallback, ImplTask, ImplValue,
+    ImplRequestHandler, ImplResourceHandler, ImplResourceRequestHandler, ImplResponse,
+    ImplRunContextMenuCallback, ImplTask, ImplValue,
     KeyEvent, KeyEventType, LifeSpanHandler, LoadHandler, LogSeverity, MediaAccessCallback,
     MenuModel, MouseButtonType, MouseEvent, PaintElementType, PermissionHandler,
     PermissionPromptCallback, PermissionRequestResult, PopupFeatures, Rect, RenderHandler,
-    Request, RequestHandler, ResourceRequestHandler, ResourceType, ReturnValue,
+    Request, RequestHandler, ResourceHandler, ResourceReadCallback, ResourceRequestHandler,
+    ResourceType, Response, ReturnValue,
     RunContextMenuCallback, ScreenInfo,
     Settings, Task, ThreadId, WindowInfo, WindowOpenDisposition, WrapApp, WrapClient, WrapContextMenuHandler,
     WrapCookieVisitor, WrapDialogHandler,
     WrapDisplayHandler, WrapDownloadHandler, WrapLifeSpanHandler, WrapLoadHandler,
-    WrapPermissionHandler, WrapRenderHandler, WrapRequestHandler, WrapResourceRequestHandler, WrapTask,
+    WrapPermissionHandler, WrapRenderHandler, WrapRequestHandler, WrapResourceHandler,
+    WrapResourceRequestHandler, WrapTask,
 };
 
 use crate::storage::{
@@ -990,6 +999,107 @@ pub fn take_zero_copy_fallback_pending() -> Option<(String, bool)> {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn select_linux_vulkan_icds(
+    drm_vendors: &[String],
+    icd_files: &[std::path::PathBuf],
+    prefer_low_power: bool,
+) -> (bool, Option<String>) {
+    let is_software_icd = |name: &str| {
+        name.contains("lvp_")
+            || name.contains("lavapipe")
+            || name.contains("swiftshader")
+            || name.contains("virtio")
+    };
+    let has_hw_icd = icd_files.iter().any(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| {
+                let lower = n.to_ascii_lowercase();
+                lower.ends_with(".json") && !is_software_icd(&lower)
+            })
+            .unwrap_or(false)
+    });
+    if !prefer_low_power || !has_hw_icd {
+        return (has_hw_icd, None);
+    }
+
+    // On hybrid laptops (Intel/AMD iGPU + NVIDIA dGPU), `libvulkan` dlopens every ICD in
+    // `/usr/share/vulkan/icd.d/` during adapter enumeration — mapping 15-25 MB of unused
+    // NVIDIA driver libraries into Ixo Browser Core even though `WGPU_POWER_PREF=low` always
+    // selects the iGPU. Pin `VK_DRIVER_FILES` to the iGPU's ICD(s) when an Intel or AMD DRM
+    // render node is present, leaving NVIDIA-only desktops completely untouched.
+    let has_intel = drm_vendors.iter().any(|v| v.eq_ignore_ascii_case("0x8086"));
+    let has_amd = drm_vendors.iter().any(|v| v.eq_ignore_ascii_case("0x1002"));
+    let prefixes: &[&str] = if has_intel {
+        &["intel_"]
+    } else if has_amd {
+        &["radeon_", "amd_"]
+    } else {
+        return (has_hw_icd, None);
+    };
+
+    let mut matched: Vec<String> = icd_files
+        .iter()
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| {
+                    let lower = n.to_ascii_lowercase();
+                    lower.ends_with(".json")
+                        && prefixes.iter().any(|pref| lower.starts_with(pref))
+                })
+                .unwrap_or(false)
+        })
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    matched.sort();
+    matched.dedup();
+    if matched.is_empty() {
+        (has_hw_icd, None)
+    } else {
+        (has_hw_icd, Some(matched.join(":")))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn probe_linux_drm_and_vulkan_icds() -> (Vec<String>, Vec<std::path::PathBuf>) {
+    let mut vendors = Vec::new();
+    if let Ok(entries) = std::fs::read_dir("/sys/class/drm") {
+        let mut nodes: Vec<std::path::PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.starts_with("renderD"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        nodes.sort();
+        for node in nodes {
+            if let Ok(v) = std::fs::read_to_string(node.join("device/vendor")) {
+                let trimmed = v.trim();
+                if !trimmed.is_empty() {
+                    vendors.push(trimmed.to_string());
+                }
+            }
+        }
+    }
+    let mut icds = Vec::new();
+    for dir in ["/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d"] {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() {
+                    icds.push(path);
+                }
+            }
+        }
+    }
+    (vendors, icds)
+}
+
 pub fn init_platform_env() {
     let zero_copy = is_zero_copy_gpu_enabled();
     let is_browser_process = !std::env::args_os()
@@ -1028,6 +1138,27 @@ pub fn init_platform_env() {
             && std::env::var_os("ICED_PRESENT_MODE").is_none()
         {
             std::env::set_var("ICED_PRESENT_MODE", "no_vsync");
+        }
+        if is_browser_process {
+            let prefer_low = std::env::var("WGPU_POWER_PREF")
+                .map(|v| !v.eq_ignore_ascii_case("high"))
+                .unwrap_or(true);
+            let (drm_vendors, icd_files) = probe_linux_drm_and_vulkan_icds();
+            let (has_hw_vk, igpu_icds) =
+                select_linux_vulkan_icds(&drm_vendors, &icd_files, prefer_low);
+            // Force Vulkan backend on Linux whenever a hardware Vulkan ICD exists (both
+            // Zero-Copy ON and Compatibility mode) so `iced_wgpu` never probes OpenGL/EGL
+            // alongside Vulkan (saves ~15-25 MB of unused Mesa Gallium/LLVM/NVIDIA libs).
+            if std::env::var_os("WGPU_BACKEND").is_none() && (zero_copy || has_hw_vk) {
+                std::env::set_var("WGPU_BACKEND", "vulkan");
+            }
+            if std::env::var_os("VK_DRIVER_FILES").is_none()
+                && std::env::var_os("VK_ICD_FILENAMES").is_none()
+            {
+                if let Some(files) = igpu_icds {
+                    std::env::set_var("VK_DRIVER_FILES", &files);
+                }
+            }
         }
         if zero_copy {
             if std::env::var_os("WGPU_BACKEND").is_none() {
@@ -1107,16 +1238,428 @@ fn chromium_disabled_features(is_linux: bool, disable_vulkan: bool, enable_vaapi
 
 fn chromium_enabled_features(is_linux: bool) -> &'static str {
     if is_linux {
-        "AsyncDns,DnsOverHttps,OverlayScrollbar:mode/overlay,OverlayScrollbarFlashWhenMouseEnter,IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading,WebRTCPipeWireCapturer"
+        "AsyncDns,DnsOverHttps,OverlayScrollbar:mode/overlay,OverlayScrollbarFlashWhenMouseEnter,IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading,MemoryPurgeInBackground,MemoryPurgeOnFreeze,WebRTCPipeWireCapturer"
     } else {
-        "AsyncDns,DnsOverHttps,OverlayScrollbar:mode/overlay,OverlayScrollbarFlashWhenMouseEnter,IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading"
+        "AsyncDns,DnsOverHttps,OverlayScrollbar:mode/overlay,OverlayScrollbarFlashWhenMouseEnter,IntensiveWakeUpThrottling,QuickIntensiveWakeUpThrottlingAfterLoading,MemoryPurgeInBackground,MemoryPurgeOnFreeze"
+    }
+}
+
+#[derive(Debug, Clone)]
+struct RendererBrowserConfig {
+    shield: bool,
+    wayland_share: bool,
+    is_devtools: bool,
+    notif_perms: HashMap<String, String>,
+}
+
+impl Default for RendererBrowserConfig {
+    fn default() -> Self {
+        let mut shield = true;
+        let mut wayland_share = false;
+        for arg in std::env::args() {
+            if let Some(v) = arg.strip_prefix("--ixo-shield=") {
+                shield = v != "0";
+            } else if let Some(v) = arg.strip_prefix("--ixo-wayland-share=") {
+                wayland_share = v == "1";
+            }
+        }
+        Self {
+            shield,
+            wayland_share,
+            is_devtools: false,
+            notif_perms: HashMap::new(),
+        }
+    }
+}
+
+impl RendererBrowserConfig {
+    fn from_extra_info(extra_info: Option<&mut DictionaryValue>) -> Self {
+        let mut cfg = RENDERER_FALLBACK_CONFIG
+            .get_or_init(|| Mutex::new(RendererBrowserConfig::default()))
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        cfg.is_devtools = false;
+        let Some(dict) = extra_info else {
+            return cfg;
+        };
+        let k_shield = CefString::from("shield");
+        if dict.has_key(Some(&k_shield)) != 0 {
+            cfg.shield = dict.bool(Some(&k_shield)) != 0;
+        }
+        let k_wl = CefString::from("wayland_share");
+        if dict.has_key(Some(&k_wl)) != 0 {
+            cfg.wayland_share = dict.bool(Some(&k_wl)) != 0;
+        }
+        let k_dt = CefString::from("is_devtools");
+        if dict.has_key(Some(&k_dt)) != 0 {
+            cfg.is_devtools = dict.bool(Some(&k_dt)) != 0;
+        }
+        let k_np = CefString::from("notif_perms");
+        if dict.has_key(Some(&k_np)) != 0 {
+            let raw = CefString::from(&dict.string(Some(&k_np))).to_string();
+            if let Ok(parsed) = serde_json::from_str::<HashMap<String, String>>(&raw) {
+                cfg.notif_perms = parsed;
+            }
+        }
+        cfg
+    }
+
+    fn notif_perms_json(&self) -> String {
+        serde_json::to_string(&self.notif_perms).unwrap_or_else(|_| "{}".to_string())
+    }
+}
+
+static RENDERER_BROWSER_CONFIG: OnceLock<Mutex<HashMap<i32, RendererBrowserConfig>>> =
+    OnceLock::new();
+static RENDERER_FALLBACK_CONFIG: OnceLock<Mutex<RendererBrowserConfig>> = OnceLock::new();
+
+fn is_webstore_url(url: &str) -> bool {
+    let Some(host) = crate::filter::extract_host_lower(url) else {
+        return false;
+    };
+    host == "chromewebstore.google.com"
+        || (host == "chrome.google.com" && url.contains("/webstore"))
+}
+
+fn is_youtube_url(url: &str) -> bool {
+    let Some(host) = crate::filter::extract_host_lower(url) else {
+        return false;
+    };
+    host == "youtube.com" || host.ends_with(".youtube.com")
+}
+
+fn eval_in_context(ctx: &V8Context, code: &str, script_name: &str) {
+    let code_cef = CefString::from(code);
+    let url_cef = CefString::from(script_name);
+    let mut retval = None;
+    let mut exc = None;
+    let _ = ctx.eval(
+        Some(&code_cef),
+        Some(&url_cef),
+        1,
+        Some(&mut retval),
+        Some(&mut exc),
+    );
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+static LAST_RENDERER_TRIM_MS: AtomicU64 = AtomicU64::new(0);
+
+fn trim_renderer_glibc_heap(force: bool) {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        let now_ms = monotonic_ms();
+        let prev = LAST_RENDERER_TRIM_MS.load(Ordering::Relaxed);
+        if !force && now_ms.saturating_sub(prev) < 8_000 {
+            return;
+        }
+        if LAST_RENDERER_TRIM_MS
+            .compare_exchange(prev, now_ms, Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        extern "C" {
+            fn malloc_trim(pad: usize) -> c_int;
+        }
+        unsafe {
+            let _ = malloc_trim(0);
+        }
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    let _ = force;
+}
+
+#[cfg(target_os = "linux")]
+static RENDERER_HOST_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+#[cfg(target_os = "linux")]
+static RENDERER_COMM_TAG: OnceLock<String> = OnceLock::new();
+#[cfg(target_os = "linux")]
+static RESOLVED_TAG_PIDS: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
+
+#[cfg(target_os = "linux")]
+fn set_linux_thread_comm(name: &str) {
+    let mut buf = [0u8; 16];
+    let bytes = name.as_bytes();
+    let n = bytes.len().min(15);
+    buf[..n].copy_from_slice(&bytes[..n]);
+    buf[n] = 0;
+    unsafe {
+        let _ = libc::prctl(libc::PR_SET_NAME, buf.as_ptr() as libc::c_ulong, 0, 0, 0);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn format_renderer_comm_tag(seed: u64) -> String {
+    format!("ixoR{:08x}", (seed ^ (seed >> 32)) as u32)
+}
+
+#[cfg(target_os = "linux")]
+fn renderer_pid_and_tag() -> (u32, String) {
+    let cached = RENDERER_HOST_PID.load(Ordering::Acquire);
+    if cached > 1 {
+        return (cached, String::new());
+    }
+    let raw = std::process::id();
+    if raw > 1 {
+        RENDERER_HOST_PID.store(raw, Ordering::Release);
+        return (raw, String::new());
+    }
+    // Inside Chromium's Linux PID namespace (`CLONE_NEWPID`), `getpid()` always returns 1.
+    // Briefly tag `/proc/<host_pid>/comm` via seccomp-allowed `PR_SET_NAME` until the
+    // browser process resolves the real host PID and acknowledges with `"ixo-renderer-pid-ack"`.
+    let tag = RENDERER_COMM_TAG.get_or_init(|| {
+        use std::hash::{BuildHasher, Hasher};
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0),
+        );
+        h.write_usize(&RENDERER_HOST_PID as *const _ as usize);
+        format_renderer_comm_tag(h.finish())
+    });
+    set_linux_thread_comm(tag);
+    (1, tag.clone())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn renderer_pid_and_tag() -> (u32, String) {
+    (std::process::id(), String::new())
+}
+
+fn send_renderer_pid_message(frame: &Frame, url: &str) {
+    let Some(mut msg) = cef::process_message_create(Some(&CefString::from("ixo-renderer-pid")))
+    else {
+        return;
+    };
+    let (pid, tag) = renderer_pid_and_tag();
+    if let Some(args) = msg.argument_list() {
+        args.set_int(0, pid as c_int);
+        args.set_string(1, Some(&CefString::from(url)));
+        args.set_string(2, Some(&CefString::from(tag.as_str())));
+    }
+    frame.send_process_message(ProcessId::BROWSER, Some(&mut msg));
+}
+
+wrap_browser_process_handler! {
+    struct IxoBrowserProcessHandler;
+
+    impl BrowserProcessHandler {
+        fn on_before_child_process_launch(&self, command_line: Option<&mut CommandLine>) {
+            let Some(cmd) = command_line else { return; };
+            let shield_val = if crate::filter::is_global_shield_enabled() {
+                "1"
+            } else {
+                "0"
+            };
+            cmd.append_switch_with_value(
+                Some(&CefString::from("ixo-shield")),
+                Some(&CefString::from(shield_val)),
+            );
+            if screen_share::is_native_wayland_screen_share_available() {
+                cmd.append_switch_with_value(
+                    Some(&CefString::from("ixo-wayland-share")),
+                    Some(&CefString::from("1")),
+                );
+            }
+        }
+    }
+}
+
+wrap_render_process_handler! {
+    struct IxoRenderProcessHandler;
+
+    impl RenderProcessHandler {
+        fn on_browser_created(
+            &self,
+            browser: Option<&mut Browser>,
+            extra_info: Option<&mut DictionaryValue>,
+        ) {
+            let Some(b) = browser else { return; };
+            let cfg = RendererBrowserConfig::from_extra_info(extra_info);
+            if let Ok(mut fb) = RENDERER_FALLBACK_CONFIG
+                .get_or_init(|| Mutex::new(RendererBrowserConfig::default()))
+                .lock()
+            {
+                fb.shield = cfg.shield;
+                fb.wayland_share = cfg.wayland_share;
+                if !cfg.notif_perms.is_empty() {
+                    fb.notif_perms = cfg.notif_perms.clone();
+                }
+            }
+            if let Ok(mut map) = RENDERER_BROWSER_CONFIG
+                .get_or_init(|| Mutex::new(HashMap::new()))
+                .lock()
+            {
+                map.insert(b.identifier(), cfg);
+            }
+        }
+
+        fn on_browser_destroyed(&self, browser: Option<&mut Browser>) {
+            let Some(b) = browser else { return; };
+            if let Some(map) = RENDERER_BROWSER_CONFIG.get() {
+                if let Ok(mut guard) = map.lock() {
+                    guard.remove(&b.identifier());
+                }
+            }
+        }
+
+        fn on_context_created(
+            &self,
+            browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            context: Option<&mut V8Context>,
+        ) {
+            let (Some(b), Some(f), Some(ctx)) = (browser, frame, context) else {
+                return;
+            };
+            let url = CefString::from(&f.url()).to_string();
+            let is_main = f.is_main() != 0;
+            if is_main {
+                send_renderer_pid_message(f, &url);
+            }
+            if url.starts_with("devtools://")
+                || !(url.starts_with("http://") || url.starts_with("https://"))
+            {
+                return;
+            }
+            let cfg = RENDERER_BROWSER_CONFIG
+                .get()
+                .and_then(|m| m.lock().ok())
+                .and_then(|m| m.get(&b.identifier()).cloned())
+                .unwrap_or_else(|| {
+                    RENDERER_FALLBACK_CONFIG
+                        .get_or_init(|| Mutex::new(RendererBrowserConfig::default()))
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_default()
+                });
+            if cfg.is_devtools {
+                return;
+            }
+            let notif_js = build_notification_bridge_boot_js_from_json(&cfg.notif_perms_json());
+            eval_in_context(ctx, &notif_js, "ixo://boot/notif.js");
+            if cfg.wayland_share {
+                eval_in_context(
+                    ctx,
+                    screen_share::build_screen_share_boot_js(),
+                    "ixo://boot/screen_share.js",
+                );
+            }
+            if is_main && is_webstore_url(&url) {
+                eval_in_context(ctx, include_str!("webstore_shim.js"), "ixo://boot/webstore.js");
+            }
+            if cfg.shield && is_youtube_url(&url) {
+                eval_in_context(ctx, include_str!("youtube_ads.js"), "ixo://boot/youtube_ads.js");
+            }
+        }
+
+        fn on_process_message_received(
+            &self,
+            browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            source_process: ProcessId,
+            message: Option<&mut ProcessMessage>,
+        ) -> c_int {
+            if source_process.get_raw() != ProcessId::BROWSER.get_raw() {
+                return 0;
+            }
+            let Some(msg) = message else { return 0; };
+            let name = CefString::from(&msg.name()).to_string();
+            let Some(args) = msg.argument_list() else { return 0; };
+            match name.as_str() {
+                "ixo-notif-perm-update" => {
+                    let host = CefString::from(&args.string(0))
+                        .to_string()
+                        .to_ascii_lowercase();
+                    let state = CefString::from(&args.string(1)).to_string();
+                    if !host.is_empty() {
+                        let apply = |cfg: &mut RendererBrowserConfig| {
+                            if state == "granted" || state == "denied" {
+                                cfg.notif_perms.insert(host.clone(), state.clone());
+                            } else {
+                                cfg.notif_perms.remove(&host);
+                            }
+                        };
+                        if let Some(b) = browser {
+                            if let Ok(mut map) = RENDERER_BROWSER_CONFIG
+                                .get_or_init(|| Mutex::new(HashMap::new()))
+                                .lock()
+                            {
+                                if let Some(cfg) = map.get_mut(&b.identifier()) {
+                                    apply(cfg);
+                                }
+                            }
+                        }
+                        if let Ok(mut fb) = RENDERER_FALLBACK_CONFIG
+                            .get_or_init(|| Mutex::new(RendererBrowserConfig::default()))
+                            .lock()
+                        {
+                            apply(&mut fb);
+                        }
+                    }
+                    1
+                }
+                "ixo-shield-update" => {
+                    let enabled = args.int(0) != 0;
+                    if let Some(b) = browser {
+                        if let Ok(mut map) = RENDERER_BROWSER_CONFIG
+                            .get_or_init(|| Mutex::new(HashMap::new()))
+                            .lock()
+                        {
+                            if let Some(cfg) = map.get_mut(&b.identifier()) {
+                                cfg.shield = enabled;
+                            }
+                        }
+                    }
+                    if let Ok(mut fb) = RENDERER_FALLBACK_CONFIG
+                        .get_or_init(|| Mutex::new(RendererBrowserConfig::default()))
+                        .lock()
+                    {
+                        fb.shield = enabled;
+                    }
+                    1
+                }
+                "ixo-renderer-pid-ack" => {
+                    #[cfg(target_os = "linux")]
+                    {
+                        let host_pid = args.int(0);
+                        if host_pid > 1 {
+                            RENDERER_HOST_PID.store(host_pid as u32, Ordering::Release);
+                            set_linux_thread_comm("ixo");
+                        }
+                    }
+                    1
+                }
+                "ixo-trim-heap" => {
+                    let force = args.int(0) != 0;
+                    trim_renderer_glibc_heap(force);
+                    1
+                }
+                _ => 0,
+            }
+        }
     }
 }
 
 wrap_app! {
-    struct IxoCefApp;
+    struct IxoCefApp {
+        browser_handler: BrowserProcessHandler,
+        render_handler: RenderProcessHandler,
+    }
 
     impl App {
+        fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
+            Some(self.browser_handler.clone())
+        }
+
+        fn render_process_handler(&self) -> Option<RenderProcessHandler> {
+            Some(self.render_handler.clone())
+        }
+
         fn on_before_command_line_processing(
             &self,
             _process_type: Option<&CefString>,
@@ -1239,15 +1782,37 @@ wrap_app! {
                     Some(&CefString::from("force-gpu-mem-available-mb")),
                     Some(&CefString::from(gpu_budget.as_str())),
                 );
+                let gpu_discardable =
+                    efficiency::gpu_discardable_limit_mb(eco_startup, total_ram_mb).to_string();
+                cmd.append_switch_with_value(
+                    Some(&CefString::from("force-gpu-mem-discardable-limit-mb")),
+                    Some(&CefString::from(gpu_discardable.as_str())),
+                );
+                let skia_cache =
+                    efficiency::skia_resource_cache_limit_mb(eco_startup).to_string();
+                cmd.append_switch_with_value(
+                    Some(&CefString::from("skia-resource-cache-limit-mb")),
+                    Some(&CefString::from(skia_cache.as_str())),
+                );
+                let decoded_img =
+                    efficiency::decoded_image_cache_limit_mb(eco_startup).to_string();
+                cmd.append_switch_with_value(
+                    Some(&CefString::from("max-decoded-image-size-mb")),
+                    Some(&CefString::from(decoded_img.as_str())),
+                );
                 let heap_mb = efficiency::renderer_js_heap_limit_mb(eco_startup, total_ram_mb);
                 let semi_mb = efficiency::renderer_semi_space_limit_mb(eco_startup);
                 let js_flags = format!(
-                    "--max-old-space-size={heap_mb} --max-semi-space-size={semi_mb} --optimize-for-size"
+                    "--max-old-space-size={heap_mb} --max-semi-space-size={semi_mb} --optimize-for-size --memory-reducer-delay-ms=4000"
                 );
                 cmd.append_switch_with_value(
                     Some(&CefString::from("js-flags")),
                     Some(&CefString::from(js_flags.as_str())),
                 );
+                cmd.append_switch(Some(&CefString::from("enable-aggressive-domstorage-flushing")));
+                cmd.append_switch(Some(&CefString::from(
+                    "disable-component-extensions-with-background-pages",
+                )));
                 let chrome_extensions = crate::browser::extensions::chrome_load_paths();
                 if chrome_extensions.is_empty() {
                     cmd.append_switch(Some(&CefString::from("disable-extensions")));
@@ -1724,7 +2289,10 @@ fn color_scheme_js(mode: &str) -> &'static str {
 pub fn execute_subprocess() -> Option<i32> {
     let _ = cef::api_hash(cef::sys::CEF_API_VERSION_LAST, 0);
     let args = cef::args::Args::new();
-    let mut app = IxoCefApp::new();
+    let mut app = IxoCefApp::new(
+        IxoBrowserProcessHandler::new(),
+        IxoRenderProcessHandler::new(),
+    );
     let code = cef::execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut());
     if code >= 0 {
         Some(code)
@@ -2144,7 +2712,10 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
     cdp_pipe::start();
 
     let args = cef::args::Args::new();
-    let mut app = IxoCefApp::new();
+    let mut app = IxoCefApp::new(
+        IxoBrowserProcessHandler::new(),
+        IxoRenderProcessHandler::new(),
+    );
     let ok = cef::initialize(
         Some(args.as_main_args()),
         Some(&settings),
@@ -2445,6 +3016,12 @@ fn cleanup_download_tracking(cef_id: u64, ui_id: u64) {
         set.remove(&cef_id);
     }
     if let Ok(mut set) = CEF_PAUSED_IDS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+    {
+        set.remove(&ui_id);
+    }
+    if let Ok(mut set) = CANCEL_DOWNLOAD_IDS
         .get_or_init(|| Mutex::new(HashSet::new()))
         .lock()
     {
@@ -3192,16 +3769,76 @@ wrap_download_handler! {
 struct SendBrowser(Browser);
 unsafe impl Send for SendBrowser {}
 
-struct SendRegistration(#[allow(dead_code)] Registration);
-unsafe impl Send for SendRegistration {}
+/// Metadata reported by `IxoRenderProcessHandler` over CEF's native IPC channel so the Task
+/// Manager and Linux process classifier know the exact OS renderer PID owning every live tab,
+/// side panel, Glance preview, or DevTools view — with zero DevTools sessions attached.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RendererProcMeta {
+    pub pid: u32,
+    pub host: String,
+    pub is_devtools: bool,
+}
 
-static DEVTOOLS_REGS: OnceLock<Mutex<std::collections::HashMap<u64, SendRegistration>>> =
-    OnceLock::new();
+static RENDERER_PID_MAP: OnceLock<Mutex<HashMap<u64, RendererProcMeta>>> = OnceLock::new();
 
-static DEVTOOLS_MSG_ID: AtomicU64 = AtomicU64::new(1000);
+fn renderer_pid_map() -> &'static Mutex<HashMap<u64, RendererProcMeta>> {
+    RENDERER_PID_MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn register_tab_renderer_pid(tab_id: u64, pid: u32, host: String, is_devtools: bool) {
+    if pid == 0 {
+        return;
+    }
+    if let Ok(mut map) = renderer_pid_map().lock() {
+        map.insert(
+            tab_id,
+            RendererProcMeta {
+                pid,
+                host,
+                is_devtools,
+            },
+        );
+    }
+}
+
+pub(crate) fn unregister_tab_renderer_pid(tab_id: u64) {
+    if let Some(map) = RENDERER_PID_MAP.get() {
+        if let Ok(mut guard) = map.lock() {
+            guard.remove(&tab_id);
+        }
+    }
+}
+
+/// Snapshot of `tab_id -> (os_pid, host)` for every live renderer-backed view.
+pub fn renderer_pid_snapshot() -> HashMap<u64, (u32, String)> {
+    RENDERER_PID_MAP
+        .get()
+        .and_then(|m| m.lock().ok())
+        .map(|g| {
+            g.iter()
+                .map(|(&tid, meta)| (tid, (meta.pid, meta.host.clone())))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Reverse snapshot of `os_pid -> Vec<(tab_id, host, is_devtools)>` for Task Manager labeling.
+pub fn pid_owners_snapshot() -> HashMap<u32, Vec<(u64, String, bool)>> {
+    let mut out: HashMap<u32, Vec<(u64, String, bool)>> = HashMap::new();
+    if let Some(map) = RENDERER_PID_MAP.get() {
+        if let Ok(guard) = map.lock() {
+            for (&tid, meta) in guard.iter() {
+                out.entry(meta.pid)
+                    .or_default()
+                    .push((tid, meta.host.clone(), meta.is_devtools));
+            }
+        }
+    }
+    out
+}
+
 /// `Browser.setPermission` mutates Chromium's profile-wide `HostContentSettingsMap`, so the
-/// persisted site permissions only need to be synced once per process (live changes still sync
-/// immediately via `CefTabHandle::sync_site_permission`).
+/// persisted site permissions only need to be synced once per process via browser-level CDP.
 static INITIAL_PERMS_SYNCED: AtomicBool = AtomicBool::new(false);
 
 fn dispatch_web_notification_payload(payload: &str) {
@@ -3217,27 +3854,6 @@ fn dispatch_web_notification_payload(payload: &str) {
         let perm = prefs.permission(&n.host, SitePermissionKind::Notifications);
         if !n.title.is_empty() && perm == PermissionState::Allow {
             show_desktop_notification(&n.title, &n.body, &n.host);
-        }
-    }
-}
-
-// Phase 38.7 audit: Blink's `InspectorPageAgent` only attaches to `instrumenting_agents_`
-// (`AddInspectorPageAgent`, required for `DidClearDocumentOfWindowObject` to inject
-// `Page.addScriptToEvaluateOnNewDocument` scripts on subsequent & cross-process navigations)
-// while `Page.enable` is active, and CEF detaches the session (clearing those scripts) if
-// the observer `Registration` is dropped. Returning `1` (`true`) from `on_dev_tools_message`
-// short-circuits CEF's JSON parsing and `on_dev_tools_event`/`on_dev_tools_method_result`
-// dispatch so ignored CDP replies/events cost zero allocations on the UI thread.
-wrap_dev_tools_message_observer! {
-    struct IxoDevToolsObserver;
-
-    impl DevToolsMessageObserver {
-        fn on_dev_tools_message(
-            &self,
-            _browser: Option<&mut Browser>,
-            _message: Option<&[u8]>,
-        ) -> c_int {
-            1
         }
     }
 }
@@ -3277,120 +3893,6 @@ fn post_to_cef_ui(f: impl FnOnce() + Send + 'static) {
 fn debug_media_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("IXO_DEBUG_MEDIA").is_some())
-}
-
-fn send_cdp_permission_sync(
-    host: &BrowserHost,
-    site_host: &str,
-    kind: SitePermissionKind,
-    state: PermissionState,
-) {
-    let mut origins = vec![format!("https://{site_host}")];
-    if site_host == "localhost" || site_host == "127.0.0.1" {
-        origins.push(format!("http://{site_host}"));
-    }
-    let setting = match state {
-        PermissionState::Allow => "granted",
-        PermissionState::Block => "denied",
-        PermissionState::Ask => "prompt",
-    };
-    let w3c_names: &[&str] = match kind {
-        SitePermissionKind::Notifications => &["notifications"],
-        SitePermissionKind::Microphone => &["microphone"],
-        SitePermissionKind::Camera => &["camera"],
-        SitePermissionKind::Location => &["geolocation"],
-        SitePermissionKind::Clipboard => &["clipboard-read", "clipboard-write"],
-        SitePermissionKind::ScreenShare => return,
-    };
-    for origin in &origins {
-        for name in w3c_names {
-            let gid = DEVTOOLS_MSG_ID.fetch_add(1, Ordering::Relaxed);
-            let msg = serde_json::json!({
-                "id": gid,
-                "method": "Browser.setPermission",
-                "params": {
-                    "origin": origin,
-                    "permission": { "name": name },
-                    "setting": setting
-                }
-            })
-            .to_string();
-            host.send_dev_tools_message(Some(msg.as_bytes()));
-        }
-    }
-}
-
-fn install_early_document_scripts(tab_id: u64, host: &BrowserHost) {
-    // Keep the built-in F12 DevTools frontend (`devtools://`) completely untouched; it never
-    // needs web page shims or a recursive `Page.enable` observer attached to itself.
-    if crate::tab::is_devtools_tab_id(tab_id) {
-        return;
-    }
-    let mut observer = IxoDevToolsObserver::new();
-    let Some(reg) = host.add_dev_tools_message_observer(Some(&mut observer)) else {
-        return;
-    };
-    if let Ok(mut regs) = DEVTOOLS_REGS.get_or_init(Default::default).lock() {
-        regs.insert(tab_id, SendRegistration(reg));
-    }
-    host.send_dev_tools_message(Some(br#"{"id":0,"method":"Page.enable"}"#));
-    let notif_msg = serde_json::json!({
-        "id": 1,
-        "method": "Page.addScriptToEvaluateOnNewDocument",
-        "params": {
-            "source": build_notification_bridge_boot_js(),
-            "runImmediately": true
-        }
-    })
-    .to_string();
-    host.send_dev_tools_message(Some(notif_msg.as_bytes()));
-    if screen_share::is_native_wayland_screen_share_available() {
-        let ss_msg = serde_json::json!({
-            "id": 2,
-            "method": "Page.addScriptToEvaluateOnNewDocument",
-            "params": {
-                "source": screen_share::build_screen_share_boot_js(),
-                "runImmediately": true
-            }
-        })
-        .to_string();
-        host.send_dev_tools_message(Some(ss_msg.as_bytes()));
-    }
-    // Sync all persisted site permissions (mic, camera, notifications, location, clipboard)
-    // once into Chromium's profile-wide HostContentSettingsMap so navigator.permissions &
-    // getUserMedia stay in sync without re-sending N*M CDP commands on every new tab.
-    if !INITIAL_PERMS_SYNCED.swap(true, Ordering::AcqRel) {
-        let store = SitePrefsStore::load();
-        for (site_host, pref) in &store.sites {
-            for (&kind, &state) in &pref.permissions {
-                if state != PermissionState::Ask {
-                    send_cdp_permission_sync(host, site_host, kind, state);
-                }
-            }
-        }
-    }
-    let store_msg = serde_json::json!({
-        "id": 4,
-        "method": "Page.addScriptToEvaluateOnNewDocument",
-        "params": {
-            "source": include_str!("webstore_shim.js"),
-            "runImmediately": true
-        }
-    })
-    .to_string();
-    host.send_dev_tools_message(Some(store_msg.as_bytes()));
-    if crate::filter::is_global_shield_enabled() {
-        let ad_msg = serde_json::json!({
-            "id": 3,
-            "method": "Page.addScriptToEvaluateOnNewDocument",
-            "params": {
-                "source": include_str!("youtube_ads.js"),
-                "runImmediately": true
-            }
-        })
-        .to_string();
-        host.send_dev_tools_message(Some(ad_msg.as_bytes()));
-    }
 }
 
 struct SendDragData(DragData);
@@ -3972,6 +4474,7 @@ wrap_render_handler! {
                         fb.popup_width = w;
                         fb.popup_height = h;
                         fb.popup_bgra.clear();
+                        fb.popup_bgra.shrink_to_fit();
                         fb.popup_accelerated = Some(accel);
                         fb.popup_generation = fb.popup_generation.wrapping_add(1);
                         fb.generation = fb.generation.wrapping_add(1);
@@ -4082,6 +4585,7 @@ wrap_life_span_handler! {
         closed: Arc<AtomicBool>,
         tx: EngineEventSender,
         is_popup: bool,
+        pending_popups: Arc<Mutex<HashMap<c_int, u64>>>,
     }
 
     impl LifeSpanHandler {
@@ -4107,7 +4611,12 @@ wrap_life_span_handler! {
                 }
                 if let Some(host) = cloned.host() {
                     host.was_resized();
-                    install_early_document_scripts(self.tab_id, &host);
+                }
+                if !INITIAL_PERMS_SYNCED.swap(true, Ordering::AcqRel) {
+                    let port = cdp_port();
+                    let _ = std::thread::Builder::new()
+                        .name("ixo-perm-sync".to_string())
+                        .spawn(move || cdp_mem::sync_all_saved_permissions(port));
                 }
             }
         }
@@ -4116,7 +4625,7 @@ wrap_life_span_handler! {
             &self,
             browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
-            _popup_id: c_int,
+            popup_id: c_int,
             target_url: Option<&CefString>,
             _target_frame_name: Option<&CefString>,
             target_disposition: WindowOpenDisposition,
@@ -4125,7 +4634,7 @@ wrap_life_span_handler! {
             window_info: Option<&mut WindowInfo>,
             client: Option<&mut Option<Client>>,
             settings: Option<&mut BrowserSettings>,
-            _extra_info: Option<&mut Option<cef::DictionaryValue>>,
+            extra_info: Option<&mut Option<cef::DictionaryValue>>,
             _no_javascript_access: Option<&mut c_int>,
         ) -> c_int {
             let page_url = frame
@@ -4212,6 +4721,12 @@ wrap_life_span_handler! {
                         *wi = parts.window_info;
                         *st = parts.settings;
                         *cl = Some(parts.client);
+                        if let Some(ei) = extra_info {
+                            *ei = parts.extra_info;
+                        }
+                        if let Ok(mut pending) = self.pending_popups.lock() {
+                            pending.insert(popup_id, tab_id);
+                        }
                         if let Ok(mut map) = popup_handles().lock() {
                             map.insert(tab_id, parts.handle);
                         }
@@ -4233,9 +4748,44 @@ wrap_life_span_handler! {
             1
         }
 
+        fn on_before_popup_aborted(&self, _browser: Option<&mut Browser>, popup_id: c_int) {
+            let aborted_tab_id = self
+                .pending_popups
+                .lock()
+                .ok()
+                .and_then(|mut map| map.remove(&popup_id));
+            if let Some(tid) = aborted_tab_id {
+                if let Ok(mut map) = popup_handles().lock() {
+                    map.remove(&tid);
+                }
+                unregister_tab_renderer_pid(tid);
+            }
+        }
+
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
             screen_share::stop_tab_screen_shares(self.tab_id);
             capture_idle::set_tab_capturing(self.tab_id, false);
+            unregister_tab_renderer_pid(self.tab_id);
+            cancel_pending_permissions_for_tab(self.tab_id);
+            let orphaned_popups: Vec<u64> = self
+                .pending_popups
+                .lock()
+                .map(|mut pending| pending.drain().map(|(_, tid)| tid).collect())
+                .unwrap_or_default();
+            if !orphaned_popups.is_empty() {
+                let handles: Vec<CefTabHandle> = popup_handles()
+                    .lock()
+                    .map(|mut map| {
+                        orphaned_popups
+                            .iter()
+                            .filter_map(|tid| map.remove(tid))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for h in handles {
+                    h.close_now();
+                }
+            }
             // Ixo empties the slot before it closes a browser itself, so a browser that is
             // still in its slot here was closed by the page (`window.close()`).
             let closed_by_page = self
@@ -4245,11 +4795,6 @@ wrap_life_span_handler! {
                 .unwrap_or(false);
             if closed_by_page && self.is_popup {
                 let _ = self.tx.send(EngineEvent::PageClosedTab { tab_id: self.tab_id });
-            }
-            if let Some(regs) = DEVTOOLS_REGS.get() {
-                if let Ok(mut regs) = regs.lock() {
-                    regs.remove(&self.tab_id);
-                }
             }
         }
     }
@@ -4571,6 +5116,87 @@ wrap_load_handler! {
     }
 }
 
+// Local zero-network `200 OK` surrogate resource handler used for YouTube anti-adblock
+// bait and telemetry endpoints so zero ad packets leave the device while YouTube's
+// scripts never receive `ERR_BLOCKED_BY_CLIENT`.
+wrap_resource_handler! {
+    struct SurrogateResourceHandler {
+        mime: &'static str,
+        body: &'static [u8],
+        offset: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl ResourceHandler {
+        fn open(
+            &self,
+            _request: Option<&mut Request>,
+            handle_request: Option<&mut c_int>,
+            _callback: Option<&mut Callback>,
+        ) -> c_int {
+            if let Some(hr) = handle_request {
+                *hr = 1;
+            }
+            1
+        }
+
+        fn response_headers(
+            &self,
+            response: Option<&mut Response>,
+            response_length: Option<&mut i64>,
+            _redirect_url: Option<&mut CefString>,
+        ) {
+            if let Some(resp) = response {
+                resp.set_status(200);
+                resp.set_status_text(Some(&CefString::from("OK")));
+                resp.set_mime_type(Some(&CefString::from(self.mime)));
+                resp.set_header_by_name(
+                    Some(&CefString::from("Access-Control-Allow-Origin")),
+                    Some(&CefString::from("*")),
+                    1,
+                );
+                resp.set_header_by_name(
+                    Some(&CefString::from("Cache-Control")),
+                    Some(&CefString::from("no-store")),
+                    1,
+                );
+            }
+            if let Some(len) = response_length {
+                *len = self.body.len() as i64;
+            }
+        }
+
+        #[allow(clippy::not_unsafe_ptr_arg_deref)]
+        fn read(
+            &self,
+            data_out: *mut u8,
+            bytes_to_read: c_int,
+            bytes_read: Option<&mut c_int>,
+            _callback: Option<&mut ResourceReadCallback>,
+        ) -> c_int {
+            let Some(out_read) = bytes_read else {
+                return 0;
+            };
+            if bytes_to_read <= 0 || data_out.is_null() {
+                *out_read = 0;
+                return 0;
+            }
+            let pos = self.offset.load(Ordering::Acquire);
+            if pos >= self.body.len() {
+                *out_read = 0;
+                return 0;
+            }
+            let avail = self.body.len() - pos;
+            let n = avail.min(bytes_to_read as usize);
+            unsafe {
+                std::ptr::copy_nonoverlapping(self.body.as_ptr().add(pos), data_out, n);
+            }
+            self.offset.store(pos + n, Ordering::Release);
+            *out_read = n as c_int;
+            1
+        }
+    }
+}
+
 wrap_resource_request_handler! {
     struct IxoResourceRequestHandler {
         tab_id: u64,
@@ -4594,6 +5220,13 @@ wrap_resource_request_handler! {
                 .map(|f| CefString::from(&f.url()).to_string())
                 .unwrap_or_default();
             let rtype = cef_resource_type_str(req.resource_type());
+            // Serve local `200 OK` surrogates in `resource_handler()` for YouTube anti-adblock
+            // bait/telemetry URLs instead of returning `CANCEL` (`ERR_BLOCKED_BY_CLIENT`).
+            if crate::filter::youtube_stealth_surrogate(&req_url, &page_url, rtype).is_some() {
+                let c = crate::filter::record_blocked_for_tab(self.tab_id);
+                let _ = self.tx.send(EngineEvent::AdBlocked { tab_id: self.tab_id, count: c });
+                return ReturnValue::CONTINUE;
+            }
             if crate::filter::should_block_request_typed(&req_url, &page_url, rtype) {
                 let c = crate::filter::record_blocked_for_tab(self.tab_id);
                 let _ = self.tx.send(EngineEvent::AdBlocked { tab_id: self.tab_id, count: c });
@@ -4608,6 +5241,27 @@ wrap_resource_request_handler! {
                 );
             }
             ReturnValue::CONTINUE
+        }
+
+        fn resource_handler(
+            &self,
+            browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+        ) -> Option<ResourceHandler> {
+            let req = request?;
+            let req_url = CefString::from(&req.url()).to_string();
+            let page_url = browser
+                .and_then(|b| b.main_frame())
+                .map(|f| CefString::from(&f.url()).to_string())
+                .unwrap_or_default();
+            let rtype = cef_resource_type_str(req.resource_type());
+            let surr = crate::filter::youtube_stealth_surrogate(&req_url, &page_url, rtype)?;
+            Some(SurrogateResourceHandler::new(
+                surr.mime,
+                surr.body,
+                Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            ))
         }
     }
 }
@@ -4756,7 +5410,11 @@ enum PendingCefPermission {
     Prompt(PermissionPromptCallback),
 }
 
-struct SendPendingPerm(PendingCefPermission);
+struct SendPendingPerm {
+    tab_id: u64,
+    cef_prompt_id: Option<u64>,
+    perm: PendingCefPermission,
+}
 unsafe impl Send for SendPendingPerm {}
 
 struct SendFileDialogCallback(FileDialogCallback);
@@ -4773,6 +5431,25 @@ fn pending_perms_map() -> &'static Mutex<std::collections::HashMap<u64, SendPend
     PENDING_PERMS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
+fn finish_pending_perm(entry: SendPendingPerm, allow: bool) {
+    post_to_cef_ui(move || match entry.perm {
+        PendingCefPermission::Media(cb, mask) => {
+            if allow {
+                cb.cont(mask);
+            } else {
+                cb.cancel();
+            }
+        }
+        PendingCefPermission::Prompt(cb) => {
+            cb.cont(if allow {
+                PermissionRequestResult::ACCEPT
+            } else {
+                PermissionRequestResult::DENY
+            });
+        }
+    });
+}
+
 pub fn respond_site_permission(prompt_id: u64, allow: bool) {
     let entry = pending_perms_map()
         .lock()
@@ -4784,28 +5461,36 @@ pub fn respond_site_permission(prompt_id: u64, allow: bool) {
             entry.is_some()
         );
     }
-    if let Some(perm) = entry {
-        post_to_cef_ui(move || match perm.0 {
-            PendingCefPermission::Media(cb, mask) => {
-                if allow {
-                    cb.cont(mask);
-                } else {
-                    cb.cancel();
-                }
-            }
-            PendingCefPermission::Prompt(cb) => {
-                cb.cont(if allow {
-                    PermissionRequestResult::ACCEPT
-                } else {
-                    PermissionRequestResult::DENY
-                });
-            }
-        });
+    if let Some(entry) = entry {
+        finish_pending_perm(entry, allow);
+    }
+}
+
+/// Cancels and removes all pending CEF permission callbacks owned by `tab_id` so closing
+/// or hibernating a tab never leaks `MediaAccessCallback` / `PermissionPromptCallback` refs.
+pub fn cancel_pending_permissions_for_tab(tab_id: u64) {
+    let Some(map) = PENDING_PERMS.get() else {
+        return;
+    };
+    let evicted: Vec<SendPendingPerm> = match map.lock() {
+        Ok(mut m) => {
+            let keys: Vec<u64> = m
+                .iter()
+                .filter(|(_, e)| e.tab_id == tab_id)
+                .map(|(&k, _)| k)
+                .collect();
+            keys.into_iter().filter_map(|k| m.remove(&k)).collect()
+        }
+        Err(_) => return,
+    };
+    for entry in evicted {
+        finish_pending_perm(entry, false);
     }
 }
 
 wrap_permission_handler! {
     struct IxoPermissionHandler {
+        tab_id: u64,
         tx: EngineEventSender,
     }
 
@@ -4860,10 +5545,11 @@ wrap_permission_handler! {
                 if let Ok(mut m) = pending_perms_map().lock() {
                     m.insert(
                         prompt_id,
-                        SendPendingPerm(PendingCefPermission::Media(
-                            cb_owned,
-                            requested_permissions,
-                        )),
+                        SendPendingPerm {
+                            tab_id: self.tab_id,
+                            cef_prompt_id: None,
+                            perm: PendingCefPermission::Media(cb_owned, requested_permissions),
+                        },
                     );
                 }
                 let _ = self.tx.send(EngineEvent::RequestSitePermission {
@@ -4874,9 +5560,13 @@ wrap_permission_handler! {
                 });
                 return 1;
             }
-            let cb_owned = SendPendingPerm(PendingCefPermission::Media(cb.clone(), allowed));
+            let cb_owned = SendPendingPerm {
+                tab_id: self.tab_id,
+                cef_prompt_id: None,
+                perm: PendingCefPermission::Media(cb.clone(), allowed),
+            };
             post_to_cef_ui(move || {
-                if let PendingCefPermission::Media(cb, mask) = cb_owned.0 {
+                if let PendingCefPermission::Media(cb, mask) = cb_owned.perm {
                     if mask > 0 {
                         cb.cont(mask);
                     } else {
@@ -4890,7 +5580,7 @@ wrap_permission_handler! {
         fn on_show_permission_prompt(
             &self,
             _browser: Option<&mut Browser>,
-            _prompt_id: u64,
+            cef_prompt_id: u64,
             requesting_origin: Option<&CefString>,
             requested_permissions: u32,
             callback: Option<&mut PermissionPromptCallback>,
@@ -4957,7 +5647,14 @@ wrap_permission_handler! {
                 let pid = NEXT_PERM_PROMPT_ID.fetch_add(1, Ordering::Relaxed);
                 let cb_owned = cb.clone();
                 if let Ok(mut m) = pending_perms_map().lock() {
-                    m.insert(pid, SendPendingPerm(PendingCefPermission::Prompt(cb_owned)));
+                    m.insert(
+                        pid,
+                        SendPendingPerm {
+                            tab_id: self.tab_id,
+                            cef_prompt_id: Some(cef_prompt_id),
+                            perm: PendingCefPermission::Prompt(cb_owned),
+                        },
+                    );
                 }
                 let _ = self.tx.send(EngineEvent::RequestSitePermission {
                     prompt_id: pid,
@@ -4986,7 +5683,14 @@ wrap_permission_handler! {
                     let pid = NEXT_PERM_PROMPT_ID.fetch_add(1, Ordering::Relaxed);
                     let cb_owned = cb.clone();
                     if let Ok(mut m) = pending_perms_map().lock() {
-                        m.insert(pid, SendPendingPerm(PendingCefPermission::Prompt(cb_owned)));
+                        m.insert(
+                            pid,
+                            SendPendingPerm {
+                                tab_id: self.tab_id,
+                                cef_prompt_id: Some(cef_prompt_id),
+                                perm: PendingCefPermission::Prompt(cb_owned),
+                            },
+                        );
                     }
                     let _ = self.tx.send(EngineEvent::RequestSitePermission {
                         prompt_id: pid,
@@ -4995,6 +5699,21 @@ wrap_permission_handler! {
                         media_mask: 0,
                     });
                     1
+                }
+            }
+        }
+
+        fn on_dismiss_permission_prompt(
+            &self,
+            _browser: Option<&mut Browser>,
+            cef_prompt_id: u64,
+            _result: PermissionRequestResult,
+        ) {
+            if let Some(map) = PENDING_PERMS.get() {
+                if let Ok(mut m) = map.lock() {
+                    m.retain(|_, entry| {
+                        !(entry.tab_id == self.tab_id && entry.cef_prompt_id == Some(cef_prompt_id))
+                    });
                 }
             }
         }
@@ -5146,6 +5865,7 @@ wrap_dialog_handler! {
 
 wrap_client! {
     struct IxoCefClient {
+        tab_id: u64,
         dialog: DialogHandler,
         display: DisplayHandler,
         download: DownloadHandler,
@@ -5193,10 +5913,98 @@ wrap_client! {
         fn render_handler(&self) -> Option<RenderHandler> {
             self.render.clone()
         }
+
+        fn on_process_message_received(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            source_process: ProcessId,
+            message: Option<&mut ProcessMessage>,
+        ) -> c_int {
+            if source_process.get_raw() != ProcessId::RENDERER.get_raw() {
+                return 0;
+            }
+            let Some(msg) = message else { return 0; };
+            if CefString::from(&msg.name()).to_string() != "ixo-renderer-pid" {
+                return 0;
+            }
+            let Some(args) = msg.argument_list() else { return 1; };
+            let raw_pid = args.int(0);
+            if raw_pid <= 0 {
+                return 1;
+            }
+            let url = CefString::from(&args.string(1)).to_string();
+            let resolved_pid: Option<u32> = if raw_pid > 1 {
+                Some(raw_pid as u32)
+            } else {
+                #[cfg(target_os = "linux")]
+                {
+                    let tag = CefString::from(&args.string(2)).to_string();
+                    if tag.is_empty() {
+                        None
+                    } else {
+                        let cached = RESOLVED_TAG_PIDS
+                            .get_or_init(|| Mutex::new(HashMap::new()))
+                            .lock()
+                            .ok()
+                            .and_then(|m| m.get(&tag).copied());
+                        let found = cached
+                            .or_else(|| efficiency::find_linux_descendant_pid_by_comm(&tag));
+                        if let Some(host_pid) = found {
+                            let live_pids: HashSet<u32> = RENDERER_PID_MAP
+                                .get()
+                                .and_then(|m| m.lock().ok())
+                                .map(|g| g.values().map(|v| v.pid).collect())
+                                .unwrap_or_default();
+                            if let Ok(mut map) = RESOLVED_TAG_PIDS
+                                .get_or_init(|| Mutex::new(HashMap::new()))
+                                .lock()
+                            {
+                                if !live_pids.is_empty() {
+                                    map.retain(|_, p| live_pids.contains(p));
+                                }
+                                if map.len() >= 128 {
+                                    map.clear();
+                                }
+                                map.insert(tag, host_pid);
+                            }
+                            if let Some(f) = frame {
+                                if let Some(mut ack) = cef::process_message_create(Some(
+                                    &CefString::from("ixo-renderer-pid-ack"),
+                                )) {
+                                    if let Some(a) = ack.argument_list() {
+                                        a.set_int(0, host_pid as c_int);
+                                    }
+                                    f.send_process_message(ProcessId::RENDERER, Some(&mut ack));
+                                }
+                            }
+                        }
+                        found
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let _ = frame;
+                    Some(raw_pid as u32)
+                }
+            };
+            let Some(pid) = resolved_pid else {
+                return 1;
+            };
+            let is_devtools =
+                crate::tab::is_devtools_tab_id(self.tab_id) || url.starts_with("devtools://");
+            let host = if is_devtools {
+                "devtools".to_string()
+            } else {
+                crate::filter::extract_host_lower(&url).unwrap_or_default()
+            };
+            register_tab_renderer_pid(self.tab_id, pid, host, is_devtools);
+            1
+        }
     }
 }
 
-fn build_notification_bridge_boot_js() -> String {
+fn notification_perms_json() -> String {
     let store = SitePrefsStore::load();
     let mut perm_map: std::collections::HashMap<String, &'static str> =
         std::collections::HashMap::new();
@@ -5213,7 +6021,43 @@ fn build_notification_bridge_boot_js() -> String {
             }
         }
     }
-    let perm_map_json = serde_json::to_string(&perm_map).unwrap_or_else(|_| "{}".to_string());
+    serde_json::to_string(&perm_map).unwrap_or_else(|_| "{}".to_string())
+}
+
+fn build_browser_extra_info(tab_id: u64) -> Option<DictionaryValue> {
+    let dict = cef::dictionary_value_create()?;
+    let shield = if crate::filter::is_global_shield_enabled() {
+        1
+    } else {
+        0
+    };
+    let wayland_share = if screen_share::is_native_wayland_screen_share_available() {
+        1
+    } else {
+        0
+    };
+    let is_devtools = if crate::tab::is_devtools_tab_id(tab_id) {
+        1
+    } else {
+        0
+    };
+    dict.set_bool(Some(&CefString::from("shield")), shield);
+    dict.set_bool(Some(&CefString::from("wayland_share")), wayland_share);
+    dict.set_bool(Some(&CefString::from("is_devtools")), is_devtools);
+    let perms_json = notification_perms_json();
+    dict.set_string(
+        Some(&CefString::from("notif_perms")),
+        Some(&CefString::from(perms_json.as_str())),
+    );
+    Some(dict)
+}
+
+#[cfg(test)]
+fn build_notification_bridge_boot_js() -> String {
+    build_notification_bridge_boot_js_from_json(&notification_perms_json())
+}
+
+fn build_notification_bridge_boot_js_from_json(perm_map_json: &str) -> String {
     format!(
         r#"(function(){{
             const nativeLog = (typeof console !== 'undefined' && typeof console.log === 'function')
@@ -5646,6 +6490,7 @@ struct TabParts {
     client: Client,
     window_info: WindowInfo,
     settings: BrowserSettings,
+    extra_info: Option<DictionaryValue>,
 }
 
 /// Popup tabs get IDs far above the ones the tab list hands out, so the two never meet.
@@ -5743,7 +6588,7 @@ impl CefTabHandle {
             Some(&mut parts.client),
             Some(&target),
             Some(&parts.settings),
-            None,
+            parts.extra_info.as_mut(),
             None,
         );
         Ok(parts.handle)
@@ -5785,13 +6630,21 @@ impl CefTabHandle {
         let context_menu_handler = IxoContextMenuHandler::new(tab_id, tx.clone());
         let resource_handler = IxoResourceRequestHandler::new(tab_id, tx.clone());
         let request_handler = IxoRequestHandler::new(tab_id, resource_handler, tx.clone());
-        let permission_handler = IxoPermissionHandler::new(tx.clone());
+        let permission_handler = IxoPermissionHandler::new(tab_id, tx.clone());
 
         let client = IxoCefClient::new(
+            tab_id,
             IxoDialogHandler::new(),
             IxoDisplayHandler::new(tab_id, tx.clone()),
             IxoDownloadHandler::new(tx.clone()),
-            IxoLifeSpanHandler::new(tab_id, browser.clone(), closed.clone(), tx.clone(), is_popup),
+            IxoLifeSpanHandler::new(
+                tab_id,
+                browser.clone(),
+                closed.clone(),
+                tx.clone(),
+                is_popup,
+                Arc::new(Mutex::new(HashMap::new())),
+            ),
             IxoLoadHandler::new(tab_id, Arc::new(AtomicBool::new(false)), tx),
             request_handler,
             permission_handler,
@@ -5817,6 +6670,7 @@ impl CefTabHandle {
             client,
             window_info,
             settings: bsettings,
+            extra_info: build_browser_extra_info(tab_id),
         }
     }
 
@@ -6219,14 +7073,33 @@ impl CefTabHandle {
         state: PermissionState,
     ) {
         let host_str = site_host.to_string();
-        self.with_browser(|b| {
-            if let Some(host) = b.host() {
-                let send_host = SendBrowserHost(host);
-                post_to_cef_ui(move || {
-                    send_cdp_permission_sync(&send_host.0, &host_str, kind, state);
-                });
-            }
-        });
+        let port = cdp_port();
+        let host_for_cdp = host_str.clone();
+        let _ = std::thread::Builder::new()
+            .name("ixo-cdp-perm".to_string())
+            .spawn(move || {
+                cdp_mem::set_browser_permission(port, &host_for_cdp, kind, state);
+            });
+        if kind == SitePermissionKind::Notifications {
+            let notif_state = match state {
+                PermissionState::Allow => "granted",
+                PermissionState::Block => "denied",
+                PermissionState::Ask => "default",
+            };
+            self.with_browser(|b| {
+                if let Some(frame) = b.main_frame() {
+                    if let Some(mut msg) = cef::process_message_create(Some(&CefString::from(
+                        "ixo-notif-perm-update",
+                    ))) {
+                        if let Some(args) = msg.argument_list() {
+                            args.set_string(0, Some(&CefString::from(host_str.as_str())));
+                            args.set_string(1, Some(&CefString::from(notif_state)));
+                        }
+                        frame.send_process_message(ProcessId::RENDERER, Some(&mut msg));
+                    }
+                }
+            });
+        }
     }
 
     pub fn invalidate_view(&self) {
@@ -6262,6 +7135,27 @@ impl CefTabHandle {
         });
     }
 
+    /// Asks this tab's Chromium renderer process to invoke `malloc_trim(0)` on Linux GNU,
+    /// returning freed glibc arena pages (e.g. from software AV1/VP9 `dav1d`/FFmpeg/Skia
+    /// video decoding) back to the OS without disturbing live DOM or JS state.
+    pub fn trim_renderer_heap(&self, force: bool) {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        self.with_browser(|b| {
+            if let Some(frame) = b.main_frame() {
+                if let Some(mut msg) =
+                    cef::process_message_create(Some(&CefString::from("ixo-trim-heap")))
+                {
+                    if let Some(args) = msg.argument_list() {
+                        args.set_int(0, if force { 1 } else { 0 });
+                    }
+                    frame.send_process_message(ProcessId::RENDERER, Some(&mut msg));
+                }
+            }
+        });
+        #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+        let _ = force;
+    }
+
     pub fn close_now(&self) {
         self.closed.store(true, Ordering::SeqCst);
         if self.web_drag.active.swap(false, Ordering::AcqRel) {
@@ -6271,11 +7165,8 @@ impl CefTabHandle {
         if let Ok(mut g) = self.web_drag.inner.lock() {
             *g = None;
         }
-        if let Some(regs) = DEVTOOLS_REGS.get() {
-            if let Ok(mut regs) = regs.lock() {
-                regs.remove(&self.tab_id);
-            }
-        }
+        unregister_tab_renderer_pid(self.tab_id);
+        cancel_pending_permissions_for_tab(self.tab_id);
         self.release_frame_buffer();
         let browser = self
             .browser
@@ -6388,6 +7279,8 @@ mod popup_tests {
             let enabled = chromium_enabled_features(is_linux);
             assert!(enabled.contains("IntensiveWakeUpThrottling"));
             assert!(enabled.contains("QuickIntensiveWakeUpThrottlingAfterLoading"));
+            assert!(enabled.contains("MemoryPurgeInBackground"));
+            assert!(enabled.contains("MemoryPurgeOnFreeze"));
 
             let disabled = chromium_disabled_features(is_linux, false, false);
             for required in [
@@ -6494,5 +7387,107 @@ mod popup_tests {
         assert!(js.contains("prunePermStatuses"));
         assert!(js.contains("WeakRef"));
         assert!(js.contains("MAX_PERM_STATUSES"));
+    }
+
+    #[test]
+    fn renderer_pid_registry_tracks_and_cleans_tab_owners() {
+        let tid = 9_999_001u64;
+        let dt_tid = 9_999_002u64;
+        register_tab_renderer_pid(tid, 54321, "web.whatsapp.com".to_string(), false);
+        register_tab_renderer_pid(dt_tid, 54322, "devtools".to_string(), true);
+
+        let snap = renderer_pid_snapshot();
+        assert_eq!(snap.get(&tid), Some(&(54321, "web.whatsapp.com".to_string())));
+
+        let owners = pid_owners_snapshot();
+        assert!(owners
+            .get(&54321)
+            .map(|v| v.iter().any(|(id, h, dt)| *id == tid && h == "web.whatsapp.com" && !dt))
+            .unwrap_or(false));
+        assert!(owners
+            .get(&54322)
+            .map(|v| v.iter().any(|(id, h, dt)| *id == dt_tid && h == "devtools" && *dt))
+            .unwrap_or(false));
+
+        unregister_tab_renderer_pid(tid);
+        unregister_tab_renderer_pid(dt_tid);
+        assert!(!renderer_pid_snapshot().contains_key(&tid));
+        assert!(!renderer_pid_snapshot().contains_key(&dt_tid));
+    }
+
+    #[test]
+    fn host_scoped_boot_script_matchers_are_exact() {
+        assert!(is_youtube_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+        assert!(is_youtube_url("https://music.youtube.com/"));
+        assert!(!is_youtube_url("https://notyoutube.com/"));
+        assert!(!is_youtube_url("https://web.whatsapp.com/"));
+
+        assert!(is_webstore_url("https://chromewebstore.google.com/detail/ublock/abc"));
+        assert!(is_webstore_url("https://chrome.google.com/webstore/detail/abc"));
+        assert!(!is_webstore_url("https://chrome.google.com/other"));
+        assert!(!is_webstore_url("https://github.com/"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_renderer_comm_tag_fits_task_comm_limit() {
+        let tag = format_renderer_comm_tag(0x1234_5678_9abc_def0);
+        assert!(tag.starts_with("ixoR"));
+        assert_eq!(tag.len(), 12);
+        assert!(tag.len() <= 15);
+        assert!(tag.is_ascii());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_vulkan_icd_selector_pins_igpu_on_hybrid_and_preserves_nvidia_only() {
+        use std::path::PathBuf;
+        let hybrid_icds = vec![
+            PathBuf::from("/usr/share/vulkan/icd.d/nvidia_icd.json"),
+            PathBuf::from("/usr/share/vulkan/icd.d/intel_icd.json"),
+            PathBuf::from("/usr/share/vulkan/icd.d/intel_hasvk_icd.json"),
+        ];
+        // Hybrid Intel + NVIDIA under low-power preference: selects Intel ICDs only.
+        let (has_hw, pinned) = select_linux_vulkan_icds(
+            &["0x8086".into(), "0x10de".into()],
+            &hybrid_icds,
+            true,
+        );
+        assert!(has_hw);
+        assert_eq!(
+            pinned.as_deref(),
+            Some("/usr/share/vulkan/icd.d/intel_hasvk_icd.json:/usr/share/vulkan/icd.d/intel_icd.json")
+        );
+
+        // High-power preference leaves VK_DRIVER_FILES untouched.
+        let (has_hw_hi, pinned_hi) = select_linux_vulkan_icds(
+            &["0x8086".into(), "0x10de".into()],
+            &hybrid_icds,
+            false,
+        );
+        assert!(has_hw_hi);
+        assert!(pinned_hi.is_none());
+
+        // NVIDIA-only desktop leaves VK_DRIVER_FILES untouched.
+        let nv_only = vec![PathBuf::from("/usr/share/vulkan/icd.d/nvidia_icd.json")];
+        let (has_nv, pinned_nv) = select_linux_vulkan_icds(&["0x10de".into()], &nv_only, true);
+        assert!(has_nv);
+        assert!(pinned_nv.is_none());
+
+        // Software-only lavapipe ICD does not force hardware Vulkan backend.
+        let sw_only = vec![PathBuf::from("/usr/share/vulkan/icd.d/lvp_icd.x86_64.json")];
+        let (has_sw, pinned_sw) = select_linux_vulkan_icds(&[], &sw_only, true);
+        assert!(!has_sw);
+        assert!(pinned_sw.is_none());
+    }
+
+    #[test]
+    fn youtube_stealth_script_masks_native_tostring_and_strips_enforcement() {
+        let js = include_str!("youtube_ads.js");
+        assert!(js.contains("[native code]"));
+        assert!(js.contains("google_ad_status"));
+        assert!(js.contains("bkaEnforcementMessageViewModel"));
+        assert!(js.contains("enforcementMessageViewModel"));
+        assert!(js.contains("ytd-enforcement-message-view-model"));
     }
 }

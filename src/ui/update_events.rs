@@ -228,6 +228,14 @@ impl IxoApp {
             }
         }
 
+        // Lightweight periodic Linux glibc arena trim inside live renderer processes (every
+        // 45s) so long-running video/SPA tabs (e.g. YouTube with 12-thread software dav1d AV1)
+        // never trap gigabytes of fragmented freed chunks inside 64 MB glibc sub-heaps.
+        if self.last_renderer_heap_trim.elapsed().as_secs() >= 45 {
+            self.last_renderer_heap_trim = Instant::now();
+            self.trim_all_renderer_heaps(false);
+        }
+
         if let Some(fs) = self.pending_fullscreen_mode.take() {
             if let Some(wid) = self.window_id {
                 return window::set_mode(

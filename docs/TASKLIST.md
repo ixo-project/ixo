@@ -652,3 +652,55 @@
 - [x] **42.5 — Unit Tests & Full Verification**
   - [x] Add targeted unit tests for all Phase 42 fixes and verify `cargo check` (0 warnings) & `cargo test` (248/248 passed)
 
+---
+
+### Phase 43: Global Memory Audit, Native Renderer PID Attribution & Worker/GPU Cache Fixes
+- [x] **43.1 — Native `CefRenderProcessHandler` PID Attribution & Permanent DevTools Removal (`src/engine/mod.rs`)**
+  - [x] Add `RENDERER_PID_MAP` tracking live `(pid, host, is_devtools)` per `tab_id` via `CefRenderProcessHandler` → `CefProcessMessage("ixo-renderer-pid")` and `IxoCefClient::on_process_message_received`
+  - [x] Replace permanent per-tab `IxoDevToolsObserver` / `DEVTOOLS_REGS` (`Page.enable`) with sandbox-safe `OnBrowserCreated` (`extra_info`) + `OnContextCreated` synchronous `V8Context::eval` host-scoped boot scripts
+  - [x] Route `Browser.setPermission` (startup sync & live permission changes) directly over the browser-level CDP pipe instead of per-tab DevTools sessions
+  - [x] Clean aborted popup handles in `IxoLifeSpanHandler::on_before_popup_aborted`
+- [x] **43.2 — Linux `ServiceWorker` Classifier Fix, Multi-Window Stats & Real PID Task Manager (`src/engine/efficiency.rs`, `src/ui/task_manager.rs`, `src/ui/daemon.rs`, `src/ui/overlays.rs`)**
+  - [x] Fix Linux `snapshot_os_processes()` dead-code bug (inspect `/proc/<pid>/task/*/comm` on `ProcessRole::Renderer` too, and stop requiring `!has_compositor` since Chromium SW processes include a `Compositor` thread)
+  - [x] Enrich OS Process rows with real owners (`Renderer · <host>`, `Service Worker · <host>`, `Extension · <Name>`, `DevTools Process`, `Unassigned Renderer`) and show real OS PID + OS RAM on awake Tab rows
+  - [x] Sync global multi-window awake/sleeping/panel counts and awake-host set across `IxoDaemon`
+- [x] **43.3 — Global Chromium 158 Memory Tuning (`src/engine/efficiency.rs`, `src/engine/mod.rs`, `src/ui/viewport.rs`)**
+  - [x] Enable `MemoryPurgeInBackground` and `MemoryPurgeOnFreeze` in `chromium_enabled_features()`
+  - [x] Add verified switches `--force-gpu-mem-discardable-limit-mb`, `--skia-resource-cache-limit-mb`, `--max-decoded-image-size-mb`, `--enable-aggressive-domstorage-flushing`, `--disable-component-extensions-with-background-pages`, and `--memory-reducer-delay-ms=4000`
+  - [x] Keep Normal Mode V8 heap at `640 MB` (≥12 GB RAM) and keep `--enable-prefer-compositing-to-lcd-text` ON in Normal Mode for zero regressions on heavy apps; tighten GPU budget (`192 MB` Normal / `64 MB` Eco) & Eco Mode V8 cap (`320`/`384 MB`)
+  - [x] Trim `DMABUF_RING_MAX_SLOTS` from `6` to `4` in `src/ui/viewport.rs`
+- [x] **43.4 — DedicatedWorker GC, Sleeping-Tab ServiceWorker Cleanup, Session Restore & `FreeRamNow` (`src/engine/cdp_pipe.rs`, `src/engine/cdp_mem.rs`, `src/ui/app.rs`, `src/ui/update_overlays.rs`)**
+  - [x] Fix `select_reclaim_gc_targets()` bug where empty-URL `DedicatedWorker` targets (WhatsApp's 10 workers + GitHub workers) were skipped by `if url.is_empty()` and add `Target.setAutoAttach` child-worker GC via `cdp_pipe::with_session_events()`
+  - [x] Stop orphaned `service_worker` / `shared_worker` targets belonging strictly to sleeping tabs during hibernation & `FreeRamNow` (preserving awake tabs across all windows, live panels/glance, extensions, `never_hibernate_hosts`, and notification-allowed realtime chat hosts)
+  - [x] Fix `boot_window()` session restore to add non-active restored tabs via `add_sleeping_tab()` instead of leaving them `Idle` with no webview
+  - [x] Lower `DEVTOOLS_GRACE_SECS` (`180s` → `60s`) and immediately close hidden `devtools_webview` & closing `glance` on `Message::FreeRamNow`
+- [x] **43.5 — Unit Tests, Release Build & Live `v1.8.11` vs Phase 43 Benchmark Verification**
+  - [x] Add targeted unit tests and verify `cargo check`, `cargo test`, and `cargo build --release`
+  - [x] Run live `T0`–`T4` + `Free RAM Now` + feature regression verification against `v1.8.11` baseline and record walkthrough
+
+---
+
+### Phase 44: Core Memory Diet, YouTube Anti-Adblock Stealth & Deep Leak Audit Fixes
+> **Constraints:** Keep Zero-Copy GPU (`zero_copy_gpu`) and `max_active_tabs` intact; preserve 100% ad-free YouTube playback without triggering YouTube's 3-video anti-adblock enforcement dialog.
+
+- [x] **44.1 — `Ixo Browser Core` Memory Diet (`~45–60 MB` Core RAM Reduction)**
+  - [x] **`ThreatDb` Indexed On-Disk Binary (`src/filter/threats.rs`) — `-27.8 MB`:** Compile `threats-malware.txt` + `threats-phishing.txt` (`290,073` path rules across only `463` unique hosts + `17,620` host-only entries) into a fingerprint-cached binary `~/.local/share/ixo/filters/threats.bin`; keep only sorted `Vec<u64>` host hashes in RAM (`~141 KB` total instead of `28.0 MB`) and seek+read the single matching host's path slice from `threats.bin` only on the `<0.01%` of navigations hitting one of those 463 hosts
+  - [x] **Eliminate Triple GPU Driver Stack Load in Core (`src/main.rs`) — `-15–25 MB`:** On Linux, set `WGPU_BACKEND=vulkan` whenever a hardware Vulkan ICD is available (both Zero-Copy ON and OFF) so `iced_wgpu` stops probing unused OpenGL/EGL/Gallium/LLVM libraries; under `WGPU_POWER_PREF=low` (when `VK_DRIVER_FILES`/`VK_ICD_FILENAMES` are unset), match `/sys/class/drm/renderD*` Intel (`0x8086`) / AMD (`0x1002`) iGPU to its `/usr/share/vulkan/icd.d/` JSON so unused NVIDIA driver libraries (`libnvidia-gpucomp`, `libnvidia-glcore`, `libnvidia-eglcore`) are never `dlopen`ed into Core (falls back untouched on NVIDIA-only desktops)
+  - [x] **Trim Idle Tokio Worker Threads (`src/main.rs`) — `-2–6 MB` + less glibc arena fragmentation:** Default `TOKIO_WORKER_THREADS=2` (if unset) so `iced_futures` doesn't spawn 12 idle runtime worker threads per logical CPU
+- [x] **44.2 — YouTube Anti-Adblock Stealth (Zero Ads + Bypass 3-Video Block Dialog)**
+  - [x] **Local `200 OK` Surrogate `CefResourceHandler` (`src/engine/mod.rs`, `src/filter/mod.rs`):** Implement an in-memory `SurrogateResourceHandler` (`wrap_resource_handler!`) inside `IxoResourceRequestHandler::resource_handler()` for YouTube bait/telemetry URLs (`ad_status.js`, `adsbygoogle.js`, `doubleclick.net/pagead/id`, `youtube.com/pagead/*`, `api/stats/ads`, `ptracking`, `get_midroll_info`, `pcs/activeview`) when `page_url` is `youtube.com` / `*.youtube.com` and Shield is enabled — return `ReturnValue::CONTINUE` in `on_before_resource_load()` (while still counting blocked hits) so CEF serves `200 OK` local JS/JSON/1×1 GIF with zero ad-server network contact and zero `ERR_BLOCKED_BY_CLIENT` detection signals
+  - [x] **Stealth-Harden `src/engine/youtube_ads.js`:** Spoof native `[native code]` `.toString()` (via WeakMap-backed `Function.prototype.toString` mask) + preserve `name`/`length` on wrapped `JSON.parse`, `Response.prototype.json`, and `XMLHttpRequest.prototype.response` getter; pre-seed `window.google_ad_status = 1` & `window.adsbygoogle` stub at `document_start`; strip `bkaEnforcementMessageViewModel`, `enforcementMessageViewModel`, and `adBlockEnforcement` from `ytInitialPlayerResponse`, `ytInitialData`, `/youtubei/v1/player`, and `/youtubei/v1/next` (plus clean any rendered enforcement overlay and resume playback cleanly)
+  - [x] **Harden YouTube Cosmetic CSS (`src/filter/mod.rs`):** Remove bait-sensitive `#masthead-ad` `display: none !important` from `COSMETIC_AD_HIDE_JS` (already removed cleanly at JSON layer by `youtube_ads.js` before DOM insertion) so YouTube `getComputedStyle`/bait-height probes are never tripped
+- [x] **44.3 — Deep Memory Leak Audit Fixes (`src/engine/mod.rs`, `src/engine/cdp_mem.rs`, `src/ui/app.rs`, `src/ui/icons.rs`, `src/ui/update_overlays.rs`)**
+  - [x] **Fix `PENDING_PERMS` CEF Callback & Browser-Ref Leak (`src/engine/mod.rs`, `src/ui/app.rs`):** Track `(cef_prompt_id, tab_id)` on `PENDING_PERMS`, implement `IxoPermissionHandler::on_dismiss_permission_prompt` to evict dismissed prompts, cancel/clean entries on tab close/navigation (`close_now()`), and drain `pending_site_permission` + `pending_site_permission_queue` inside `IxoApp::shutdown_all_webviews()`
+  - [x] **Bound & Prune `download_scans` (`src/ui/app.rs`, `src/ui/update_overlays.rs`):** Remove matching `download_scans` entry on download deletion, clear on Clear Downloads & `shutdown_all_webviews()`, and prune stale IDs not in `self.downloads.entries`
+  - [x] **Clean Residual Static Maps & Edge-Case Leaks (`src/engine/mod.rs`, `src/engine/cdp_mem.rs`, `src/engine/cdp_pipe.rs`, `src/engine/screen_share.rs`, `src/ui/app.rs`):** Remove `ui_id` from `CANCEL_DOWNLOAD_IDS` inside `cleanup_download_tracking()`; prune dead PIDs / cap `RESOLVED_TAG_PIDS` (max 128); clear + `shrink_to_fit()` `HEAP_BY_URL` when `set_task_manager_open(false)` runs; call `fb.popup_bgra.shrink_to_fit()` on Zero-Copy popup paint; remove unanswered `id_map` keys from `pipe.pending` when DevTools WS `serve_connection()` closes; close any orphaned `popup_handles()` on opener/window teardown; keep `pw_fd` as `OwnedFd` until `pw_context_connect_fd` takes ownership in `screen_share.rs`
+  - [x] **Cap `icon_cache()` Safety Ceiling (`src/ui/icons.rs`):** Enforce a hard ceiling (`MAX_ICON_CACHE_ENTRIES = 256`) so repeated workspace/container accent changes never accumulate rasterized RGBA icon handles without bound
+  - [x] **Linux Renderer Glibc Arena Trim (`ixo-trim-heap` → `libc::malloc_trim(0)`) & YouTube `1.74 GB` Bloat Fix (`src/engine/mod.rs`, `src/main.rs`, `src/ui/app.rs`):** Live `/proc/152484/smaps` profiling proved a long-running YouTube renderer had only `175 MB` in V8 + PartitionAlloc (`73 + 68 + 34 MB`), while **`1,585 MB`** (`21 × 64 MB` non-main arena sub-heaps + `196 MB` `[heap]`) was trapped in glibc `__libc_malloc` (used by `libcef.so` / `dav1d` / FFmpeg / Skia) because `malloc_trim(0)` is currently only called in Core and never inside renderer subprocesses — add `"ixo-trim-heap"` IPC inside `IxoRenderProcessHandler` calling `libc::malloc_trim(0)` (seccomp-safe `madvise(MADV_DONTNEED)`) on `FreeRamNow`, auto-reclaim, tab hide/freeze, and navigation settle, tune `M_MMAP_THRESHOLD` (`64 KB`) if live benchmark confirms fewer pinned sub-heaps, and verify multi-video YouTube RAM stability
+  - [x] **Fix Fullscreen Stale Hover Tooltip Bug (`src/ui/app.rs`, `src/ui/viewport.rs`):** On `EngineEvent::FullscreenModeChanged`, send `mouse_leave` (`send_mouse_move(0, 0, 0, true)`) to clear stale `:hover` / YouTube `.ytp-tooltip` ("Pull up for precise seeking") stuck at pre-fullscreen player coordinates and suppress synthetic compositor `CursorMoved` jitter during the ~150ms fullscreen layout/resize transition
+- [x] **44.4 — Unit Tests, Release Build & Live Verification**
+  - [x] Add targeted unit tests for `ThreatDb` binary index (`threats.bin` lookup parity & RAM footprint), Linux Vulkan/iGPU ICD selector, YouTube stealth surrogate routing + JSON enforcement stripping, `PENDING_PERMS` dismissal/cleanup, and `download_scans`/`icon_cache` pruning
+  - [x] Run `cargo check --all-targets`, `cargo test`, `cargo build --release`, live Core `/proc/<pid>/smaps` before/after comparison, and live YouTube multi-video playback verification (0 ads + 0 enforcement popups)
+
+
+

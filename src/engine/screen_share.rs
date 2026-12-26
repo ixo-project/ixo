@@ -372,7 +372,7 @@ fn run_screen_share_worker(
 
     if let Err(err) = run_pipewire_capture(
         node_id,
-        pw_fd.into_raw_fd(),
+        pw_fd,
         src_w,
         src_h,
         req_id,
@@ -1130,7 +1130,7 @@ fn convert_and_scale_to_rgb(
 #[cfg(target_os = "linux")]
 fn run_pipewire_capture(
     node_id: u32,
-    pw_fd: c_int,
+    pw_fd: std::os::fd::OwnedFd,
     init_src_w: u32,
     init_src_h: u32,
     req_id: u64,
@@ -1142,17 +1142,17 @@ fn run_pipewire_capture(
         let loop_name = CString::new("ixo-screen").unwrap();
         let thread_loop = (lib.pw_thread_loop_new)(loop_name.as_ptr(), std::ptr::null());
         if thread_loop.is_null() {
-            libc::close(pw_fd);
             return Err("Failed to create PipeWire thread loop".into());
         }
         let pw_loop = (lib.pw_thread_loop_get_loop)(thread_loop);
         let context = (lib.pw_context_new)(pw_loop, std::ptr::null_mut(), 0);
         if context.is_null() {
             (lib.pw_thread_loop_destroy)(thread_loop);
-            libc::close(pw_fd);
             return Err("Failed to create PipeWire context".into());
         }
-        let core = (lib.pw_context_connect_fd)(context, pw_fd, std::ptr::null_mut(), 0);
+        // Transfer fd ownership to PipeWire (`pw_context_connect_fd` closes it even on error).
+        let raw_pw_fd = pw_fd.into_raw_fd();
+        let core = (lib.pw_context_connect_fd)(context, raw_pw_fd, std::ptr::null_mut(), 0);
         if core.is_null() {
             (lib.pw_context_destroy)(context);
             (lib.pw_thread_loop_destroy)(thread_loop);

@@ -70,7 +70,7 @@ pub(super) struct LiveWebPanel {
 
 pub(crate) const TAB_FREEZE_AFTER_SECS: u64 = 75;
 pub(crate) const WEB_PANEL_FREEZE_AFTER_SECS: u64 = 120;
-pub(crate) const DEVTOOLS_GRACE_SECS: u64 = 180;
+pub(crate) const DEVTOOLS_GRACE_SECS: u64 = 60;
 pub(crate) const SESSION_SAVE_COALESCE_MS: u64 = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1151,6 +1151,7 @@ pub struct IxoApp {
     /// "Update now" was pressed before the download finished; install as soon as it is ready.
     pub(super) update_apply_when_ready: bool,
     pub(super) last_auto_reclaim: Instant,
+    pub(super) last_renderer_heap_trim: Instant,
     pub(super) started_at: Instant,
     pub(super) startup_trim_done: bool,
     pub(super) mem_reclaim_in_flight: Arc<AtomicBool>,
@@ -2202,82 +2203,6 @@ impl IxoApp {
                     .map(|u| !u.trim().is_empty())
                     .unwrap_or(false);
 
-                if !is_private && config.general.restore_session {
-                    if let Some(sess) = SessionState::load() {
-                        for (i, st) in sess.tabs.iter().enumerate() {
-                            let (id, _) = tabs.create_tab(&st.url);
-                            let valid_ws =
-                                tabs.workspaces.iter().any(|w| w.id == st.workspace_id);
-                            if let Some(t) = tabs.get_tab_mut(id) {
-                                t.title = if st.title.is_empty() {
-                                    if st.url == "ixo://start" {
-                                        "New Tab".to_string()
-                                    } else {
-                                        st.url.clone()
-                                    }
-                                } else {
-                                    st.title.clone()
-                                };
-                                t.is_pinned = st.is_pinned;
-                                if valid_ws {
-                                    t.workspace_id = st.workspace_id.clone();
-                                }
-                            }
-                            if i == sess.active_index {
-                                restored_active_id = Some(id);
-                            }
-                        }
-                        if let Some(act_id) = restored_active_id {
-                            let _ = tabs.switch_to_tab(act_id);
-                        }
-                        // Keep the exact last active workspace remembered by OS session
-                        if let Some(ref target_ws) = saved_active_ws {
-                            if tabs.active_workspace_id != *target_ws
-                                && tabs.workspaces.iter().any(|w| w.id == *target_ws)
-                            {
-                                let (ws_tab, _) = tabs.switch_workspace(
-                                    target_ws,
-                                    config.performance.keep_audio_awake,
-                                    config.performance.keep_pinned_awake,
-                                );
-                                restored_active_id = ws_tab;
-                            }
-                        }
-                    }
-                }
-
-                let start_url = if let Some(u) = initial_cli_url.filter(|u| !u.trim().is_empty()) {
-                    // Launching Ixo by clicking an external link (Discord, terminal, etc.) keeps all
-                    // restored session tabs sleeping (0 MB) and opens the clicked URL as the active tab.
-                    let (cli_id, _) = tabs.create_tab(&u);
-                    if let Some(t) = tabs.get_tab_mut(cli_id) {
-                        t.title = if u == "ixo://start" {
-                            "New Tab".to_string()
-                        } else {
-                            u.clone()
-                        };
-                    }
-                    let _ = tabs.switch_to_tab(cli_id);
-                    restored_active_id = Some(cli_id);
-                    u
-                } else if tabs.tab_count() == 0 || tabs.active_tab_id.is_none() {
-                    let u = config.general.homepage.clone();
-                    let (first_id, _) = tabs.create_tab(&u);
-                    if let Some(t) = tabs.get_tab_mut(first_id) {
-                        t.title = if u == "ixo://start" {
-                            "New Tab".to_string()
-                        } else {
-                            u.clone()
-                        };
-                    }
-                    restored_active_id = Some(first_id);
-                    u
-                } else {
-                    tabs.active_tab()
-                        .map(|t| t.url.clone())
-                        .unwrap_or_else(|| "ixo://start".to_string())
-                };
-
                 // Firefox-style What's New tab: ONLY appears once on startup AFTER restarting into
                 // a newer Ixo version (never pops up mid-session while browsing, and never interrupts
                 // first-run Onboarding on fresh installs).
@@ -2294,7 +2219,33 @@ impl IxoApp {
                         crate::browser::updater::CURRENT_VERSION.to_string();
                     let _ = config.save();
                 }
-                if should_show_whats_new && !had_cli_url {
+
+                if !is_private && config.general.restore_session {
+                    if let Some(sess) = SessionState::load() {
+                        restored_active_id = restore_session_tabs_sleeping(
+                            &mut tabs,
+                            &sess,
+                            saved_active_ws.as_deref(),
+                        );
+                    }
+                }
+
+                if let Some(u) = initial_cli_url.filter(|u| !u.trim().is_empty()) {
+                    // Launching Ixo by clicking an external link keeps every restored session
+                    // tab in `Sleeping` (0 MB) and opens only the clicked URL.
+                    let (cli_id, _) = tabs.create_tab(&u);
+                    if let Some(t) = tabs.get_tab_mut(cli_id) {
+                        t.title = if u == "ixo://start" {
+                            "New Tab".to_string()
+                        } else {
+                            u.clone()
+                        };
+                    }
+                    let _ = tabs.switch_to_tab(cli_id);
+                    restored_active_id = Some(cli_id);
+                    u
+                } else if should_show_whats_new && !had_cli_url {
+                    // Keep every restored session tab in `Sleeping` (0 MB) while showing What's New.
                     let (wn_id, _) = tabs.create_tab("ixo://whats-new");
                     if let Some(t) = tabs.get_tab_mut(wn_id) {
                         t.title = format!(
@@ -2305,8 +2256,23 @@ impl IxoApp {
                     let _ = tabs.switch_to_tab(wn_id);
                     restored_active_id = Some(wn_id);
                     "ixo://whats-new".to_string()
+                } else if let Some(act_id) = restored_active_id {
+                    let _ = tabs.switch_to_tab(act_id);
+                    tabs.active_tab()
+                        .map(|t| t.url.clone())
+                        .unwrap_or_else(|| "ixo://start".to_string())
                 } else {
-                    start_url
+                    let u = config.general.homepage.clone();
+                    let (first_id, _) = tabs.create_tab(&u);
+                    if let Some(t) = tabs.get_tab_mut(first_id) {
+                        t.title = if u == "ixo://start" {
+                            "New Tab".to_string()
+                        } else {
+                            u.clone()
+                        };
+                    }
+                    restored_active_id = Some(first_id);
+                    u
                 }
             }
             WindowBootMode::Secondary { url, title } => {
@@ -2720,6 +2686,7 @@ impl IxoApp {
             update_prompt_dismissed: false,
             update_apply_when_ready: false,
             last_auto_reclaim: Instant::now(),
+            last_renderer_heap_trim: Instant::now(),
             started_at: Instant::now(),
             startup_trim_done: !is_primary,
             mem_reclaim_in_flight: Arc::new(AtomicBool::new(false)),
@@ -2969,11 +2936,47 @@ impl IxoApp {
         }
         self.hover_thumbs.clear();
         self.frozen_tabs.clear();
+        if let Some(req) = self.pending_site_permission.take() {
+            crate::engine::respond_site_permission(req.prompt_id, false);
+        }
+        while let Some(req) = self.pending_site_permission_queue.pop_front() {
+            crate::engine::respond_site_permission(req.prompt_id, false);
+        }
+        self.download_scans.clear();
+        self.download_scans.shrink_to_fit();
         self.wallpaper_handle = None;
         self.wp_preview_bg1 = None;
         self.wp_preview_bg2 = None;
         self.wp_custom_previews.clear();
         trim_process_heap();
+    }
+
+    pub(super) fn prune_download_scans(&mut self) {
+        let live_ids: HashSet<u64> = self.downloads.entries.iter().map(|e| e.id).collect();
+        self.download_scans.retain(|id, _| live_ids.contains(id));
+        if self.download_scans.capacity() > 64
+            && self.download_scans.len().saturating_mul(4) < self.download_scans.capacity()
+        {
+            self.download_scans.shrink_to_fit();
+        }
+    }
+
+    /// Asks every live CEF renderer in this window to release fragmented freed glibc arena
+    /// pages back to the OS via `malloc_trim(0)` (no-op on non-glibc platforms).
+    pub(super) fn trim_all_renderer_heaps(&self, force: bool) {
+        for tab in &self.tabs.tabs {
+            if let Some(ref wv) = tab.webview {
+                wv.trim_renderer_heap(force);
+            }
+        }
+        if let Some(ref g) = self.glance {
+            if let Some(ref wv) = g.webview {
+                wv.trim_renderer_heap(force);
+            }
+        }
+        for live in self.web_panel_views.values() {
+            live.webview.trim_renderer_heap(force);
+        }
     }
 
     pub(super) fn handle_hibernated_tabs(&mut self, hibernated: &[u64]) {
@@ -2985,6 +2988,64 @@ impl IxoApp {
             self.frozen_tabs.remove(hid);
         }
         trim_process_heap();
+        self.spawn_sleeping_worker_cleanup(600);
+    }
+
+    pub(super) fn collect_local_protected_worker_hosts(&self) -> HashSet<String> {
+        let mut hosts = HashSet::new();
+        for tab in &self.tabs.tabs {
+            if !tab.is_sleeping() && !is_internal_page(&tab.url) && !tab.url.is_empty() {
+                if let Some(h) = crate::filter::extract_host_lower(&tab.url) {
+                    hosts.insert(h);
+                }
+            }
+        }
+        for &wp_idx in self.web_panel_views.keys() {
+            if let Some(cfg) = self.config.web_panels.get(wp_idx) {
+                if let Some(h) = crate::filter::extract_host_lower(&cfg.url) {
+                    hosts.insert(h);
+                }
+            }
+        }
+        if let Some(ref g) = self.glance {
+            if g.closing_at.is_none() {
+                if let Some(h) = crate::filter::extract_host_lower(&g.url) {
+                    hosts.insert(h);
+                }
+            }
+        }
+        for rule in &self.config.performance.never_hibernate_hosts {
+            let r = rule.trim().to_ascii_lowercase();
+            if !r.is_empty() {
+                hosts.insert(r);
+            }
+        }
+        hosts
+    }
+
+    pub(super) fn spawn_sleeping_worker_cleanup(&self, delay_ms: u64) {
+        static CLEANUP_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+        if CLEANUP_IN_FLIGHT
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let port = crate::engine::cdp_port();
+        let fallback_hosts = self.collect_local_protected_worker_hosts();
+        let spawned = std::thread::Builder::new()
+            .name("ixo-sw-cleanup".to_string())
+            .spawn(move || {
+                if delay_ms > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                }
+                let keep_hosts = build_effective_protected_worker_hosts(fallback_hosts);
+                let _ = crate::engine::stop_sleeping_tab_workers(port, &keep_hosts);
+                CLEANUP_IN_FLIGHT.store(false, Ordering::Release);
+            });
+        if spawned.is_err() {
+            CLEANUP_IN_FLIGHT.store(false, Ordering::Release);
+        }
     }
 
     pub(super) fn enforce_tab_hibernation_limit(&mut self) {
@@ -4261,6 +4322,7 @@ impl IxoApp {
                 crate::ui::viewport::evict_gpu_tab(self.devtools_tab_id);
             }
             self.sync_web_panel_visibility();
+            self.trim_all_renderer_heaps(true);
             trim_process_heap();
         } else {
             let mut urls_to_unfreeze = Vec::new();
@@ -4339,12 +4401,14 @@ impl IxoApp {
     pub(super) fn leave_web_fullscreen(&mut self) {
         if let Some(fs_id) = self.web_fullscreen_tab.take() {
             if let Some(wv) = self.tabs.get_tab(fs_id).and_then(|t| t.webview.as_ref()) {
+                wv.send_mouse_move(0, 0, 0, true);
                 wv.exit_fullscreen();
             }
         }
         if self.web_fullscreen {
             self.web_fullscreen = false;
             self.pending_fullscreen_mode = Some(false);
+            crate::ui::viewport::suppress_hover_briefly(200);
             self.sync_viewport_after_layout_change();
         }
     }
@@ -4427,6 +4491,7 @@ impl IxoApp {
                     wv.set_hidden(true);
                     wv.set_windowless_frame_rate(HIDDEN_TAB_FPS);
                     wv.release_frame_buffer();
+                    wv.trim_renderer_heap(false);
                     crate::ui::viewport::evict_gpu_tab(tab.id);
                     if tab.hidden_since.is_none() {
                         tab.hidden_since = Some(Instant::now());
@@ -4854,6 +4919,8 @@ impl IxoApp {
             return;
         }
         self.last_auto_reclaim = Instant::now();
+        self.last_renderer_heap_trim = Instant::now();
+        self.trim_all_renderer_heaps(true);
         let mut exclude_urls = crate::engine::foreground_urls_snapshot();
         if let Some(tab) = self.tabs.active_tab() {
             if !tab.url.is_empty() {
@@ -4869,6 +4936,7 @@ impl IxoApp {
         }
         let port = crate::engine::cdp_port();
         let flag = self.mem_reclaim_in_flight.clone();
+        let fallback_worker_hosts = self.collect_local_protected_worker_hosts();
         let spawned = std::thread::Builder::new()
             .name("ixo-mem-reclaim".to_string())
             .spawn(move || {
@@ -4878,6 +4946,8 @@ impl IxoApp {
                     include_foreground_gc,
                     critical_pressure,
                 );
+                let keep_hosts = build_effective_protected_worker_hosts(fallback_worker_hosts);
+                let _ = crate::engine::stop_sleeping_tab_workers(port, &keep_hosts);
                 // Swap pages out only while Ixo is in the background (minimized or unfocused
                 // for a while) or when the user explicitly clicks "Free RAM Now".
                 if swap_in_background {
@@ -5231,6 +5301,9 @@ impl IxoApp {
                 self.pending_dangerous_download = Some(scan.id);
             }
             self.download_scans.insert(scan.id, scan);
+            if self.download_scans.len() > 200 {
+                self.prune_download_scans();
+            }
         }
         while let Ok(maybe_dt) = self.devtools_rx.try_recv() {
             if self.devtools_open {
@@ -5455,6 +5528,11 @@ impl IxoApp {
                             tab.url = url.clone();
                             title = tab.title.clone();
                             url_changed = true;
+                            if nav_changed {
+                                if let Some(ref wv) = tab.webview {
+                                    wv.trim_renderer_heap(false);
+                                }
+                            }
                         }
                     }
                     if nav_changed {
@@ -5527,6 +5605,16 @@ impl IxoApp {
                         if self.tabs.active_tab_id == Some(tab_id) {
                             self.web_fullscreen_tab = Some(tab_id);
                             if !self.web_fullscreen {
+                                if let Some(wv) = self
+                                    .tabs
+                                    .get_tab(tab_id)
+                                    .and_then(|t| t.webview.as_ref())
+                                {
+                                    // Clear stale pre-fullscreen hover (e.g. YouTube seek preview)
+                                    // before hiding chrome and resizing into fullscreen.
+                                    wv.send_mouse_move(0, 0, 0, true);
+                                }
+                                crate::ui::viewport::suppress_hover_briefly(200);
                                 self.web_fullscreen = true;
                                 self.pending_fullscreen_mode = Some(true);
                                 self.sync_viewport_after_layout_change();
@@ -5546,6 +5634,14 @@ impl IxoApp {
                     {
                         self.web_fullscreen_tab = None;
                         if self.web_fullscreen {
+                            if let Some(wv) = self
+                                .tabs
+                                .get_tab(tab_id)
+                                .and_then(|t| t.webview.as_ref())
+                            {
+                                wv.send_mouse_move(0, 0, 0, true);
+                            }
+                            crate::ui::viewport::suppress_hover_briefly(200);
                             self.web_fullscreen = false;
                             self.pending_fullscreen_mode = Some(false);
                             self.sync_viewport_after_layout_change();
@@ -5696,6 +5792,9 @@ impl IxoApp {
                                     state: crate::browser::download_scan::ScanState::Scanning,
                                 },
                             );
+                            if self.download_scans.len() > 200 {
+                                self.prune_download_scans();
+                            }
                             let key = self.config.privacy.virustotal_api_key.trim().to_string();
                             crate::browser::download_scan::spawn_scan(
                                 entry.id,
@@ -6279,6 +6378,71 @@ mod private_wallpaper_tests {
     }
 }
 
+/// Adds all saved session tabs directly in `TabState::Sleeping` (0 MB RAM, zero phantom
+/// `Idle` tabs without webviews) and returns the tab ID that should be woken if no CLI URL or
+/// `ixo://whats-new` page takes precedence.
+pub(crate) fn restore_session_tabs_sleeping(
+    tabs: &mut TabManager,
+    sess: &SessionState,
+    saved_active_ws: Option<&str>,
+) -> Option<u64> {
+    let mut restored_active_id: Option<u64> = None;
+    for (i, st) in sess.tabs.iter().enumerate() {
+        let title = if st.title.is_empty() {
+            if st.url == "ixo://start" {
+                "New Tab".to_string()
+            } else {
+                st.url.clone()
+            }
+        } else {
+            st.title.clone()
+        };
+        let id = tabs.add_sleeping_tab(&st.url, &title, st.is_pinned);
+        let valid_ws = tabs.workspaces.iter().any(|w| w.id == st.workspace_id);
+        if valid_ws {
+            if let Some(t) = tabs.get_tab_mut(id) {
+                t.workspace_id = st.workspace_id.clone();
+            }
+        }
+        if i == sess.active_index {
+            restored_active_id = Some(id);
+        }
+    }
+    if let Some(target_ws) = saved_active_ws {
+        if tabs.workspaces.iter().any(|w| w.id == target_ws) {
+            let active_in_target_ws = restored_active_id
+                .and_then(|id| tabs.get_tab(id))
+                .map(|t| t.workspace_id == target_ws)
+                .unwrap_or(false);
+            if !active_in_target_ws {
+                if let Some(ws_tab) = tabs.tabs.iter().find(|t| t.workspace_id == target_ws) {
+                    restored_active_id = Some(ws_tab.id);
+                }
+            }
+        }
+    }
+    restored_active_id.or_else(|| tabs.tabs.first().map(|t| t.id))
+}
+
+fn build_effective_protected_worker_hosts(fallback_hosts: HashSet<String>) -> HashSet<String> {
+    let global = crate::engine::global_window_stats_snapshot();
+    let mut keep = if global.window_count > 0 {
+        global.protected_worker_hosts
+    } else {
+        fallback_hosts
+    };
+    let prefs = SitePrefsStore::load();
+    for (host, pref) in &prefs.sites {
+        if pref.permissions.get(&SitePermissionKind::Notifications)
+            == Some(&PermissionState::Allow)
+            && is_realtime_notification_host(&format!("https://{host}"))
+        {
+            keep.insert(host.to_ascii_lowercase());
+        }
+    }
+    keep
+}
+
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
@@ -6397,12 +6561,59 @@ mod lifecycle_tests {
     }
 
     #[test]
-    fn devtools_grace_auto_close_respects_180s_window() {
+    fn devtools_grace_auto_close_respects_60s_window() {
+        assert_eq!(DEVTOOLS_GRACE_SECS, 60);
         let base = Instant::now();
         assert!(!should_auto_close_devtools(true, Some(base), base + Duration::from_secs(300)));
         assert!(!should_auto_close_devtools(false, None, base + Duration::from_secs(300)));
         assert!(!should_auto_close_devtools(false, Some(base), base + Duration::from_secs(DEVTOOLS_GRACE_SECS - 1)));
         assert!(should_auto_close_devtools(false, Some(base), base + Duration::from_secs(DEVTOOLS_GRACE_SECS)));
+    }
+
+    #[test]
+    fn session_restore_keeps_non_active_tabs_sleeping_without_phantom_idle() {
+        let mut manager = TabManager::new(3);
+        let sess = SessionState {
+            tabs: vec![
+                crate::storage::SessionTab {
+                    url: "https://web.whatsapp.com/".into(),
+                    title: "WhatsApp".into(),
+                    is_pinned: true,
+                    workspace_id: crate::tab::default_workspace_id(),
+                },
+                crate::storage::SessionTab {
+                    url: "https://github.com/".into(),
+                    title: "GitHub".into(),
+                    is_pinned: false,
+                    workspace_id: crate::tab::default_workspace_id(),
+                },
+                crate::storage::SessionTab {
+                    url: "https://www.youtube.com/".into(),
+                    title: "YouTube".into(),
+                    is_pinned: false,
+                    workspace_id: crate::tab::default_workspace_id(),
+                },
+            ],
+            active_index: 1,
+            closed_tabs: Vec::new(),
+            workspaces: Vec::new(),
+            active_workspace_id: crate::tab::default_workspace_id(),
+            window_width: None,
+            window_height: None,
+            window_maximized: false,
+        };
+        let active = restore_session_tabs_sleeping(&mut manager, &sess, None).expect("active tab");
+        assert_eq!(manager.tabs.len(), 3);
+        assert!(manager.tabs.iter().all(|t| t.is_sleeping()));
+        let _ = manager.switch_to_tab(active);
+        let awake: Vec<&str> = manager
+            .tabs
+            .iter()
+            .filter(|t| !t.is_sleeping())
+            .map(|t| t.url.as_str())
+            .collect();
+        assert_eq!(awake, vec!["https://github.com/"]);
+        assert_eq!(manager.tabs.iter().filter(|t| t.is_sleeping()).count(), 2);
     }
 
     #[test]

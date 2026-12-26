@@ -247,7 +247,7 @@ pub fn process_tree_memory_bytes() -> u64 {
 #[cfg(target_os = "macos")]
 pub fn process_tree_memory_bytes() -> u64 {
     let empty = std::collections::HashMap::new();
-    let (_, total_mem, _) = snapshot_os_processes(&empty);
+    let (_, total_mem, _, _) = snapshot_os_processes(&empty);
     total_mem
 }
 
@@ -285,9 +285,42 @@ pub struct OsProcessInfo {
 pub struct TaskManagerSnapshot {
     pub processes: Vec<OsProcessInfo>,
     pub cdp_targets: Vec<crate::engine::cdp_mem::CdpTargetInfo>,
+    pub tab_pids: std::collections::HashMap<u64, u32>,
     pub total_mem_bytes: u64,
     pub total_cpu_percent: f32,
     pub captured_at: std::time::Instant,
+}
+
+/// Process-wide counts and protected hosts aggregated across all open `IxoDaemon` windows
+/// so Task Manager, the Memory & Eco popover, and sleeping-tab ServiceWorker cleanup always
+/// see the entire multi-window browser state.
+#[derive(Debug, Clone, Default)]
+pub struct GlobalWindowStats {
+    pub window_count: usize,
+    pub awake_tabs: usize,
+    pub sleeping_tabs: usize,
+    pub live_panels: usize,
+    pub protected_worker_hosts: std::collections::HashSet<String>,
+}
+
+static GLOBAL_WINDOW_STATS: std::sync::OnceLock<std::sync::Mutex<GlobalWindowStats>> =
+    std::sync::OnceLock::new();
+
+pub fn set_global_window_stats(stats: GlobalWindowStats) {
+    if let Ok(mut guard) = GLOBAL_WINDOW_STATS
+        .get_or_init(|| std::sync::Mutex::new(GlobalWindowStats::default()))
+        .lock()
+    {
+        *guard = stats;
+    }
+}
+
+pub fn global_window_stats_snapshot() -> GlobalWindowStats {
+    GLOBAL_WINDOW_STATS
+        .get()
+        .and_then(|m| m.lock().ok())
+        .map(|g| g.clone())
+        .unwrap_or_default()
 }
 
 fn logical_cpu_count() -> f64 {
@@ -642,6 +675,29 @@ fn linux_descendant_tree() -> (Vec<(u32, u32, u64)>, std::collections::HashSet<u
     (list, seen)
 }
 
+/// Finds the real host OS PID of a sandboxed Linux renderer child process (running inside
+/// Chromium's `CLONE_NEWPID` namespace where `getpid() == 1`) by matching its temporary
+/// unique `prctl(PR_SET_NAME)` tag in `/proc/<pid>/comm`.
+#[cfg(target_os = "linux")]
+pub(crate) fn find_linux_descendant_pid_by_comm(tag: &str) -> Option<u32> {
+    if tag.is_empty() {
+        return None;
+    }
+    let root = std::process::id();
+    let (tree, _) = linux_descendant_tree();
+    for (pid, _, _) in tree {
+        if pid == root {
+            continue;
+        }
+        if let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm")) {
+            if comm.trim() == tag {
+                return Some(pid);
+            }
+        }
+    }
+    None
+}
+
 /// A process's own memory from `/proc/<pid>/smaps_rollup`, in kB: its anonymous memory (heap,
 /// page buffers, JS heaps) plus its share of shared memory, the same thing Windows reports as a
 /// private working set and Chrome's task manager as the memory footprint. Plain PSS also counts
@@ -688,7 +744,8 @@ fn read_linux_pid_mem_bytes(pid: u32) -> u64 {
 #[cfg(target_os = "linux")]
 fn snapshot_os_processes(
     cdp_roles: &std::collections::HashMap<u32, String>,
-) -> (Vec<OsProcessInfo>, u64, f32) {
+) -> (Vec<OsProcessInfo>, u64, f32, std::collections::HashSet<u32>) {
+    use std::collections::HashSet;
     use std::fs;
 
     let root = std::process::id();
@@ -698,6 +755,7 @@ fn snapshot_os_processes(
     prune_cpu_samples(&alive);
 
     let mut out = Vec::with_capacity(tree.len());
+    let mut sw_pids = HashSet::new();
     let mut total_mem: u64 = 0;
     let mut total_cpu: f32 = 0.0;
 
@@ -721,10 +779,12 @@ fn snapshot_os_processes(
         let cdp_ty = cdp_roles.get(&pid).map(|s| s.as_str());
         let (mut role, mut name, mut detail) =
             classify_chromium_process(pid, root, &args, cdp_ty, exe_fallback);
-        // On Linux, forked zygote children retain "--type=zygote" in /proc/<pid>/cmdline.
-        // Inspect real kernel thread names in /proc/<pid>/task/*/comm to distinguish GPU,
-        // Renderer, Service Worker, and Utility processes from genuine idle Zygotes.
-        if role == ProcessRole::Zygote {
+        // On Linux, forked zygote children retain "--type=zygote" in /proc/<pid>/cmdline,
+        // and Chromium reports both page renderers and ServiceWorker renderers as "renderer"
+        // in CDP `SystemInfo.getProcessInfo`. Inspect kernel thread names for BOTH Zygote
+        // and Renderer processes so ServiceWorker processes (which ALSO spawn a `Compositor`
+        // thread alongside `ServiceWorker t`) are accurately detected.
+        if role == ProcessRole::Zygote || role == ProcessRole::Renderer {
             let mut has_gpu = false;
             let mut has_compositor = false;
             let mut has_sw = false;
@@ -745,35 +805,40 @@ fn snapshot_os_processes(
                     }
                 }
             }
-            if has_gpu {
-                role = ProcessRole::Gpu;
-                name = "GPU Process".to_string();
-                detail = "Graphics, Compositor & Video Decode".to_string();
-            } else if has_compositor || has_sw {
-                role = ProcessRole::Renderer;
-                name = if has_sw && !has_compositor {
-                    "Service Worker Process".to_string()
-                } else {
-                    "Renderer Process".to_string()
-                };
-                detail = "Web Content (Blink / V8)".to_string();
-            } else if has_child_io {
-                role = ProcessRole::Utility;
-                name = "Utility / Storage Service".to_string();
-                detail = "Sandboxed Chromium Service".to_string();
-            } else if let Ok(st) = fs::read_to_string(format!("/proc/{pid}/status")) {
-                let vmsize_kb = st
-                    .lines()
-                    .find_map(|l| {
-                        l.strip_prefix("VmSize:")
-                            .and_then(|v| v.split_whitespace().next())
-                            .and_then(|n| n.parse::<u64>().ok())
-                    })
-                    .unwrap_or(0);
-                if vmsize_kb >= 256 * 1024 * 1024 {
+            if has_sw {
+                sw_pids.insert(pid);
+            }
+            if role == ProcessRole::Zygote {
+                if has_gpu {
+                    role = ProcessRole::Gpu;
+                    name = "GPU Process".to_string();
+                    detail = "Graphics, Compositor & Video Decode".to_string();
+                } else if has_compositor || has_sw {
                     role = ProcessRole::Renderer;
-                    name = "Renderer Process".to_string();
+                    name = if has_sw && !has_compositor {
+                        "Service Worker Process".to_string()
+                    } else {
+                        "Renderer Process".to_string()
+                    };
                     detail = "Web Content (Blink / V8)".to_string();
+                } else if has_child_io {
+                    role = ProcessRole::Utility;
+                    name = "Utility / Storage Service".to_string();
+                    detail = "Sandboxed Chromium Service".to_string();
+                } else if let Ok(st) = fs::read_to_string(format!("/proc/{pid}/status")) {
+                    let vmsize_kb = st
+                        .lines()
+                        .find_map(|l| {
+                            l.strip_prefix("VmSize:")
+                                .and_then(|v| v.split_whitespace().next())
+                                .and_then(|n| n.parse::<u64>().ok())
+                        })
+                        .unwrap_or(0);
+                    if vmsize_kb >= 256 * 1024 * 1024 {
+                        role = ProcessRole::Renderer;
+                        name = "Renderer Process".to_string();
+                        detail = "Web Content (Blink / V8)".to_string();
+                    }
                 }
             }
         }
@@ -792,7 +857,7 @@ fn snapshot_os_processes(
         });
     }
 
-    (out, total_mem, total_cpu.clamp(0.0, 100.0))
+    (out, total_mem, total_cpu.clamp(0.0, 100.0), sw_pids)
 }
 
 #[cfg(windows)]
@@ -856,7 +921,7 @@ fn windows_descendant_tree() -> (Vec<(u32, u32, String)>, std::collections::Hash
 #[cfg(windows)]
 fn snapshot_os_processes(
     cdp_roles: &std::collections::HashMap<u32, String>,
-) -> (Vec<OsProcessInfo>, u64, f32) {
+) -> (Vec<OsProcessInfo>, u64, f32, std::collections::HashSet<u32>) {
     use windows::Win32::Foundation::{CloseHandle, FILETIME};
     use windows::Win32::System::Threading::{
         GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -908,7 +973,12 @@ fn snapshot_os_processes(
         });
     }
 
-    (out, total_mem, total_cpu.clamp(0.0, 100.0))
+    (
+        out,
+        total_mem,
+        total_cpu.clamp(0.0, 100.0),
+        std::collections::HashSet::new(),
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -974,7 +1044,7 @@ fn macos_descendant_tree() -> (
 #[cfg(target_os = "macos")]
 fn snapshot_os_processes(
     cdp_roles: &std::collections::HashMap<u32, String>,
-) -> (Vec<OsProcessInfo>, u64, f32) {
+) -> (Vec<OsProcessInfo>, u64, f32, std::collections::HashSet<u32>) {
     let root = std::process::id();
     let cores = logical_cpu_count() as f32;
     let (tree, _) = macos_descendant_tree();
@@ -1006,14 +1076,19 @@ fn snapshot_os_processes(
         });
     }
 
-    (out, total_mem, total_cpu.clamp(0.0, 100.0))
+    (
+        out,
+        total_mem,
+        total_cpu.clamp(0.0, 100.0),
+        std::collections::HashSet::new(),
+    )
 }
 
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 fn snapshot_os_processes(
     _cdp_roles: &std::collections::HashMap<u32, String>,
-) -> (Vec<OsProcessInfo>, u64, f32) {
-    (Vec::new(), 0, 0.0)
+) -> (Vec<OsProcessInfo>, u64, f32, std::collections::HashSet<u32>) {
+    (Vec::new(), 0, 0.0, std::collections::HashSet::new())
 }
 
 /// Gently releases clean/unreferenced working-set pages on Windows or malloc arena pages on
@@ -1169,14 +1244,184 @@ fn linux_reclaim_idle_pages() {
     }
 }
 
+/// Enriches every `ProcessRole::Renderer` OS process with exact ownership derived from:
+/// 1. Native CEF IPC (`RENDERER_PID_MAP`: exact `tab_id -> (pid, host, is_devtools)`)
+/// 2. Linux `ServiceWorker` kernel thread scan (`sw_pids`) + active CDP `service_worker` targets
+/// 3. Chrome Extension names (`ExtensionStore`) and cross-origin OOPIF iframe CDP targets
+pub(crate) fn enrich_renderer_process_labels(
+    processes: &mut [OsProcessInfo],
+    pid_owners: &std::collections::HashMap<u32, Vec<(u64, String, bool)>>,
+    cdp_targets: &[crate::engine::cdp_mem::CdpTargetInfo],
+    sw_pids: &std::collections::HashSet<u32>,
+    ext_names_by_id: &std::collections::HashMap<String, String>,
+) {
+    use std::collections::HashSet;
+
+    let mut owned_hosts: HashSet<String> = HashSet::new();
+    for owners in pid_owners.values() {
+        for (_, h, is_dt) in owners {
+            if !is_dt && !h.is_empty() {
+                owned_hosts.insert(h.clone());
+            }
+        }
+    }
+
+    let mut sw_hosts: Vec<String> = Vec::new();
+    let mut sw_ext_names: Vec<String> = Vec::new();
+    let mut unowned_iframe_hosts: Vec<String> = Vec::new();
+    for t in cdp_targets {
+        match t.kind.as_str() {
+            "service_worker" | "shared_worker" => {
+                if let Some(rest) = t.url.strip_prefix("chrome-extension://") {
+                    let ext_id = rest.split('/').next().unwrap_or("");
+                    let label = ext_names_by_id
+                        .get(ext_id)
+                        .cloned()
+                        .unwrap_or_else(|| ext_id.to_string());
+                    if !label.is_empty() && !sw_ext_names.contains(&label) {
+                        sw_ext_names.push(label);
+                    }
+                } else if let Some(host) = crate::filter::extract_host_lower(&t.url) {
+                    if !sw_hosts.contains(&host) {
+                        sw_hosts.push(host);
+                    }
+                }
+            }
+            "iframe" => {
+                if let Some(host) = crate::filter::extract_host_lower(&t.url) {
+                    if !owned_hosts.contains(&host) && !unowned_iframe_hosts.contains(&host) {
+                        unowned_iframe_hosts.push(host);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let unowned_non_sw_renderers = processes
+        .iter()
+        .filter(|p| {
+            p.role == ProcessRole::Renderer
+                && !pid_owners.contains_key(&p.pid)
+                && !sw_pids.contains(&p.pid)
+                && p.name != "Extension Process"
+        })
+        .count();
+
+    for proc in processes.iter_mut() {
+        if proc.role != ProcessRole::Renderer {
+            continue;
+        }
+        if let Some(owners) = pid_owners.get(&proc.pid) {
+            if !owners.is_empty() {
+                let all_devtools = owners.iter().all(|(_, _, is_dt)| *is_dt);
+                if all_devtools {
+                    proc.name = "DevTools Process".to_string();
+                    proc.detail = "Built-in Chromium DevTools Inspector".to_string();
+                    continue;
+                }
+                let mut hosts: Vec<String> = Vec::new();
+                for (_, host, is_dt) in owners {
+                    if !*is_dt && !host.is_empty() && !hosts.contains(host) {
+                        hosts.push(host.clone());
+                    }
+                }
+                if hosts.is_empty() {
+                    proc.name = "Renderer · Loading…".to_string();
+                    proc.detail = "Web Content (Blink / V8)".to_string();
+                } else if hosts.len() == 1 {
+                    proc.name = format!("Renderer · {}", hosts[0]);
+                    if owners.len() > 1 {
+                        proc.detail = format!(
+                            "Web Content · {} views sharing site process",
+                            owners.len()
+                        );
+                    } else if sw_pids.contains(&proc.pid) {
+                        proc.detail =
+                            format!("Web Content + Service Worker · {}", hosts[0]);
+                    } else {
+                        proc.detail = format!("Web Content · {} (Blink / V8)", hosts[0]);
+                    }
+                } else {
+                    proc.name = format!("Renderer · {} (+{})", hosts[0], hosts.len() - 1);
+                    proc.detail = format!("Shared Renderer · {}", hosts.join(", "));
+                }
+                continue;
+            }
+        }
+
+        if proc.name == "Extension Process" {
+            if sw_ext_names.len() == 1 {
+                proc.name = format!("Extension · {}", sw_ext_names[0]);
+                proc.detail = "Sandboxed Chrome Extension".to_string();
+            } else if !sw_ext_names.is_empty() {
+                proc.detail = format!("Extensions · {}", sw_ext_names.join(", "));
+            }
+            continue;
+        }
+
+        if sw_pids.contains(&proc.pid) {
+            if sw_hosts.len() == 1 && sw_ext_names.is_empty() {
+                proc.name = format!("Service Worker · {}", sw_hosts[0]);
+                proc.detail = "Background Service Worker (Blink / V8)".to_string();
+            } else if sw_ext_names.len() == 1 && sw_hosts.is_empty() {
+                proc.name = format!("Extension · {}", sw_ext_names[0]);
+                proc.detail = "Extension Service Worker".to_string();
+            } else {
+                proc.name = "Service Worker Process".to_string();
+                let mut all_labels = sw_hosts.clone();
+                all_labels.extend(sw_ext_names.iter().cloned());
+                if !all_labels.is_empty() {
+                    proc.detail = format!("Active Service Workers · {}", all_labels.join(", "));
+                } else {
+                    proc.detail = "Background Service Worker (Blink / V8)".to_string();
+                }
+            }
+            continue;
+        }
+
+        if !unowned_iframe_hosts.is_empty() {
+            if unowned_non_sw_renderers == 1 && unowned_iframe_hosts.len() == 1 {
+                proc.name = format!("Renderer · {} (Subframe)", unowned_iframe_hosts[0]);
+                proc.detail = "Cross-Origin Subframe (OOPIF)".to_string();
+            } else {
+                proc.name = "Background Renderer".to_string();
+                proc.detail = format!("Subframes / Unassigned · {}", unowned_iframe_hosts.join(", "));
+            }
+        } else {
+            proc.name = "Background Renderer (Unassigned)".to_string();
+            proc.detail = "Idle, Speculative, or Detached Renderer".to_string();
+        }
+    }
+}
+
 /// Captures a 100% real snapshot of all OS processes in Ixo's process tree and all live
 /// Chromium CDP targets (pages, subframes, workers, service workers).
 pub fn snapshot_task_manager(cdp_port: u16) -> TaskManagerSnapshot {
     let (cdp_targets, cdp_roles) = crate::engine::cdp_mem::fetch_task_manager_cdp(cdp_port);
-    let (processes, total_mem_bytes, total_cpu_percent) = snapshot_os_processes(&cdp_roles);
+    let (mut processes, total_mem_bytes, total_cpu_percent, sw_pids) =
+        snapshot_os_processes(&cdp_roles);
+    let pid_owners = crate::engine::pid_owners_snapshot();
+    let tab_pids: std::collections::HashMap<u64, u32> = crate::engine::renderer_pid_snapshot()
+        .into_iter()
+        .map(|(tid, (pid, _))| (tid, pid))
+        .collect();
+    let ext_names_by_id: std::collections::HashMap<String, String> =
+        crate::browser::extensions::ExtensionStore::snapshot()
+            .into_iter()
+            .map(|e| (e.id, e.name))
+            .collect();
+    enrich_renderer_process_labels(
+        &mut processes,
+        &pid_owners,
+        &cdp_targets,
+        &sw_pids,
+        &ext_names_by_id,
+    );
     TaskManagerSnapshot {
         processes,
         cdp_targets,
+        tab_pids,
         total_mem_bytes,
         total_cpu_percent,
         captured_at: std::time::Instant::now(),
@@ -1488,14 +1733,13 @@ pub fn renderer_process_limit(eco: bool, max_active_tabs: usize, total_ram_mb: O
 
 /// V8 old-space cap (`--max-old-space-size`, MiB) per V8 isolate in renderer processes.
 ///
-/// Kept comfortably above the old 256/320 MB floor so heavy web apps (WhatsApp Web, Figma,
-/// Google Docs) do not OOM-crash, while tightening the upper ceiling from 1024 MB to 640 MB
-/// so V8 triggers mark-compact GC much earlier instead of letting runaway SPAs grow near 1 GB.
+/// Normal Mode stays at 640 MB on >=12 GB systems so heavy web apps (WhatsApp Web, Figma,
+/// Google Docs, Canva) never GC-stutter or OOM, while Eco Mode tightens to 320 / 384 MB.
 pub fn renderer_js_heap_limit_mb(eco: bool, total_ram_mb: Option<u64>) -> u32 {
     match (eco, total_ram_mb) {
         (_, None) => 512,
         (true, Some(ram)) if ram < 6 * 1024 => 320,
-        (true, Some(_)) => 448,
+        (true, Some(_)) => 384,
         (false, Some(ram)) if ram < 6 * 1024 => 448,
         (false, Some(ram)) if ram < 12 * 1024 => 512,
         (false, Some(_)) => 640,
@@ -1518,11 +1762,40 @@ pub fn renderer_semi_space_limit_mb(eco: bool) -> u32 {
 /// HiDPI displays against keeping the GPU process lean on Compatibility/OSR setups.
 pub fn gpu_memory_budget_mb(eco: bool, total_ram_mb: Option<u64>) -> u32 {
     match (eco, total_ram_mb) {
-        (true, _) => 96,
-        (false, None) => 160,
-        (false, Some(ram)) if ram < 6 * 1024 => 128,
-        (false, Some(ram)) if ram < 12 * 1024 => 192,
-        (false, Some(_)) => 256,
+        (true, _) => 64,
+        (false, None) => 128,
+        (false, Some(ram)) if ram < 6 * 1024 => 96,
+        (false, Some(ram)) if ram < 12 * 1024 => 128,
+        (false, Some(_)) => 192,
+    }
+}
+
+/// Caps Chromium's discardable GPU texture/glyph cache (`--force-gpu-mem-discardable-limit-mb`)
+/// so GPU shared memory stops ratcheting upward indefinitely across tab switches.
+pub fn gpu_discardable_limit_mb(eco: bool, total_ram_mb: Option<u64>) -> u32 {
+    match (eco, total_ram_mb) {
+        (true, _) => 48,
+        (false, Some(ram)) if ram >= 12 * 1024 => 96,
+        (false, _) => 64,
+    }
+}
+
+/// Caps Skia's GPU/CPU resource cache (`--skia-resource-cache-limit-mb`).
+pub fn skia_resource_cache_limit_mb(eco: bool) -> u32 {
+    if eco {
+        32
+    } else {
+        64
+    }
+}
+
+/// Caps Blink's decoded image bitmap cache (`--max-decoded-image-size-mb`) so image-heavy
+/// chat apps, feeds, and manga/media pages drop off-screen decoded bitmaps promptly.
+pub fn decoded_image_cache_limit_mb(eco: bool) -> u32 {
+    if eco {
+        32
+    } else {
+        64
     }
 }
 
@@ -1547,7 +1820,7 @@ mod heap_limit_tests {
         assert_eq!(renderer_js_heap_limit_mb(false, Some(8 * 1024)), 512);
         assert_eq!(renderer_js_heap_limit_mb(false, Some(16 * 1024)), 640);
         assert_eq!(renderer_js_heap_limit_mb(true, Some(4 * 1024)), 320);
-        assert_eq!(renderer_js_heap_limit_mb(true, Some(16 * 1024)), 448);
+        assert_eq!(renderer_js_heap_limit_mb(true, Some(16 * 1024)), 384);
         assert_eq!(renderer_js_heap_limit_mb(false, None), 512);
         assert_eq!(renderer_semi_space_limit_mb(false), 8);
         assert_eq!(renderer_semi_space_limit_mb(true), 4);
@@ -1555,12 +1828,101 @@ mod heap_limit_tests {
     }
 
     #[test]
-    fn gpu_budget_scales_with_ram_and_eco() {
-        assert_eq!(gpu_memory_budget_mb(true, Some(32 * 1024)), 96);
-        assert_eq!(gpu_memory_budget_mb(false, Some(4 * 1024)), 128);
-        assert_eq!(gpu_memory_budget_mb(false, Some(8 * 1024)), 192);
-        assert_eq!(gpu_memory_budget_mb(false, Some(16 * 1024)), 256);
-        assert_eq!(gpu_memory_budget_mb(false, None), 160);
+    fn gpu_and_cache_budgets_scale_with_ram_and_eco() {
+        assert_eq!(gpu_memory_budget_mb(true, Some(32 * 1024)), 64);
+        assert_eq!(gpu_memory_budget_mb(false, Some(4 * 1024)), 96);
+        assert_eq!(gpu_memory_budget_mb(false, Some(8 * 1024)), 128);
+        assert_eq!(gpu_memory_budget_mb(false, Some(16 * 1024)), 192);
+        assert_eq!(gpu_memory_budget_mb(false, None), 128);
+
+        assert_eq!(gpu_discardable_limit_mb(true, Some(16 * 1024)), 48);
+        assert_eq!(gpu_discardable_limit_mb(false, Some(8 * 1024)), 64);
+        assert_eq!(gpu_discardable_limit_mb(false, Some(16 * 1024)), 96);
+        assert_eq!(gpu_discardable_limit_mb(false, None), 64);
+
+        assert_eq!(skia_resource_cache_limit_mb(true), 32);
+        assert_eq!(skia_resource_cache_limit_mb(false), 64);
+        assert_eq!(decoded_image_cache_limit_mb(true), 32);
+        assert_eq!(decoded_image_cache_limit_mb(false), 64);
+    }
+
+    #[test]
+    fn renderer_process_label_enrichment_identifies_tabs_devtools_sws_and_subframes() {
+        use std::collections::{HashMap, HashSet};
+
+        let mut procs = vec![
+            OsProcessInfo {
+                pid: 1001,
+                ppid: 1000,
+                role: ProcessRole::Renderer,
+                name: "Renderer Process".into(),
+                detail: "Web Content (Blink / V8)".into(),
+                mem_bytes: 300_000_000,
+                cpu_percent: 1.0,
+                can_kill: true,
+            },
+            OsProcessInfo {
+                pid: 1002,
+                ppid: 1000,
+                role: ProcessRole::Renderer,
+                name: "Renderer Process".into(),
+                detail: "Web Content (Blink / V8)".into(),
+                mem_bytes: 120_000_000,
+                cpu_percent: 0.2,
+                can_kill: true,
+            },
+            OsProcessInfo {
+                pid: 1003,
+                ppid: 1000,
+                role: ProcessRole::Renderer,
+                name: "Renderer Process".into(),
+                detail: "Web Content (Blink / V8)".into(),
+                mem_bytes: 80_000_000,
+                cpu_percent: 0.0,
+                can_kill: true,
+            },
+            OsProcessInfo {
+                pid: 1004,
+                ppid: 1000,
+                role: ProcessRole::Renderer,
+                name: "Renderer Process".into(),
+                detail: "Web Content (Blink / V8)".into(),
+                mem_bytes: 40_000_000,
+                cpu_percent: 0.0,
+                can_kill: true,
+            },
+        ];
+
+        let mut owners: HashMap<u32, Vec<(u64, String, bool)>> = HashMap::new();
+        owners.insert(1001, vec![(1, "web.whatsapp.com".into(), false)]);
+        owners.insert(1003, vec![(99, "devtools".into(), true)]);
+
+        let targets = vec![
+            crate::engine::cdp_mem::CdpTargetInfo {
+                id: "sw1".into(),
+                kind: "service_worker".into(),
+                title: String::new(),
+                url: "https://web.whatsapp.com/sw.js".into(),
+                parent_id: None,
+                js_heap_bytes: 0,
+            },
+            crate::engine::cdp_mem::CdpTargetInfo {
+                id: "if1".into(),
+                kind: "iframe".into(),
+                title: String::new(),
+                url: "https://accounts.google.com/rotate".into(),
+                parent_id: None,
+                js_heap_bytes: 0,
+            },
+        ];
+        let mut sw_pids = HashSet::new();
+        sw_pids.insert(1002);
+
+        enrich_renderer_process_labels(&mut procs, &owners, &targets, &sw_pids, &HashMap::new());
+        assert_eq!(procs[0].name, "Renderer · web.whatsapp.com");
+        assert_eq!(procs[1].name, "Service Worker · web.whatsapp.com");
+        assert_eq!(procs[2].name, "DevTools Process");
+        assert_eq!(procs[3].name, "Renderer · accounts.google.com (Subframe)");
     }
 }
 

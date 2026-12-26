@@ -402,7 +402,7 @@ fn encode_edge_rgb(edge_rgb: [f32; 3], is_srgb: bool, slide_px: f32) -> [f32; 4]
 }
 
 #[cfg(target_os = "linux")]
-const DMABUF_RING_MAX_SLOTS: usize = 6;
+const DMABUF_RING_MAX_SLOTS: usize = 4;
 
 #[cfg(target_os = "linux")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -438,6 +438,36 @@ fn dmabuf_key_for(accel: &AcceleratedFrame, format: wgpu::TextureFormat) -> Opti
 static PENDING_GPU_EVICTIONS: std::sync::OnceLock<std::sync::Mutex<Vec<u64>>> =
     std::sync::OnceLock::new();
 static OPEN_WINDOW_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+static HOVER_SUPPRESS_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+static HOVER_SUPPRESS_UNTIL_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+#[inline]
+fn hover_clock_ms() -> u64 {
+    HOVER_SUPPRESS_EPOCH
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
+}
+
+/// Briefly suppresses synthetic hover `CursorMoved` events during abrupt viewport geometry
+/// shifts (e.g., entering/exiting HTML5 fullscreen when the topbar & sidebar hide/show),
+/// preventing stale tooltips (like YouTube's seek-bar preview) from firing at old coords.
+pub fn suppress_hover_briefly(duration_ms: u64) {
+    let until = hover_clock_ms().saturating_add(duration_ms);
+    HOVER_SUPPRESS_UNTIL_MS.fetch_max(until, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[inline]
+fn clear_hover_suppression() {
+    HOVER_SUPPRESS_UNTIL_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[inline]
+fn is_hover_suppressed() -> bool {
+    let until = HOVER_SUPPRESS_UNTIL_MS.load(std::sync::atomic::Ordering::Relaxed);
+    until != 0 && hover_clock_ms() < until
+}
 
 /// Updates the active open-window count so `CefGpuPipeline`'s LRU texture cap scales cleanly
 /// with visible panes across multiple windows (strictly 3 textures when 1 window is open).
@@ -2215,6 +2245,12 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                 } else if let Some(pos) = cursor.position_in(bounds) {
                     let x = pos.x.round() as i32;
                     let y = pos.y.round() as i32;
+                    if is_hover_suppressed() {
+                        state.cursor_in = false;
+                        state.last_pos = (x, y);
+                        state.last_sent_pos = (-1, -1);
+                        return None;
+                    }
                     let skip = if state.cursor_in && state.last_sent_pos == (x, y) {
                         true
                     } else if state.cursor_in {
@@ -2290,6 +2326,7 @@ impl<Message: 'static> Program<Message> for CefViewport<Message> {
                 }
             }
             Event::Mouse(mouse::Event::ButtonPressed(btn)) => {
+                clear_hover_suppression();
                 if let Some(pos) = cursor.position_in(bounds) {
                     state.clear_scroll_state();
                     let x = pos.x.round() as i32;
@@ -3495,8 +3532,8 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn test_dmabuf_ring_cap_is_six() {
-        assert_eq!(DMABUF_RING_MAX_SLOTS, 6);
+    fn test_dmabuf_ring_cap_is_four() {
+        assert_eq!(DMABUF_RING_MAX_SLOTS, 4);
     }
 
     #[test]
@@ -3538,5 +3575,15 @@ mod tests {
             height: 100,
         };
         assert_eq!(compute_popup_physical_rect(&clip, (500.0, 400.0), empty), None);
+    }
+
+    #[test]
+    fn test_fullscreen_hover_suppression_window_and_clear() {
+        clear_hover_suppression();
+        assert!(!is_hover_suppressed());
+        suppress_hover_briefly(500);
+        assert!(is_hover_suppressed());
+        clear_hover_suppression();
+        assert!(!is_hover_suppressed());
     }
 }

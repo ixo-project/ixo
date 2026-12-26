@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 
@@ -10,7 +10,8 @@ const POLL_INTERVAL: Duration = Duration::from_secs(15);
 const IO_TIMEOUT: Duration = Duration::from_millis(1500);
 const FAST_IO_TIMEOUT: Duration = Duration::from_millis(400);
 const GC_IO_TIMEOUT: Duration = Duration::from_millis(2500);
-const MAX_GC_TARGETS_PER_RECLAIM: usize = 16;
+const MAX_GC_TARGETS_PER_RECLAIM: usize = 24;
+const MAX_AUTO_ATTACH_WORKERS_PER_PAGE: usize = 12;
 const MAX_FRAME_BYTES: u64 = 1 << 20;
 const MAX_MESSAGES_PER_CALL: usize = 24;
 
@@ -54,6 +55,14 @@ const HIDDEN_POLL_EVERY: u32 = 4;
 /// Defaults to `false` so idle browsing never attaches CDP sessions to background tabs.
 pub fn set_task_manager_open(open: bool) {
     TASK_MANAGER_OPEN.store(open, std::sync::atomic::Ordering::Release);
+    if !open {
+        if let Some(map) = HEAP_BY_URL.get() {
+            if let Ok(mut guard) = map.lock() {
+                guard.clear();
+                guard.shrink_to_fit();
+            }
+        }
+    }
 }
 
 #[inline]
@@ -536,6 +545,60 @@ fn call_with_params(
     Err(io::ErrorKind::TimedOut.into())
 }
 
+fn call_with_params_collecting(
+    stream: &mut TcpStream,
+    id: u32,
+    method: &str,
+    params_json: &str,
+    session_id: Option<&str>,
+    events: &mut Vec<serde_json::Value>,
+) -> io::Result<serde_json::Value> {
+    let payload = match session_id {
+        Some(sid) => format!(
+            "{{\"id\":{id},\"sessionId\":{},\"method\":\"{method}\",\"params\":{params_json}}}",
+            serde_json::to_string(sid).unwrap_or_else(|_| "\"\"".to_string())
+        ),
+        None => format!("{{\"id\":{id},\"method\":\"{method}\",\"params\":{params_json}}}"),
+    };
+    ws_send(stream, &payload)?;
+    for _ in 0..(MAX_MESSAGES_PER_CALL * 3) {
+        let text = ws_recv(stream)?;
+        let value: serde_json::Value =
+            serde_json::from_str(&text).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        if value.get("id").and_then(|v| v.as_u64()) == Some(u64::from(id)) {
+            return Ok(value);
+        }
+        if value.get("method").is_some() {
+            events.push(value);
+        }
+    }
+    Err(io::ErrorKind::TimedOut.into())
+}
+
+fn drain_ws_events(
+    stream: &mut TcpStream,
+    events: &mut Vec<serde_json::Value>,
+    total_window: Duration,
+    quiet_gap: Duration,
+) {
+    let prev_timeout = stream.read_timeout().ok().flatten();
+    let deadline = Instant::now() + total_window;
+    let _ = stream.set_read_timeout(Some(quiet_gap));
+    while Instant::now() < deadline {
+        match ws_recv(stream) {
+            Ok(text) => {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
+                    if val.get("method").is_some() {
+                        events.push(val);
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let _ = stream.set_read_timeout(prev_timeout);
+}
+
 fn memory_pressure_params(critical: bool) -> &'static str {
     if critical {
         "{\"level\":\"critical\"}"
@@ -544,14 +607,98 @@ fn memory_pressure_params(critical: bool) -> &'static str {
     }
 }
 
+/// Syncs one persisted site permission into Chromium's profile-wide `HostContentSettingsMap`
+/// over the browser-level CDP connection (zero per-tab `DevToolsAgentHost` session needed).
+pub fn set_browser_permission(
+    port: u16,
+    site_host: &str,
+    kind: crate::storage::SitePermissionKind,
+    state: crate::storage::PermissionState,
+) -> bool {
+    use crate::storage::{PermissionState, SitePermissionKind};
+    if !transport_available(port) || site_host.trim().is_empty() {
+        return false;
+    }
+    let mut origins = vec![format!("https://{site_host}")];
+    if site_host == "localhost" || site_host == "127.0.0.1" {
+        origins.push(format!("http://{site_host}"));
+    }
+    let setting = match state {
+        PermissionState::Allow => "granted",
+        PermissionState::Block => "denied",
+        PermissionState::Ask => "prompt",
+    };
+    let w3c_names: &[&str] = match kind {
+        SitePermissionKind::Notifications => &["notifications"],
+        SitePermissionKind::Microphone => &["microphone"],
+        SitePermissionKind::Camera => &["camera"],
+        SitePermissionKind::Location => &["geolocation"],
+        SitePermissionKind::Clipboard => &["clipboard-read", "clipboard-write"],
+        SitePermissionKind::ScreenShare => return false,
+    };
+    let mut any_ok = false;
+    for origin in &origins {
+        for name in w3c_names {
+            let params = serde_json::json!({
+                "origin": origin,
+                "permission": { "name": name },
+                "setting": setting,
+            })
+            .to_string();
+            if browser_call(port, "Browser.setPermission", &params, FAST_IO_TIMEOUT).is_ok() {
+                any_ok = true;
+            }
+        }
+    }
+    any_ok
+}
+
+/// One-shot startup sync of all non-default saved site permissions into Chromium's
+/// `HostContentSettingsMap` via browser-level CDP. Runs off the UI thread with bounded
+/// retries while Chromium finishes initializing its DevTools pipe/port.
+pub fn sync_all_saved_permissions(port: u16) {
+    use crate::storage::{PermissionState, SitePrefsStore};
+    if !transport_available(port) {
+        return;
+    }
+    let store = SitePrefsStore::load();
+    let entries: Vec<(String, crate::storage::SitePermissionKind, PermissionState)> = store
+        .sites
+        .iter()
+        .flat_map(|(host, pref)| {
+            pref.permissions.iter().filter_map(move |(&kind, &state)| {
+                (state != PermissionState::Ask).then(|| (host.clone(), kind, state))
+            })
+        })
+        .collect();
+    if entries.is_empty() {
+        return;
+    }
+    // Wait briefly for CDP transport readiness right after CEF startup.
+    let mut ready = false;
+    for _ in 0..8 {
+        if browser_call(port, "Browser.getVersion", "{}", FAST_IO_TIMEOUT).is_ok() {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    if !ready {
+        return;
+    }
+    for (host, kind, state) in entries {
+        set_browser_permission(port, &host, kind, state);
+    }
+}
+
 /// Selects and orders CDP targets eligible for safe `HeapProfiler.collectGarbage`:
 /// 1. Background `page` targets (non-excluded http/https)
-/// 2. `worker`, `shared_worker`, `service_worker`, and `iframe` targets (including `blob:` and
-///    `chrome-extension:` workers such as WhatsApp Web's DedicatedWorkers and extension SWs)
+/// 2. `worker`, `shared_worker`, `service_worker`, and `iframe` targets (including empty-URL
+///    and `blob:` DedicatedWorkers such as WhatsApp Web's 10+ workers, plus `chrome-extension:` SWs)
 /// 3. Foreground `page` targets (only when `include_foreground_gc` is true)
 fn select_reclaim_gc_targets<'a>(
     targets: &'a [serde_json::Value],
-    excluded: &std::collections::HashSet<String>,
+    excluded: &HashSet<String>,
     include_foreground_gc: bool,
 ) -> Vec<&'a serde_json::Value> {
     let mut bg_pages = Vec::new();
@@ -561,10 +708,7 @@ fn select_reclaim_gc_targets<'a>(
     for target in targets {
         let kind = target.get("type").and_then(|v| v.as_str()).unwrap_or("");
         let url = target.get("url").and_then(|v| v.as_str()).unwrap_or("");
-        if url.is_empty()
-            || url.starts_with("devtools://")
-            || url.contains("chrome-devtools-frontend")
-        {
+        if url.starts_with("devtools://") || url.contains("chrome-devtools-frontend") {
             continue;
         }
         match kind {
@@ -580,7 +724,20 @@ fn select_reclaim_gc_targets<'a>(
                     bg_pages.push(target);
                 }
             }
-            "worker" | "shared_worker" | "service_worker" => {
+            "worker" => {
+                // Chromium 158 frequently reports DedicatedWorkers (`type: "worker"`, e.g.
+                // WhatsApp Web's blob/module workers and GitHub workers) with an empty `url`.
+                if url.is_empty()
+                    || url.starts_with("http://")
+                    || url.starts_with("https://")
+                    || url.starts_with("blob:http://")
+                    || url.starts_with("blob:https://")
+                    || url.starts_with("chrome-extension://")
+                {
+                    workers_and_frames.push(target);
+                }
+            }
+            "shared_worker" | "service_worker" => {
                 if url.starts_with("http://")
                     || url.starts_with("https://")
                     || url.starts_with("blob:http://")
@@ -616,9 +773,170 @@ fn select_reclaim_gc_targets<'a>(
     ordered
 }
 
+/// Discovers child `DedicatedWorker`s attached to `page_target` via `Target.setAutoAttach`
+/// and triggers safe `HeapProfiler.collectGarbage` on any worker not already GC'd at the
+/// browser target level.
+fn gc_page_dedicated_workers(
+    port: u16,
+    page_target: &serde_json::Value,
+    already_gced_ids: &mut HashSet<String>,
+) {
+    let extract_worker = |ev: &serde_json::Value| -> Option<(String, String)> {
+        if ev.get("method").and_then(|v| v.as_str()) != Some("Target.attachedToTarget") {
+            return None;
+        }
+        let params = ev.get("params")?;
+        let sid = params.get("sessionId").and_then(|v| v.as_str())?;
+        let info = params.get("targetInfo")?;
+        let kind = info.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if kind != "worker" {
+            return None;
+        }
+        let tid = info
+            .get("targetId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        Some((tid, sid.to_string()))
+    };
+
+    if pipe_on() {
+        let Some(page_id) = page_target.get("id").and_then(|v| v.as_str()) else {
+            return;
+        };
+        let _ = super::cdp_pipe::with_session_events(page_id, IO_TIMEOUT, |session, rx| {
+            let _ = super::cdp_pipe::call(
+                "Target.setAutoAttach",
+                serde_json::json!({
+                    "autoAttach": true,
+                    "waitForDebuggerOnStart": false,
+                    "flatten": true
+                }),
+                Some(session),
+                FAST_IO_TIMEOUT,
+            )?;
+            let mut workers = Vec::new();
+            let deadline = Instant::now() + Duration::from_millis(120);
+            while Instant::now() < deadline && workers.len() < MAX_AUTO_ATTACH_WORKERS_PER_PAGE {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                match rx.recv_timeout(rem.min(Duration::from_millis(40))) {
+                    Ok(ev) => {
+                        if let Some(pair) = extract_worker(&ev) {
+                            workers.push(pair);
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            for (tid, worker_sid) in &workers {
+                if tid.is_empty() || already_gced_ids.insert(tid.clone()) {
+                    let _ = super::cdp_pipe::call(
+                        "HeapProfiler.collectGarbage",
+                        serde_json::json!({}),
+                        Some(worker_sid.as_str()),
+                        GC_IO_TIMEOUT,
+                    );
+                }
+                let _ = super::cdp_pipe::call(
+                    "Target.detachFromTarget",
+                    serde_json::json!({ "sessionId": worker_sid }),
+                    Some(session),
+                    FAST_IO_TIMEOUT,
+                );
+            }
+            let _ = super::cdp_pipe::call(
+                "Target.setAutoAttach",
+                serde_json::json!({
+                    "autoAttach": false,
+                    "waitForDebuggerOnStart": false,
+                    "flatten": true
+                }),
+                Some(session),
+                FAST_IO_TIMEOUT,
+            );
+            Ok(())
+        });
+        return;
+    }
+
+    let Some(ws_path) = page_target
+        .get("webSocketDebuggerUrl")
+        .and_then(|v| v.as_str())
+        .and_then(ws_path_from_url)
+    else {
+        return;
+    };
+    let Ok(mut stream) = ws_open_with_timeout(port, ws_path, IO_TIMEOUT) else {
+        return;
+    };
+    let mut events = Vec::new();
+    let mut next_id = 1u32;
+    if call_with_params_collecting(
+        &mut stream,
+        next_id,
+        "Target.setAutoAttach",
+        "{\"autoAttach\":true,\"waitForDebuggerOnStart\":false,\"flatten\":true}",
+        None,
+        &mut events,
+    )
+    .is_err()
+    {
+        return;
+    }
+    next_id += 1;
+    drain_ws_events(
+        &mut stream,
+        &mut events,
+        Duration::from_millis(120),
+        Duration::from_millis(40),
+    );
+    let mut workers = Vec::new();
+    for ev in &events {
+        if let Some(pair) = extract_worker(ev) {
+            workers.push(pair);
+            if workers.len() >= MAX_AUTO_ATTACH_WORKERS_PER_PAGE {
+                break;
+            }
+        }
+    }
+    let mut ignored = Vec::new();
+    for (tid, worker_sid) in &workers {
+        if tid.is_empty() || already_gced_ids.insert(tid.clone()) {
+            let _ = call_with_params_collecting(
+                &mut stream,
+                next_id,
+                "HeapProfiler.collectGarbage",
+                "{}",
+                Some(worker_sid.as_str()),
+                &mut ignored,
+            );
+            next_id += 1;
+        }
+        let detach_params = serde_json::json!({ "sessionId": worker_sid }).to_string();
+        let _ = call_with_params_collecting(
+            &mut stream,
+            next_id,
+            "Target.detachFromTarget",
+            &detach_params,
+            None,
+            &mut ignored,
+        );
+        next_id += 1;
+    }
+    let _ = call_with_params_collecting(
+        &mut stream,
+        next_id,
+        "Target.setAutoAttach",
+        "{\"autoAttach\":false,\"waitForDebuggerOnStart\":false,\"flatten\":true}",
+        None,
+        &mut ignored,
+    );
+}
+
 /// Triggers Chromium's non-destructive `moderate` or `critical` memory pressure signal across
 /// the browser, GPU, and renderer processes, plus safe V8 garbage collection
-/// (`HeapProfiler.collectGarbage`) on live pages, iframes, DedicatedWorkers, and ServiceWorkers.
+/// (`HeapProfiler.collectGarbage`) on live pages, iframes, DedicatedWorkers (both top-level
+/// and page-attached via `Target.setAutoAttach`), and ServiceWorkers.
 /// NEVER uses `Memory.forciblyPurgeJavaScriptMemory` (which destroys `WindowProxy` / JS
 /// execution contexts and breaks click handlers & WebSockets).
 pub fn reclaim_browser_memory(
@@ -640,19 +958,297 @@ pub fn reclaim_browser_memory(
     let Ok(targets) = list_targets(port, IO_TIMEOUT) else {
         return;
     };
-    let excluded: std::collections::HashSet<String> = exclude_urls
+    let excluded: HashSet<String> = exclude_urls
         .iter()
         .map(|u| normalize_target_url(u))
         .collect();
 
-    for target in select_reclaim_gc_targets(&targets, &excluded, include_foreground_gc) {
+    let selected = select_reclaim_gc_targets(&targets, &excluded, include_foreground_gc);
+    let mut gced_ids: HashSet<String> = HashSet::new();
+    let mut selected_pages: Vec<&serde_json::Value> = Vec::new();
+    for target in selected {
+        if let Some(id) = target.get("id").and_then(|v| v.as_str()) {
+            gced_ids.insert(id.to_string());
+        }
         let _ = target_calls(
             port,
             target,
             &[("HeapProfiler.collectGarbage", "{}")],
             GC_IO_TIMEOUT,
         );
+        if target.get("type").and_then(|v| v.as_str()) == Some("page") {
+            selected_pages.push(target);
+        }
     }
+    for page in selected_pages {
+        gc_page_dedicated_workers(port, page, &mut gced_ids);
+    }
+}
+
+/// Returns `true` when `host` matches (or is a subdomain of) any protected host in `keep_hosts`.
+pub(crate) fn is_host_protected_for_worker(host: &str, keep_hosts: &HashSet<String>) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    if h.is_empty() {
+        return true;
+    }
+    keep_hosts.iter().any(|k| {
+        let kl = k.trim().to_ascii_lowercase();
+        !kl.is_empty() && (h == kl || h.ends_with(&format!(".{kl}")))
+    })
+}
+
+/// Pure helper: selects running `ServiceWorker.workerVersionUpdated` `versionId`s belonging to
+/// sleeping http/https sites (strictly excluding `chrome-extension://` and every host in
+/// `keep_hosts`).
+pub(crate) fn select_orphan_worker_versions(
+    versions: &[serde_json::Value],
+    keep_hosts: &HashSet<String>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for ver in versions {
+        let running = ver
+            .get("runningStatus")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if running != "running" && running != "starting" {
+            continue;
+        }
+        let script_url = ver
+            .get("scriptURL")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if !(script_url.starts_with("http://") || script_url.starts_with("https://")) {
+            continue;
+        }
+        let Some(host) = crate::filter::extract_host_lower(script_url) else {
+            continue;
+        };
+        if is_host_protected_for_worker(&host, keep_hosts) {
+            continue;
+        }
+        if let Some(vid) = ver.get("versionId").and_then(|v| v.as_str()) {
+            if !vid.is_empty() && seen.insert(vid.to_string()) {
+                out.push(vid.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Pure helper: selects orphaned `shared_worker` target IDs whose http/https host is not in
+/// `keep_hosts` (never touches `chrome-extension://`).
+pub(crate) fn select_orphan_shared_worker_ids(
+    targets: &[serde_json::Value],
+    keep_hosts: &HashSet<String>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for target in targets {
+        if target.get("type").and_then(|v| v.as_str()) != Some("shared_worker") {
+            continue;
+        }
+        let url = target.get("url").and_then(|v| v.as_str()).unwrap_or("");
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            continue;
+        }
+        let Some(host) = crate::filter::extract_host_lower(url) else {
+            continue;
+        };
+        if is_host_protected_for_worker(&host, keep_hosts) {
+            continue;
+        }
+        if let Some(id) = target.get("id").and_then(|v| v.as_str()) {
+            if !id.is_empty() {
+                out.push(id.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn has_orphan_service_worker_target(
+    targets: &[serde_json::Value],
+    keep_hosts: &HashSet<String>,
+) -> bool {
+    targets.iter().any(|target| {
+        if target.get("type").and_then(|v| v.as_str()) != Some("service_worker") {
+            return false;
+        }
+        let url = target.get("url").and_then(|v| v.as_str()).unwrap_or("");
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return false;
+        }
+        crate::filter::extract_host_lower(url)
+            .map(|host| !is_host_protected_for_worker(&host, keep_hosts))
+            .unwrap_or(false)
+    })
+}
+
+/// Stops orphaned `service_worker` (via `ServiceWorker.enable` + `ServiceWorker.stopWorker`)
+/// and `shared_worker` targets belonging strictly to sleeping tabs, freeing heavy renderers
+/// (e.g. YouTube's `165+ MB` media/SW process) that Chromium otherwise keeps alive for 90+ s
+/// after a tab hibernates. Never stops workers for awake tabs across any window, live Web
+/// Panels/Glance, Chrome extensions, `never_hibernate_hosts`, or notification-allowed realtime
+/// chat hosts.
+pub fn stop_sleeping_tab_workers(port: u16, keep_hosts: &HashSet<String>) -> usize {
+    if !transport_available(port) {
+        return 0;
+    }
+    let Ok(targets) = list_targets(port, FAST_IO_TIMEOUT) else {
+        return 0;
+    };
+
+    let mut stopped = 0usize;
+    for sw_id in select_orphan_shared_worker_ids(&targets, keep_hosts) {
+        if close_cdp_target(port, &sw_id).is_ok() {
+            stopped += 1;
+        }
+    }
+
+    if !has_orphan_service_worker_target(&targets, keep_hosts) {
+        return stopped;
+    }
+
+    // `ServiceWorkerHandler` lives on `RenderFrameDevToolsAgentHost` (any live `page` target
+    // in the default StoragePartition) and observes every ServiceWorker across all origins.
+    let Some(host_page) = targets.iter().find(|t| {
+        t.get("type").and_then(|v| v.as_str()) == Some("page")
+            && !t
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .starts_with("devtools://")
+    }) else {
+        return stopped;
+    };
+
+    let collect_versions = |ev: &serde_json::Value, out: &mut Vec<serde_json::Value>| {
+        if ev.get("method").and_then(|v| v.as_str()) == Some("ServiceWorker.workerVersionUpdated") {
+            if let Some(arr) = ev
+                .pointer("/params/versions")
+                .and_then(|v| v.as_array())
+            {
+                out.extend(arr.iter().cloned());
+            }
+        }
+    };
+
+    if pipe_on() {
+        let Some(page_id) = host_page.get("id").and_then(|v| v.as_str()) else {
+            return stopped;
+        };
+        let sw_stopped = super::cdp_pipe::with_session_events(page_id, IO_TIMEOUT, |session, rx| {
+            let _ = super::cdp_pipe::call(
+                "ServiceWorker.enable",
+                serde_json::json!({}),
+                Some(session),
+                FAST_IO_TIMEOUT,
+            )?;
+            let mut versions = Vec::new();
+            let deadline = Instant::now() + Duration::from_millis(280);
+            while Instant::now() < deadline {
+                let wait = if versions.is_empty() {
+                    Duration::from_millis(120)
+                } else {
+                    Duration::from_millis(50)
+                };
+                match rx.recv_timeout(wait) {
+                    Ok(ev) => collect_versions(&ev, &mut versions),
+                    Err(_) => {
+                        if !versions.is_empty() {
+                            break;
+                        }
+                    }
+                }
+            }
+            let to_stop = select_orphan_worker_versions(&versions, keep_hosts);
+            let mut count = 0usize;
+            for vid in to_stop {
+                if super::cdp_pipe::call(
+                    "ServiceWorker.stopWorker",
+                    serde_json::json!({ "versionId": vid }),
+                    Some(session),
+                    FAST_IO_TIMEOUT,
+                )
+                .is_ok()
+                {
+                    count += 1;
+                }
+            }
+            let _ = super::cdp_pipe::call(
+                "ServiceWorker.disable",
+                serde_json::json!({}),
+                Some(session),
+                FAST_IO_TIMEOUT,
+            );
+            Ok(count)
+        })
+        .unwrap_or(0);
+        return stopped + sw_stopped;
+    }
+
+    let Some(ws_path) = host_page
+        .get("webSocketDebuggerUrl")
+        .and_then(|v| v.as_str())
+        .and_then(ws_path_from_url)
+    else {
+        return stopped;
+    };
+    let Ok(mut stream) = ws_open_with_timeout(port, ws_path, IO_TIMEOUT) else {
+        return stopped;
+    };
+    let mut events = Vec::new();
+    let mut next_id = 1u32;
+    if call_with_params_collecting(
+        &mut stream,
+        next_id,
+        "ServiceWorker.enable",
+        "{}",
+        None,
+        &mut events,
+    )
+    .is_err()
+    {
+        return stopped;
+    }
+    next_id += 1;
+    drain_ws_events(
+        &mut stream,
+        &mut events,
+        Duration::from_millis(260),
+        Duration::from_millis(60),
+    );
+    let mut versions = Vec::new();
+    for ev in &events {
+        collect_versions(ev, &mut versions);
+    }
+    let to_stop = select_orphan_worker_versions(&versions, keep_hosts);
+    let mut ignored = Vec::new();
+    for vid in to_stop {
+        let params = serde_json::json!({ "versionId": vid }).to_string();
+        if call_with_params_collecting(
+            &mut stream,
+            next_id,
+            "ServiceWorker.stopWorker",
+            &params,
+            None,
+            &mut ignored,
+        )
+        .is_ok()
+        {
+            stopped += 1;
+        }
+        next_id += 1;
+    }
+    let _ = call_with_params_collecting(
+        &mut stream,
+        next_id,
+        "ServiceWorker.disable",
+        "{}",
+        None,
+        &mut ignored,
+    );
+    stopped
 }
 
 pub fn close_cdp_target(port: u16, target_id: &str) -> Result<(), String> {
@@ -845,24 +1441,80 @@ mod tests {
             json!({ "id": "fg", "type": "page", "url": "https://www.youtube.com/watch?v=1" }),
             json!({ "id": "dt", "type": "page", "url": "devtools://devtools/bundled/inspector.html" }),
             json!({ "id": "w1", "type": "worker", "url": "blob:https://web.whatsapp.com/abc-123" }),
+            json!({ "id": "w_empty", "type": "worker", "url": "" }),
             json!({ "id": "sw1", "type": "service_worker", "url": "chrome-extension://dagcmkpagjlhakfdhnbomgmjdpkdklff/background.js" }),
             json!({ "id": "if1", "type": "iframe", "url": "https://accounts.google.com/frame" }),
             json!({ "id": "bg", "type": "page", "url": "https://web.whatsapp.com/" }),
         ];
-        let mut excluded = std::collections::HashSet::new();
+        let mut excluded = HashSet::new();
         excluded.insert(normalize_target_url("https://www.youtube.com/watch?v=1"));
 
         let bg_only: Vec<&str> = select_reclaim_gc_targets(&targets, &excluded, false)
             .into_iter()
             .filter_map(|t| t.get("id").and_then(|v| v.as_str()))
             .collect();
-        assert_eq!(bg_only, vec!["bg", "w1", "sw1", "if1"]);
+        assert_eq!(bg_only, vec!["bg", "w1", "w_empty", "sw1", "if1"]);
 
         let with_fg: Vec<&str> = select_reclaim_gc_targets(&targets, &excluded, true)
             .into_iter()
             .filter_map(|t| t.get("id").and_then(|v| v.as_str()))
             .collect();
-        assert_eq!(with_fg, vec!["bg", "w1", "sw1", "if1", "fg"]);
+        assert_eq!(with_fg, vec!["bg", "w1", "w_empty", "sw1", "if1", "fg"]);
+    }
+
+    #[test]
+    fn orphan_service_and_shared_worker_selection_respects_keep_hosts_and_extensions() {
+        let mut keep = HashSet::new();
+        keep.insert("web.whatsapp.com".to_string());
+        keep.insert("github.com".to_string());
+
+        let versions = vec![
+            json!({
+                "versionId": "10",
+                "scriptURL": "https://web.whatsapp.com/sw.js",
+                "runningStatus": "running"
+            }),
+            json!({
+                "versionId": "11",
+                "scriptURL": "https://www.youtube.com/sw.js",
+                "runningStatus": "running"
+            }),
+            json!({
+                "versionId": "12",
+                "scriptURL": "https://www.youtube.com/sw-old.js",
+                "runningStatus": "stopped"
+            }),
+            json!({
+                "versionId": "13",
+                "scriptURL": "chrome-extension://abcdef123456/bg.js",
+                "runningStatus": "running"
+            }),
+            json!({
+                "versionId": "14",
+                "scriptURL": "https://docs.google.com/document/sw.js",
+                "runningStatus": "starting"
+            }),
+            json!({
+                "versionId": "15",
+                "scriptURL": "https://gist.github.com/sw.js",
+                "runningStatus": "running"
+            }),
+        ];
+        assert_eq!(
+            select_orphan_worker_versions(&versions, &keep),
+            vec!["11".to_string(), "14".to_string()]
+        );
+
+        let targets = vec![
+            json!({ "id": "sh1", "type": "shared_worker", "url": "https://www.youtube.com/shared.js" }),
+            json!({ "id": "sh2", "type": "shared_worker", "url": "https://web.whatsapp.com/shared.js" }),
+            json!({ "id": "sh3", "type": "shared_worker", "url": "chrome-extension://abc/shared.js" }),
+            json!({ "id": "pg1", "type": "page", "url": "https://www.youtube.com/" }),
+        ];
+        assert_eq!(
+            select_orphan_shared_worker_ids(&targets, &keep),
+            vec!["sh1".to_string()]
+        );
     }
 
     #[test]

@@ -328,6 +328,44 @@ pub fn with_session<T>(
     out
 }
 
+/// Attaches a flat session to a target while routing asynchronous CDP events for that
+/// session to `rx`, runs `f`, then unconditionally unregisters the event sink and detaches.
+pub fn with_session_events<T>(
+    target_id: &str,
+    timeout: Duration,
+    f: impl FnOnce(&str, &mpsc::Receiver<Value>) -> io::Result<T>,
+) -> io::Result<T> {
+    let pipe = PIPE
+        .get()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "CDP pipe not active"))?;
+    let attached = call(
+        "Target.attachToTarget",
+        json!({ "targetId": target_id, "flatten": true }),
+        None,
+        timeout,
+    )?;
+    let session = attached
+        .get("sessionId")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?
+        .to_string();
+    let (tx, rx) = mpsc::channel::<Value>();
+    if let Ok(mut s) = pipe.sessions.lock() {
+        s.insert(session.clone(), tx);
+    }
+    let out = f(&session, &rx);
+    if let Ok(mut s) = pipe.sessions.lock() {
+        s.remove(&session);
+    }
+    let _ = call(
+        "Target.detachFromTarget",
+        json!({ "sessionId": session }),
+        None,
+        timeout,
+    );
+    out
+}
+
 // ---------------------------------------------------------------------------------------------
 // OS pipe creation
 // ---------------------------------------------------------------------------------------------
@@ -685,6 +723,12 @@ fn serve_connection(mut stream: std::net::TcpStream, token: &str) -> io::Result<
     );
     let _ = stream.shutdown(std::net::Shutdown::Both);
     let _ = reader.join();
+    // Evict any in-flight command IDs that never received a reply before DevTools closed.
+    if let (Ok(mut ids), Ok(mut pending)) = (id_map.lock(), pipe.pending.lock()) {
+        for pipe_id in ids.drain().map(|(k, _)| k) {
+            pending.remove(&pipe_id);
+        }
+    }
     Ok(())
 }
 

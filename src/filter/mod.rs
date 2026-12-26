@@ -196,7 +196,7 @@ pub const COSMETIC_AD_HIDE_JS: &str = r#"(function(){
         ytd-rich-section-renderer:has(ytd-statement-banner-renderer),
         ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer,
         ytd-promoted-sparkles-web-renderer, ytd-promoted-video-renderer,
-        ytd-search-pyv-renderer, ytd-banner-promo-renderer, #masthead-ad,
+        ytd-search-pyv-renderer, ytd-banner-promo-renderer,
         .ytp-ad-overlay-container, .ytp-ad-text-overlay {
             display: none !important;
             visibility: hidden !important;
@@ -215,6 +215,139 @@ pub const COSMETIC_AD_HIDE_JS: &str = r#"(function(){
     `;
     (document.head || document.documentElement).appendChild(style);
 })();"#;
+
+/// Local in-memory `200 OK` surrogate returned by CEF `ResourceHandler` instead of
+/// `ERR_BLOCKED_BY_CLIENT` for YouTube anti-adblock bait and ad-telemetry probes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StealthSurrogate {
+    pub mime: &'static str,
+    pub body: &'static [u8],
+}
+
+const SURROGATE_YT_AD_STATUS_JS: &[u8] = b"window.google_ad_status=1;\n";
+const SURROGATE_YT_ADSBYGOOGLE_JS: &[u8] = b"(function(){var a=window.adsbygoogle=window.adsbygoogle||[];a.loaded=true;if(typeof a.push!=='function'){a.push=function(){return 0};}})();\n";
+const SURROGATE_EMPTY_JS: &[u8] = b"/*ok*/\n";
+const SURROGATE_EMPTY_JSON: &[u8] = b"{}";
+const SURROGATE_EMPTY_TEXT: &[u8] = b"";
+/// Minimal valid 1x1 transparent GIF (43 bytes).
+const SURROGATE_PIXEL_GIF: &[u8] = &[
+    0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0xFF, 0xFF, 0xFF, 0x21, 0xF9, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x2C, 0x00, 0x00,
+    0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3B,
+];
+
+fn is_youtube_host(host: &str) -> bool {
+    host == "youtube.com" || host.ends_with(".youtube.com")
+}
+
+/// Returns a local in-memory `200 OK` surrogate for YouTube ad-bait / ad-telemetry requests
+/// when Ixo Shield is active on a YouTube page. Zero network requests leave to ad servers,
+/// zero ads are loaded, and YouTube's anti-adblock scripts never observe `ERR_BLOCKED_BY_CLIENT`.
+pub fn youtube_stealth_surrogate(
+    request_url: &str,
+    page_url: &str,
+    resource_type: &str,
+) -> Option<StealthSurrogate> {
+    if resource_type == "main_frame" || !is_global_shield_enabled() {
+        return None;
+    }
+    if !(request_url.starts_with("https://") || request_url.starts_with("http://")) {
+        return None;
+    }
+    let page_host = extract_host_lower(page_url)?;
+    if !is_youtube_host(&page_host) || !is_shield_enabled_for_host(&page_host) {
+        return None;
+    }
+    let req_host = extract_host_lower(request_url)?;
+    let lower_url = request_url.to_ascii_lowercase();
+    let path_q = lower_url
+        .split_once("://")
+        .and_then(|(_, rest)| rest.find('/').map(|i| &rest[i..]))
+        .unwrap_or("/");
+
+    let is_doubleclick = host_matches_suffix(&req_host, "doubleclick.net");
+    let is_googlesynd = host_matches_suffix(&req_host, "googlesyndication.com");
+    let is_googleads = host_matches_suffix(&req_host, "googleadservices.com")
+        || host_matches_suffix(&req_host, "adservice.google.com");
+
+    if is_doubleclick && path_q.contains("/instream/ad_status.js") {
+        return Some(StealthSurrogate {
+            mime: "application/javascript",
+            body: SURROGATE_YT_AD_STATUS_JS,
+        });
+    }
+    if (is_googlesynd || is_doubleclick) && path_q.contains("adsbygoogle") {
+        return Some(StealthSurrogate {
+            mime: "application/javascript",
+            body: SURROGATE_YT_ADSBYGOOGLE_JS,
+        });
+    }
+    if is_doubleclick && path_q.starts_with("/pagead/id") {
+        return Some(StealthSurrogate {
+            mime: "application/json",
+            body: SURROGATE_EMPTY_JSON,
+        });
+    }
+    if is_doubleclick || is_googlesynd || is_googleads {
+        return match resource_type {
+            "script" => Some(StealthSurrogate {
+                mime: "application/javascript",
+                body: SURROGATE_EMPTY_JS,
+            }),
+            "image" => Some(StealthSurrogate {
+                mime: "image/gif",
+                body: SURROGATE_PIXEL_GIF,
+            }),
+            "xmlhttprequest" => Some(StealthSurrogate {
+                mime: "application/json",
+                body: SURROGATE_EMPTY_JSON,
+            }),
+            _ => Some(StealthSurrogate {
+                mime: "text/plain",
+                body: SURROGATE_EMPTY_TEXT,
+            }),
+        };
+    }
+
+    if is_youtube_host(&req_host) {
+        let is_yt_ad_endpoint = path_q.starts_with("/pagead/")
+            || path_q.starts_with("/api/stats/ads")
+            || path_q.starts_with("/ptracking")
+            || path_q.starts_with("/get_midroll_info")
+            || path_q.starts_with("/pcs/activeview")
+            || path_q.starts_with("/youtubei/v1/ad_break")
+            || path_q.contains("/ad_break");
+        if is_yt_ad_endpoint {
+            if resource_type == "image" {
+                return Some(StealthSurrogate {
+                    mime: "image/gif",
+                    body: SURROGATE_PIXEL_GIF,
+                });
+            }
+            if resource_type == "script" {
+                return Some(StealthSurrogate {
+                    mime: "application/javascript",
+                    body: SURROGATE_EMPTY_JS,
+                });
+            }
+            if path_q.starts_with("/get_midroll_info")
+                || path_q.contains("/ad_break")
+                || resource_type == "xmlhttprequest"
+            {
+                return Some(StealthSurrogate {
+                    mime: "application/json",
+                    body: SURROGATE_EMPTY_JSON,
+                });
+            }
+            return Some(StealthSurrogate {
+                mime: "text/plain",
+                body: SURROGATE_EMPTY_TEXT,
+            });
+        }
+    }
+
+    None
+}
 
 const STRICT_THIRD_PARTY_DOMAINS: &[&str] = &[
     "connect.facebook.net",
@@ -914,5 +1047,79 @@ mod tests {
         assert!(hit5);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn youtube_stealth_surrogate_handles_baits_without_blocking_video_or_non_yt() {
+        let yt = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+
+        let ad_status = youtube_stealth_surrogate(
+            "https://static.doubleclick.net/instream/ad_status.js",
+            yt,
+            "script",
+        )
+        .expect("ad_status.js should get 200 OK JS surrogate");
+        assert_eq!(ad_status.mime, "application/javascript");
+        assert!(std::str::from_utf8(ad_status.body)
+            .unwrap()
+            .contains("google_ad_status=1"));
+
+        let adsbygoogle = youtube_stealth_surrogate(
+            "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+            yt,
+            "script",
+        )
+        .expect("adsbygoogle.js should get 200 OK JS surrogate");
+        assert_eq!(adsbygoogle.mime, "application/javascript");
+        assert!(std::str::from_utf8(adsbygoogle.body)
+            .unwrap()
+            .contains("adsbygoogle"));
+
+        let pagead_id = youtube_stealth_surrogate(
+            "https://googleads.g.doubleclick.net/pagead/id",
+            yt,
+            "xmlhttprequest",
+        )
+        .expect("pagead/id should get 200 OK JSON surrogate");
+        assert_eq!(pagead_id.mime, "application/json");
+        assert_eq!(pagead_id.body, b"{}");
+
+        for url in [
+            "https://www.youtube.com/pagead/interaction/?ai=1",
+            "https://www.youtube.com/api/stats/ads?ns=yt",
+            "https://www.youtube.com/ptracking?video_id=abc",
+            "https://www.youtube.com/get_midroll_info?v=abc",
+            "https://www.youtube.com/pcs/activeview?x=1",
+        ] {
+            assert!(
+                youtube_stealth_surrogate(url, yt, "xmlhttprequest").is_some(),
+                "expected stealth surrogate for {url}"
+            );
+        }
+
+        // Normal YouTube video streams and API calls are never intercepted by surrogates.
+        assert!(youtube_stealth_surrogate(
+            "https://rr1---sn-abc.googlevideo.com/videoplayback?id=1",
+            yt,
+            "media"
+        )
+        .is_none());
+        assert!(youtube_stealth_surrogate(
+            "https://www.youtube.com/youtubei/v1/player",
+            yt,
+            "xmlhttprequest"
+        )
+        .is_none());
+
+        // Non-YouTube pages continue normal hard-blocking (no YouTube surrogates).
+        assert!(youtube_stealth_surrogate(
+            "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+            "https://example.com/article",
+            "script"
+        )
+        .is_none());
+
+        // Bait-sensitive `#masthead-ad` must not be hidden via CSS on YouTube.
+        assert!(!COSMETIC_AD_HIDE_JS.contains("#masthead-ad"));
     }
 }
