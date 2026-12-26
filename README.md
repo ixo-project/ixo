@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.8.11</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
+  <strong>Status:</strong> <code>v1.8.12</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
 </p>
 
 <p align="center">
@@ -29,12 +29,15 @@
 
 ---
 
-## What's New in v1.8.11
+## What's New in v1.8.12
 
-- **Memory Management Audit & Runaway Renderer Fixes:** Scaled `--renderer-process-limit` above `max_active_tabs` so hibernated tabs truly exit their OS renderer processes, tightened V8 (`--max-old-space-size` / `--max-semi-space-size`), GPU (`256 MB`), and hidden-tab (`10 FPS`) budgets, upgraded CDP reclaim to GC workers/service workers with two-tier `moderate`/`critical` pressure escalation and reliable Stage-1 Freeze retry, fixed zombie browser race / stale audio guard / `permStatuses` leaks, scoped freeze notification exemption to chat apps (allowing paused hidden YouTube tabs to freeze at 75s), and added opt-in `IXO_ENABLE_VAAPI=1` Linux video decode.
+- **Core Memory Diet, Renderer Glibc Trim & Native Task Manager PID Attribution:** Cut `Ixo Browser Core` footprint by ~90–110 MB (`ThreatDb` indexed on-disk `threats.bin`, Linux Vulkan + hybrid iGPU ICD selection avoiding unused NVIDIA/Gallium libs, `TOKIO_WORKER_THREADS=2`), added seccomp-safe Linux renderer `malloc_trim(0)` eliminating multi-video YouTube `1.7 GB+` glibc arena bloat, replaced permanent per-tab DevTools sessions with native `RenderProcessHandler` IPC + real OS PID/RAM attribution, and added sleeping-tab ServiceWorker termination + `DedicatedWorker` GC.
+- **YouTube Anti-Adblock Stealth & Fullscreen Hover Fix:** Local `200 OK` in-memory surrogates for YouTube ad-bait/telemetry requests (0 ad packets, 0 `ERR_BLOCKED_BY_CLIENT`), `[native code]` `.toString()` masking and enforcement modal stripping in `youtube_ads.js`, fixed YouTube's stuck seek-preview tooltip when clicking Fullscreen, and closed all remaining lifecycle leaks (`PENDING_PERMS`, `download_scans`, `icon_cache`, `cdp_pipe`, `HEAP_BY_URL`, `screen_share` FD).
 
 <details>
-<summary>Previous releases (v1.8.10 – v1.3.5)</summary>
+<summary>Previous releases (v1.8.11 – v1.3.5)</summary>
+
+- **v1.8.11:** Memory management audit & runaway renderer fixes (scaled `--renderer-process-limit`, tighter V8/GPU/hidden-FPS caps, two-tier auto-reclaim, Stage-1 Freeze retry, and opt-in `IXO_ENABLE_VAAPI=1`).
 
 - **v1.8.10:** Freeze Only Mode (`1h Auto-Sleep`) toggle in the Eco Popover and Settings with instant multi-window sync.
 

@@ -7,6 +7,30 @@ same pull request that changes the version in `Cargo.toml`.
 Versions follow `major.minor.patch`: new features raise the minor number, fixes only raise the
 patch number.
 
+## [1.8.12] - 2026-12-26
+
+Deep global memory diet across `Ixo Browser Core` and Chromium renderers (Phases 43 & 44), native
+OS PID attribution in Task Manager, YouTube anti-adblock stealth (`200 OK` local surrogates +
+`[native code]` masking), Linux renderer glibc arena trimming (eliminating multi-video YouTube
+`1.7 GB+` bloat), and YouTube fullscreen hover tooltip fix.
+
+### New & Improvements
+
+- **Native Renderer PID Attribution & Real Task Manager Metrics:** Replaced permanent per-tab `IxoDevToolsObserver` (`Page.enable`) with native CEF `RenderProcessHandler` IPC (`ixo-renderer-pid`, including Linux `CLONE_NEWPID` host PID resolution) and synchronous `V8Context::eval` boot scripts, showing real OS PID, CPU, and RAM on awake Tab / Side Panel rows, exact owner labels (`Renderer · <host>`, `Service Worker · <host>`, `Extension · <Name>`) on OS Process rows, and process-wide multi-window stats.
+- **`Ixo Browser Core` Memory Diet (`~90–110 MB` Saved):** Compiled `ThreatDb` path rules (~290k rules across ~463 unique hosts) into a fingerprint-cached indexed binary `filters/threats.bin` keeping `<300 KB` in RAM instead of `28 MB`; forced Linux `WGPU_BACKEND=vulkan` + hybrid Intel/AMD iGPU `VK_DRIVER_FILES` selection under `WGPU_POWER_PREF=low` so unused NVIDIA/Gallium drivers are never `dlopen`ed into Core (NVIDIA-only desktops untouched); defaulted `TOKIO_WORKER_THREADS=2`.
+- **YouTube Anti-Adblock Stealth (0 Ads + Zero 3-Video Block Dialog):** Added an in-memory `200 OK` `SurrogateResourceHandler` inside `IxoResourceRequestHandler::resource_handler()` for YouTube ad-bait/telemetry endpoints (`ad_status.js`, `adsbygoogle.js`, `doubleclick.net/pagead/id`, `/pagead/*`, `/api/stats/ads`, `/ptracking`, `/get_midroll_info`, `/pcs/activeview`) so zero packets contact ad servers and YouTube never sees `ERR_BLOCKED_BY_CLIENT`; masked wrapped `JSON.parse`/`Response.prototype.json`/`XHR.response`/`Function.prototype.toString` as `[native code]`, pre-seeded `google_ad_status=1` & `adsbygoogle.loaded=true`, stripped `bkaEnforcementMessageViewModel` / `enforcementMessageViewModel` / `adBlockEnforcement` payloads, and removed bait-sensitive `#masthead-ad` from YouTube cosmetic CSS.
+
+### Bug Fixes
+
+- **YouTube Multi-Video `1.7 GB+` Linux Glibc Arena Bloat Fix:** Tuned `MALLOC_MMAP_THRESHOLD_=65536` (`64 KB`) and added seccomp-safe `"ixo-trim-heap"` IPC calling `libc::malloc_trim(0)` directly inside Linux Chromium renderer processes every 45s, on navigation/video switches, tab hide, minimize, and **Free RAM Now** — preventing 12-thread software AV1 (`dav1d`) / FFmpeg / Skia decoding from trapping 20+ 64 MB glibc sub-heaps in RAM.
+- **Global Worker GC, Sleeping-Tab ServiceWorker Cleanup & Chromium Cache Caps:** Fixed empty-URL `DedicatedWorker` GC skipping and added `Target.setAutoAttach` child-worker GC; terminated orphaned `service_worker`/`shared_worker` targets of sleeping tabs on hibernation & **Free RAM Now**; fixed Linux `ServiceWorker` process classification; enabled `MemoryPurgeInBackground` & `MemoryPurgeOnFreeze` alongside verified GPU discardable, Skia, and decoded-image cache caps; lowered `DEVTOOLS_GRACE_SECS` (`180s` → `60s`), closed hidden DevTools & closing Glance immediately on **Free RAM Now**, fixed session restore phantom `Idle` tabs, and trimmed `DMABUF_RING_MAX_SLOTS` (`6` → `4`).
+- **YouTube Fullscreen Stale Hover Tooltip Fix:** Dispatched `mouse_leave` and suppressed synthetic compositor `CursorMoved` jitter for `200ms` during `FullscreenModeChanged` transitions so YouTube's seek-bar preview tooltip no longer sticks floating in mid-screen when clicking Fullscreen.
+- **Deep Audit Lifecycle Leak Fixes:** Implemented `on_dismiss_permission_prompt`, tab-close cancellation, and window-shutdown draining for `PENDING_PERMS`; pruned `download_scans` on delete/clear/shutdown; capped `icon_cache()` at `256` entries; cleared `HEAP_BY_URL` when Task Manager closes; cleaned `CANCEL_DOWNLOAD_IDS`, `RESOLVED_TAG_PIDS`, `popup_handles()`, `popup_bgra` capacity, `cdp_pipe` unanswered `pipe.pending` IDs on DevTools close, and `screen_share.rs` `pw_fd` error-path ownership.
+
+### Contributors
+
+- [@ryhndastra](https://github.com/ryhndastra)
+
 ## [1.8.11] - 2026-12-25
 
 Fixed runaway renderer memory bloat (Phase 42 memory management audit) so hibernated tabs genuinely

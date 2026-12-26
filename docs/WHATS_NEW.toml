@@ -2,20 +2,20 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Memory management overhaul: hibernated tabs now genuinely exit OS renderer processes, with tighter V8/GPU limits and reliable worker GC."
+tagline = "Massive Core & YouTube RAM diet, stealth zero-ad YouTube playback, native Task Manager PID attribution, and fullscreen polish."
 
 [[new]]
-title = "Two-Tier Auto-Reclaim & Accurate Free RAM Now"
-summary = "Escalates from routine moderate cleanup to critical pressure + worker/foreground GC when RAM runs high, and Free RAM Now reports the true reclaimed delta after processes exit."
+title = "YouTube Anti-Adblock Stealth (Zero Ads, Zero 3-Video Block)"
+summary = "YouTube ad-bait and telemetry probes are now answered locally with in-memory 200 OK surrogates alongside native .toString() masking and enforcement stripping — zero ads, zero ad-server traffic, and no 3-video block popup."
 
 [[new]]
-title = "Opt-In Linux VA-API Video Decode"
-summary = "Launch with IXO_ENABLE_VAAPI=1 on Linux to test hardware video decoding while keeping the safe software decode default unchanged."
+title = "Native Renderer PID Attribution in Task Manager"
+summary = "Removed permanent per-tab DevTools sessions in favor of native CEF RenderProcessHandler IPC, showing exact OS PIDs, real RAM per awake tab, and true process owners across all open windows."
 
 [[fixes]]
-title = "Renderer Co-Location Bloat & Tighter V8/GPU Budgets"
-summary = "Replaced --renderer-process-limit=2 with a scaled limit so hibernated tabs exit to 0 MB instead of accumulating inside surviving WhatsApp/YouTube renderers, tightened V8 heap/semi-space and GPU caps, and limited hidden tabs to 10 FPS."
+title = "Core Memory Diet (-90 to -110 MB) & YouTube 1.7 GB Arena Bloat Fix"
+summary = "Moved 290k ThreatDb path rules to an indexed on-disk binary (<300 KB RAM), stopped loading unused NVIDIA/Gallium drivers into Core on hybrid Linux laptops, capped idle Tokio workers, added Linux renderer malloc_trim(0) for multi-video YouTube playback, and terminated sleeping-tab ServiceWorkers."
 
 [[fixes]]
-title = "Reliable Stage-1 Freeze, Worker GC & Lifecycle Leaks"
-summary = "Decoupled pre-freeze GC timeouts from freezing with automatic retry, extended GC to workers and service workers, scoped notification freeze exemption to realtime chat apps, fixed the zombie browser close race, hardened audio state detection, and bounded permStatuses."
+title = "YouTube Fullscreen Hover Bug & Deep Lifecycle Leak Fixes"
+summary = "Cleared stale hover state during fullscreen transitions so YouTube's seek preview tooltip never sticks floating mid-screen, fixed session-restore phantom Idle tabs, and closed remaining leaks in PENDING_PERMS, download_scans, icon_cache, cdp_pipe, and HEAP_BY_URL."
