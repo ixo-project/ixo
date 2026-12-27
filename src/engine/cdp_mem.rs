@@ -691,6 +691,533 @@ pub fn sync_all_saved_permissions(port: u16) {
     }
 }
 
+/// Injected into `service_worker` targets (only for hosts with `Notifications == Allow`)
+/// via Chromium's browser-level CDP `Target.setAutoAttach` so `self.registration.showNotification()`
+/// routes straight into Ixo's native desktop notification presenter via `Runtime.addBinding`
+/// instead of Chromium's `NotificationPlatformBridgeLinux`.
+pub(crate) const SW_NOTIF_SHIM_JS: &str = r#"(function(){
+if(self.__ixoSwNotifHooked===3)return;
+self.__ixoSwNotifHooked=3;
+function ixoDeliver(title,options){
+try{
+var opts=options||{};
+var t=String(title||'');
+var b=opts.body?String(opts.body):'';
+if(!t&&!b)return Promise.resolve();
+var payload=JSON.stringify({title:t,body:b});
+if(typeof self.__ixoSwNotify==='function'){
+self.__ixoSwNotify(payload);
+return Promise.resolve();
+}
+if(self.clients&&typeof self.clients.matchAll==='function'){
+return self.clients.matchAll({type:'window',includeUncontrolled:true}).then(function(list){
+if(list&&list.length>0){list[0].postMessage({__ixoSwNotif:{title:t,body:b}});}
+}).catch(function(){});
+}
+return Promise.resolve();
+}catch(_){return Promise.resolve();}
+}
+if(typeof ServiceWorkerRegistration!=='undefined'&&ServiceWorkerRegistration.prototype){
+try{
+Object.defineProperty(ServiceWorkerRegistration.prototype,'showNotification',{
+value:function(title,options){return ixoDeliver(title,options);},
+writable:true,
+configurable:true
+});
+}catch(_){
+try{ServiceWorkerRegistration.prototype.showNotification=function(title,options){return ixoDeliver(title,options);};}catch(__){}
+}
+}
+if(self.registration){
+try{
+Object.defineProperty(self.registration,'showNotification',{
+value:function(title,options){return ixoDeliver(title,options);},
+writable:true,
+configurable:true
+});
+}catch(_){
+try{self.registration.showNotification=function(title,options){return ixoDeliver(title,options);};}catch(__){}
+}
+}
+self.addEventListener('message',function(ev){
+if(ev&&ev.data&&ev.data.__ixoSwPing&&ev.ports&&ev.ports[0]){
+try{ev.ports[0].postMessage({ok:true,v:3});}catch(_){}
+}
+});
+})();"#;
+
+static SW_INTERCEPTOR_STARTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static SW_INTERCEPTOR_CTRL_TX: OnceLock<Mutex<Option<std::sync::mpsc::Sender<serde_json::Value>>>> =
+    OnceLock::new();
+
+#[derive(Default)]
+struct SwInterceptorState {
+    /// Active attached `service_worker` CDP session ID -> lowercase host.
+    sessions: HashMap<String, String>,
+    /// Target ID -> active session ID (prevents duplicate attaches).
+    target_to_session: HashMap<String, String>,
+}
+
+fn sw_host_notifications_allowed(host: &str) -> bool {
+    use crate::storage::{PermissionState, SitePermissionKind, SitePrefsStore};
+    !host.is_empty()
+        && SitePrefsStore::load().permission(host, SitePermissionKind::Notifications)
+            == PermissionState::Allow
+}
+
+fn sw_discover_targets_params() -> serde_json::Value {
+    serde_json::json!({
+        "discover": true,
+        "filter": [
+            { "type": "service_worker", "exclude": false },
+            { "exclude": true }
+        ]
+    })
+}
+
+fn sw_auto_attach_params() -> serde_json::Value {
+    serde_json::json!({
+        "autoAttach": true,
+        "waitForDebuggerOnStart": false,
+        "flatten": true,
+        "filter": [
+            { "type": "service_worker", "exclude": false },
+            { "exclude": true }
+        ]
+    })
+}
+
+impl SwInterceptorState {
+    fn handle_event<F>(
+        &mut self,
+        ev: &serde_json::Value,
+        mut send_cmd: F,
+        on_notif: fn(&str, &str, &str),
+    ) where
+        F: FnMut(&str, serde_json::Value, Option<&str>),
+    {
+        if let Some(perm_ev) = ev.get("__ixo_perm_changed") {
+            let host = perm_ev
+                .get("host")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let allowed = perm_ev
+                .get("allowed")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if !allowed && !host.is_empty() {
+                let drop_sids: Vec<String> = self
+                    .sessions
+                    .iter()
+                    .filter(|(_, h)| *h == &host)
+                    .map(|(sid, _)| sid.clone())
+                    .collect();
+                for sid in drop_sids {
+                    self.sessions.remove(&sid);
+                    self.target_to_session.retain(|_, v| v != &sid);
+                    send_cmd(
+                        "Target.detachFromTarget",
+                        serde_json::json!({ "sessionId": sid }),
+                        None,
+                    );
+                }
+            }
+            return;
+        }
+
+        let Some(method) = ev.get("method").and_then(|v| v.as_str()) else {
+            return;
+        };
+        if std::env::var_os("IXO_CDP_DEBUG").is_some()
+            && (method.starts_with("Target.") || method == "Runtime.bindingCalled")
+        {
+            eprintln!("[CDP debug] sw_event method={method} ev={ev}");
+        }
+        let params = ev.get("params");
+        match method {
+            "Target.targetCreated" | "Target.targetInfoChanged" => {
+                let Some(info) = params.and_then(|p| p.get("targetInfo")) else {
+                    return;
+                };
+                if info.get("type").and_then(|v| v.as_str()) != Some("service_worker") {
+                    return;
+                }
+                let Some(tid) = info.get("targetId").and_then(|v| v.as_str()) else {
+                    return;
+                };
+                if tid.is_empty() || self.target_to_session.contains_key(tid) {
+                    return;
+                }
+                let url = info.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                let host = crate::filter::extract_host_lower(url).unwrap_or_default();
+                if sw_host_notifications_allowed(&host) {
+                    send_cmd(
+                        "Target.attachToTarget",
+                        serde_json::json!({ "targetId": tid, "flatten": true }),
+                        None,
+                    );
+                }
+            }
+            "Target.attachedToTarget" => {
+                let Some(p) = params else { return; };
+                let Some(sid) = p.get("sessionId").and_then(|v| v.as_str()) else {
+                    return;
+                };
+                let waiting = p
+                    .get("waitingForDebugger")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let info = p.get("targetInfo");
+                let kind = info
+                    .and_then(|t| t.get("type"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let tid = info
+                    .and_then(|t| t.get("targetId"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let url = info
+                    .and_then(|t| t.get("url"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let host = crate::filter::extract_host_lower(url).unwrap_or_default();
+
+                if kind == "service_worker" && sw_host_notifications_allowed(&host) {
+                    if !tid.is_empty() && self.target_to_session.contains_key(tid) {
+                        if waiting {
+                            send_cmd(
+                                "Runtime.runIfWaitingForDebugger",
+                                serde_json::json!({}),
+                                Some(sid),
+                            );
+                        }
+                        send_cmd(
+                            "Target.detachFromTarget",
+                            serde_json::json!({ "sessionId": sid }),
+                            None,
+                        );
+                        return;
+                    }
+                    self.sessions.insert(sid.to_string(), host);
+                    if !tid.is_empty() {
+                        self.target_to_session
+                            .insert(tid.to_string(), sid.to_string());
+                    }
+                    send_cmd("Runtime.enable", serde_json::json!({}), Some(sid));
+                    send_cmd(
+                        "Runtime.addBinding",
+                        serde_json::json!({ "name": "__ixoSwNotify" }),
+                        Some(sid),
+                    );
+                    if waiting {
+                        send_cmd(
+                            "Runtime.runIfWaitingForDebugger",
+                            serde_json::json!({}),
+                            Some(sid),
+                        );
+                    }
+                    send_cmd(
+                        "Runtime.evaluate",
+                        serde_json::json!({ "expression": SW_NOTIF_SHIM_JS }),
+                        Some(sid),
+                    );
+                } else {
+                    if waiting {
+                        send_cmd(
+                            "Runtime.runIfWaitingForDebugger",
+                            serde_json::json!({}),
+                            Some(sid),
+                        );
+                    }
+                    send_cmd(
+                        "Target.detachFromTarget",
+                        serde_json::json!({ "sessionId": sid }),
+                        None,
+                    );
+                }
+            }
+            "Target.detachedFromTarget" => {
+                if let Some(sid) = params
+                    .and_then(|p| p.get("sessionId"))
+                    .and_then(|v| v.as_str())
+                {
+                    self.sessions.remove(sid);
+                    self.target_to_session.retain(|_, v| v != sid);
+                }
+            }
+            "Runtime.bindingCalled" => {
+                let Some(sid) = ev.get("sessionId").and_then(|v| v.as_str()) else {
+                    return;
+                };
+                let Some(p) = params else { return; };
+                if p.get("name").and_then(|v| v.as_str()) != Some("__ixoSwNotify") {
+                    return;
+                }
+                let Some(host) = self.sessions.get(sid).cloned() else {
+                    return;
+                };
+                if !sw_host_notifications_allowed(&host) {
+                    return;
+                }
+                let Some(payload) = p.get("payload").and_then(|v| v.as_str()) else {
+                    return;
+                };
+                #[derive(serde::Deserialize)]
+                struct SwNotifPayload {
+                    #[serde(default)]
+                    title: String,
+                    #[serde(default)]
+                    body: String,
+                }
+                if let Ok(n) = serde_json::from_str::<SwNotifPayload>(payload) {
+                    if !n.title.trim().is_empty() || !n.body.trim().is_empty() {
+                        on_notif(&n.title, &n.body, &host);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn attach_existing_allowed_sws<F>(&self, port: u16, filter_host: Option<&str>, mut send_cmd: F)
+    where
+        F: FnMut(&str, serde_json::Value, Option<&str>),
+    {
+        let Ok(targets) = list_targets(port, FAST_IO_TIMEOUT) else {
+            return;
+        };
+        for target in &targets {
+            if target.get("type").and_then(|v| v.as_str()) != Some("service_worker") {
+                continue;
+            }
+            let Some(tid) = target.get("id").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if self.target_to_session.contains_key(tid) {
+                continue;
+            }
+            let url = target.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            let Some(host) = crate::filter::extract_host_lower(url) else {
+                continue;
+            };
+            if let Some(only) = filter_host {
+                if !host.eq_ignore_ascii_case(only) {
+                    continue;
+                }
+            }
+            if sw_host_notifications_allowed(&host) {
+                send_cmd(
+                    "Target.attachToTarget",
+                    serde_json::json!({ "targetId": tid, "flatten": true }),
+                    None,
+                );
+            }
+        }
+    }
+}
+
+/// Notifies the running Service Worker notification interceptor when a site's
+/// `Notifications` permission changes so already-running SWs are patched or detached live.
+pub fn notify_sw_permission_changed(host: &str, allowed: bool) {
+    let host_clean = host.trim().to_ascii_lowercase();
+    if host_clean.is_empty() {
+        return;
+    }
+    if let Some(slot) = SW_INTERCEPTOR_CTRL_TX.get() {
+        if let Ok(guard) = slot.lock() {
+            if let Some(ref tx) = *guard {
+                let _ = tx.send(serde_json::json!({
+                    "__ixo_perm_changed": {
+                        "host": host_clean,
+                        "allowed": allowed
+                    }
+                }));
+            }
+        }
+    }
+}
+
+/// Starts the lightweight, `service_worker`-only CDP notification interceptor once per
+/// browser process (supporting both the default `--remote-debugging-pipe` and the
+/// `IXO_CDP_PORT=1` loopback WebSocket fallback).
+pub fn start_sw_notification_interceptor(port: u16, on_notif: fn(&str, &str, &str)) {
+    if !transport_available(port) {
+        return;
+    }
+    if SW_INTERCEPTOR_STARTED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("ixo-sw-notif".to_string())
+        .spawn(move || {
+            // Wait briefly for CDP readiness right after CEF startup.
+            let mut ready = false;
+            for _ in 0..12 {
+                if browser_call(port, "Browser.getVersion", "{}", FAST_IO_TIMEOUT).is_ok() {
+                    ready = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            if !ready {
+                SW_INTERCEPTOR_STARTED.store(false, std::sync::atomic::Ordering::Release);
+                return;
+            }
+
+            if pipe_on() {
+                run_sw_interceptor_pipe(port, on_notif);
+            } else if port != 0 {
+                run_sw_interceptor_tcp(port, on_notif);
+            }
+            SW_INTERCEPTOR_STARTED.store(false, std::sync::atomic::Ordering::Release);
+        });
+}
+
+fn run_sw_interceptor_pipe(port: u16, on_notif: fn(&str, &str, &str)) {
+    let (tx, rx) = std::sync::mpsc::channel::<serde_json::Value>();
+    if let Ok(mut slot) = SW_INTERCEPTOR_CTRL_TX.get_or_init(|| Mutex::new(None)).lock() {
+        *slot = Some(tx.clone());
+    }
+    super::cdp_pipe::set_browser_event_sink(tx);
+
+    let send_pipe = |method: &str, params: serde_json::Value, session: Option<&str>| {
+        let _ = super::cdp_pipe::send_no_wait(method, params, session);
+    };
+    let r1 = super::cdp_pipe::call(
+        "Target.setDiscoverTargets",
+        sw_discover_targets_params(),
+        None,
+        IO_TIMEOUT,
+    );
+    let r2 = super::cdp_pipe::call("Target.setAutoAttach", sw_auto_attach_params(), None, IO_TIMEOUT);
+    if std::env::var_os("IXO_CDP_DEBUG").is_some() {
+        eprintln!("[CDP debug] sw_interceptor_pipe discover={r1:?} autoAttach={r2:?}");
+    }
+
+    let mut state = SwInterceptorState::default();
+    state.attach_existing_allowed_sws(port, None, send_pipe);
+
+    while let Ok(ev) = rx.recv() {
+        let attach_host = ev
+            .get("__ixo_perm_changed")
+            .and_then(|p| {
+                if p.get("allowed").and_then(|v| v.as_bool()) == Some(true) {
+                    p.get("host").and_then(|v| v.as_str()).map(|s| s.to_string())
+                } else {
+                    None
+                }
+            });
+        state.handle_event(&ev, send_pipe, on_notif);
+        if let Some(host) = attach_host {
+            state.attach_existing_allowed_sws(port, Some(&host), send_pipe);
+        }
+    }
+    if let Some(slot) = SW_INTERCEPTOR_CTRL_TX.get() {
+        if let Ok(mut guard) = slot.lock() {
+            *guard = None;
+        }
+    }
+}
+
+fn run_sw_interceptor_tcp(port: u16, on_notif: fn(&str, &str, &str)) {
+    let Ok(ver_json) = http_get_with_timeout(port, "/json/version", IO_TIMEOUT) else {
+        return;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&ver_json) else {
+        return;
+    };
+    let Some(ws_path) = val
+        .get("webSocketDebuggerUrl")
+        .and_then(|v| v.as_str())
+        .and_then(ws_path_from_url)
+    else {
+        return;
+    };
+    let Ok(mut stream) = ws_open_with_timeout(port, ws_path, IO_TIMEOUT) else {
+        return;
+    };
+    let (ctrl_tx, ctrl_rx) = std::sync::mpsc::channel::<serde_json::Value>();
+    if let Ok(mut slot) = SW_INTERCEPTOR_CTRL_TX.get_or_init(|| Mutex::new(None)).lock() {
+        *slot = Some(ctrl_tx);
+    }
+
+    let mut next_id: u64 = 1;
+    let send_ws = |stream: &mut TcpStream,
+                   next_id: &mut u64,
+                   method: &str,
+                   params: serde_json::Value,
+                   session: Option<&str>| {
+        let id = *next_id;
+        *next_id += 1;
+        let mut msg = serde_json::json!({ "id": id, "method": method, "params": params });
+        if let Some(s) = session {
+            msg["sessionId"] = serde_json::Value::String(s.to_string());
+        }
+        let _ = ws_send(stream, &msg.to_string());
+    };
+
+    send_ws(
+        &mut stream,
+        &mut next_id,
+        "Target.setDiscoverTargets",
+        sw_discover_targets_params(),
+        None,
+    );
+    send_ws(&mut stream, &mut next_id, "Target.setAutoAttach", sw_auto_attach_params(), None);
+
+    let mut state = SwInterceptorState::default();
+    state.attach_existing_allowed_sws(port, None, |m, p, s| {
+        send_ws(&mut stream, &mut next_id, m, p, s)
+    });
+
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+    loop {
+        while let Ok(ctrl) = ctrl_rx.try_recv() {
+            let attach_host = ctrl.get("__ixo_perm_changed").and_then(|p| {
+                if p.get("allowed").and_then(|v| v.as_bool()) == Some(true) {
+                    p.get("host").and_then(|v| v.as_str()).map(|s| s.to_string())
+                } else {
+                    None
+                }
+            });
+            state.handle_event(
+                &ctrl,
+                |m, p, s| send_ws(&mut stream, &mut next_id, m, p, s),
+                on_notif,
+            );
+            if let Some(host) = attach_host {
+                state.attach_existing_allowed_sws(port, Some(&host), |m, p, s| {
+                    send_ws(&mut stream, &mut next_id, m, p, s)
+                });
+            }
+        }
+        match ws_recv(&mut stream) {
+            Ok(text) => {
+                if let Ok(ev) = serde_json::from_str::<serde_json::Value>(&text) {
+                    state.handle_event(
+                        &ev,
+                        |m, p, s| send_ws(&mut stream, &mut next_id, m, p, s),
+                        on_notif,
+                    );
+                }
+            }
+            Err(e)
+                if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut =>
+            {
+                continue;
+            }
+            Err(_) => break,
+        }
+    }
+    if let Some(slot) = SW_INTERCEPTOR_CTRL_TX.get() {
+        if let Ok(mut guard) = slot.lock() {
+            *guard = None;
+        }
+    }
+}
+
 /// Selects and orders CDP targets eligible for safe `HeapProfiler.collectGarbage`:
 /// 1. Background `page` targets (non-excluded http/https)
 /// 2. `worker`, `shared_worker`, `service_worker`, and `iframe` targets (including empty-URL
@@ -1593,5 +2120,89 @@ mod tests {
         assert!(!set_tab_frozen_by_url(0, "https://example.com/", true));
         assert!(!set_tab_frozen_by_url(0, "https://example.com/", false));
         assert!(!set_tab_frozen_by_url(9222, "ixo://startpage", true));
+    }
+
+    #[test]
+    fn sw_interceptor_resumes_and_detaches_non_allowed_and_handles_detach_cleanly() {
+        let mut state = SwInterceptorState::default();
+        let mut cmds: Vec<(String, Option<String>)> = Vec::new();
+        let noop_notif: fn(&str, &str, &str) = |_, _, _| {};
+
+        // Non-allowed SW target must ALWAYS receive `runIfWaitingForDebugger` and `detachFromTarget`
+        // so it can never stall at startup.
+        let ev_sw = json!({
+            "method": "Target.attachedToTarget",
+            "params": {
+                "sessionId": "S1",
+                "waitingForDebugger": true,
+                "targetInfo": {
+                    "targetId": "T1",
+                    "type": "service_worker",
+                    "url": "https://never-allowed-ixo-test.invalid/sw.js"
+                }
+            }
+        });
+        state.handle_event(
+            &ev_sw,
+            |m, _p, s| cmds.push((m.to_string(), s.map(|v| v.to_string()))),
+            noop_notif,
+        );
+        assert_eq!(
+            cmds,
+            vec![
+                ("Runtime.runIfWaitingForDebugger".to_string(), Some("S1".to_string())),
+                ("Target.detachFromTarget".to_string(), None),
+            ]
+        );
+        assert!(state.sessions.is_empty());
+
+        // Duplicate attach to an already-tracked SW target must detach immediately so
+        // `Runtime.bindingCalled` never fires duplicate notifications.
+        state.sessions.insert("S2".to_string(), "web.whatsapp.com".to_string());
+        state.target_to_session.insert("T2".to_string(), "S2".to_string());
+        let mut dup_cmds = Vec::new();
+        let ev_dup = json!({
+            "method": "Target.attachedToTarget",
+            "params": {
+                "sessionId": "S2_DUP",
+                "waitingForDebugger": false,
+                "targetInfo": {
+                    "targetId": "T2",
+                    "type": "service_worker",
+                    "url": "https://web.whatsapp.com/sw.js"
+                }
+            }
+        });
+        state.handle_event(&ev_dup, |m, _p, _| dup_cmds.push(m.to_string()), noop_notif);
+        assert_eq!(dup_cmds, vec!["Target.detachFromTarget".to_string()]);
+        assert!(!state.sessions.contains_key("S2_DUP"));
+
+        // Simulated tracked session detaches cleanly on `Target.detachedFromTarget`.
+        let ev_detach = json!({
+            "method": "Target.detachedFromTarget",
+            "params": { "sessionId": "S2" }
+        });
+        state.handle_event(&ev_detach, |_, _, _| {}, noop_notif);
+        assert!(state.sessions.is_empty());
+        assert!(state.target_to_session.is_empty());
+
+        // Revoking Notifications permission detaches the tracked SW session immediately.
+        state.sessions.insert("S3".to_string(), "web.whatsapp.com".to_string());
+        state.target_to_session.insert("T3".to_string(), "S3".to_string());
+        let mut revoke_cmds = Vec::new();
+        let ev_revoke = json!({
+            "__ixo_perm_changed": {
+                "host": "web.whatsapp.com",
+                "allowed": false
+            }
+        });
+        state.handle_event(
+            &ev_revoke,
+            |m, _p, _| revoke_cmds.push(m.to_string()),
+            noop_notif,
+        );
+        assert_eq!(revoke_cmds, vec!["Target.detachFromTarget".to_string()]);
+        assert!(state.sessions.is_empty());
+        assert!(state.target_to_session.is_empty());
     }
 }

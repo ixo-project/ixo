@@ -550,6 +550,7 @@ impl IxoApp {
                         crate::ui::viewport::evict_gpu_tab(id);
                         self.frozen_tabs.remove(&id);
                         self.hover_thumbs.remove(&id);
+                self.tab_pwa_candidates.remove(&id);
                         if self.split_tab_id == Some(id) {
                             self.split_tab_id = None;
                         }
@@ -600,6 +601,7 @@ impl IxoApp {
                 self.suggest_open = false;
                 self.engine_picker_open = false;
                 self.bookmark_popover_open = false;
+                self.pwa_popover_open = false;
                 if self.split_tab_id == Some(id) {
                     self.split_tab_id = None;
                 }
@@ -649,6 +651,7 @@ impl IxoApp {
                 self.web_panel_menu = None;
                 self.frozen_tabs.remove(&id);
                 self.hover_thumbs.remove(&id);
+                self.tab_pwa_candidates.remove(&id);
                 if self.split_tab_id == Some(id) {
                     self.split_tab_id = None;
                 }
@@ -1044,6 +1047,7 @@ impl IxoApp {
                 if !slept.is_empty() {
                     for id in slept {
                         self.hover_thumbs.remove(&id);
+                self.tab_pwa_candidates.remove(&id);
                     }
                     crate::ui::app::trim_process_heap();
                 }
@@ -1170,6 +1174,7 @@ impl IxoApp {
                 self.site_perms_open = false;
                 self.translate_open = false;
                 self.bookmark_popover_open = false;
+                self.pwa_popover_open = false;
                 if self.downloads_popover_open {
                     self.dl_pop_anim = Some((Instant::now(), false));
                 }
@@ -1341,6 +1346,7 @@ impl IxoApp {
                             self.suggest_open = false;
                             self.engine_picker_open = false;
                             self.bookmark_popover_open = false;
+                self.pwa_popover_open = false;
                             self.chrome_ctx_menu = None;
                             self.viewport_focused = true;
                             self.split_focused = false;

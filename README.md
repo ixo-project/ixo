@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.8.13</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
+  <strong>Status:</strong> <code>v1.8.14</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
 </p>
 
 <p align="center">
@@ -29,13 +29,15 @@
 
 ---
 
-## What's New in v1.8.13
+## What's New in v1.8.14
 
-- **YouTube Blank Homepage, False Offline, Frozen Progress Bar & Playback Error Fix:** Resolved the `JSON.parse` / `Response.prototype.json` recursive shadowing bug in `youtube_ads.js` (keeping `[native code]` stealth masking intact), improved CORS handling on local YouTube stealth surrogates, and closed Stage-1 tab freeze/unfreeze race conditions.
-- **Native Linux Notifications & Zero-CDP Service Worker Interception:** Routed Service Worker `showNotification()` (such as WhatsApp Web) through Ixo's native notification presenter via a streaming `CefResponseFilter` + local `/__ixo_sw_notif__` (`204 No Content`), materialized Ixo's PNG logo so Linux notifications never show Chromium or fallback info/exclamation icons, and formatted DM/group notifications (`Sender/Group · host` + full message) so both sender/group, message, and website origin stay visible even when collapsed.
+- **Native PWA Install & Standalone App Windows:** Websites with a Web App Manifest now show an **Install** button directly in the address bar (and any site can be installed from the App Menu), creating a native OS launcher shortcut with the app's own icon and opening a clean, chrome-free Standalone App Window inside the same single Ixo process (`ixo --app=<url>`).
+- **Live-Verified Service Worker Notification Fix (WhatsApp Web / Discord):** Replaced the bypassed `CefResponseFilter` path with a lightweight `service_worker`-only browser-level CDP interceptor (`Runtime.addBinding`), guaranteeing Ixo's PNG logo and immediately readable message text without collapsing behind `web.whatsapp.com...` or reverting to Chromium's logo, while keeping Ixo's logo on MPRIS media playback.
 
 <details>
-<summary>Previous releases (v1.8.12 – v1.3.5)</summary>
+<summary>Previous releases (v1.8.13 – v1.3.5)</summary>
+
+- **v1.8.13:** YouTube blank homepage / false offline / frozen progress bar / playback error hotfix, native Linux notification PNG icon & DM/group message formatting, and Stage-1 freeze race fixes.
 
 - **v1.8.12:** Core memory diet (~90–110 MB saved), Linux renderer `malloc_trim(0)` eliminating multi-video YouTube `1.7 GB+` glibc arena bloat, native Task Manager PID attribution, YouTube anti-adblock stealth, fullscreen hover tooltip fix, and deep lifecycle leak fixes.
 

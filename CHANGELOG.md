@@ -7,6 +7,25 @@ same pull request that changes the version in `Cargo.toml`.
 Versions follow `major.minor.patch`: new features raise the minor number, fixes only raise the
 patch number.
 
+## [1.8.14] - 2026-12-27
+
+Adds native PWA detection, address-bar **Install** button, OS app launcher shortcuts, and chrome-free
+Standalone App Windows, plus a live-verified browser-level CDP Service Worker notification
+interceptor fixing WhatsApp Web / Discord notifications reverting to Chromium's native logo or
+collapsing behind `web.whatsapp.com...`.
+
+### New & Improvements
+
+- **Native PWA Install & Standalone App Windows:** Detects `<link rel="manifest">` on any website via authenticated page fetch, shows an **Install** pill/icon in the address bar (plus **"Install Page as App..."** in the App Menu for any site), downloads and normalizes the app's own 128×128 PNG icon, creates native OS application shortcuts (Linux `~/.local/share/applications/ixo-pwa-<id>.desktop` with matching `StartupWMClass`, Windows Start Menu `.lnk` + `.ico`, macOS `.app` bundle), and launches clean chrome-free Standalone App Windows (`ixo --app=<url> --app-id=<id>`) inside the same single Ixo process via single-instance IPC — with Back/Forward/Reload, app icon & title, **Open in Ixo**, and **Uninstall**.
+
+### Bug Fixes
+
+- **Service Worker Notification Interception Fix (WhatsApp Web / Discord Logo & Collapsed Message):** Replaced the CEF `CefResponseFilter` approach (which CEF 158 never invoked for `sw.js` script loads) with a lightweight `service_worker`-only browser-level CDP interceptor (`Target.setDiscoverTargets` + `Target.setAutoAttach` with `waitForDebuggerOnStart: false` + `Runtime.addBinding("__ixoSwNotify")` + duplicate-target dedup) supporting both default `--remote-debugging-pipe` and `IXO_CDP_PORT=1`. Already-cached Service Workers, background tabs, and Web Push now reliably show Ixo's PNG logo and immediate DM/group message text (`Sender · web.whatsapp.com` + `Message`) without needing to expand first, while preserving `CHROME_DESKTOP=ixo.desktop` for MPRIS media playback.
+
+### Contributors
+
+- [@ryhndastra](https://github.com/ryhndastra)
+
 ## [1.8.13] - 2026-12-27
 
 Hotfix release resolving YouTube blank homepage, false offline screen, frozen watch-page progress

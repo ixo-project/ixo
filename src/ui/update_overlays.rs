@@ -501,6 +501,7 @@ impl IxoApp {
                     return Ok(Task::none());
                 }
                 self.bookmark_popover_open = !self.bookmark_popover_open;
+                self.pwa_popover_open = false;
                 self.engine_picker_open = false;
                 self.app_menu_open = false;
                 self.site_shield_open = false;
@@ -532,6 +533,145 @@ impl IxoApp {
             }
             Message::BookmarkTitleChanged(v) => {
                 self.bookmark_title_input = v;
+                Task::none()
+            }
+            Message::TogglePwaPopover => {
+                let Some(active) = self.tabs.active_tab() else {
+                    return Ok(Task::none());
+                };
+                let active_url = active.url.clone();
+                let active_id = active.id;
+                let active_title = active.title.clone();
+                if is_internal_page(&active_url) || active_url.is_empty() {
+                    return Ok(Task::none());
+                }
+                self.pwa_popover_open = !self.pwa_popover_open;
+                self.bookmark_popover_open = false;
+                self.engine_picker_open = false;
+                self.app_menu_open = false;
+                self.site_shield_open = false;
+                self.site_perms_open = false;
+                self.translate_open = false;
+                self.tab_menu_id = None;
+                self.pwa_status_msg = None;
+                if self.pwa_popover_open {
+                    self.cursor_pos = last_cursor_pos();
+                    if self.cursor_pos.1 <= 76.0 {
+                        self.popover_anchor_x = self.cursor_pos.0;
+                    } else {
+                        self.popover_anchor_x = (self.window_width * 0.65).max(340.0);
+                    }
+                    if let Some(installed) = self.pwa_store.find_for_url(&active_url) {
+                        self.pwa_name_input = installed.name.clone();
+                    } else if let Some(cand) = self.tab_pwa_candidates.get(&active_id) {
+                        self.pwa_name_input = cand.name.clone();
+                    } else if let Some(fb) =
+                        crate::browser::pwa::PwaCandidate::from_page(&active_url, &active_title)
+                    {
+                        self.pwa_name_input = fb.name;
+                    }
+                }
+                Task::none()
+            }
+            Message::PwaNameChanged(v) => {
+                self.pwa_name_input = v;
+                self.pwa_status_msg = None;
+                Task::none()
+            }
+            Message::ConfirmInstallPwa => {
+                if self.pwa_installing {
+                    return Ok(Task::none());
+                }
+                let Some(active) = self.tabs.active_tab() else {
+                    return Ok(Task::none());
+                };
+                let candidate = self
+                    .tab_pwa_candidates
+                    .get(&active.id)
+                    .cloned()
+                    .or_else(|| {
+                        crate::browser::pwa::PwaCandidate::from_page(&active.url, &active.title)
+                    });
+                let Some(cand) = candidate else {
+                    self.pwa_status_msg = Some("This page cannot be installed as an app.".to_string());
+                    return Ok(Task::none());
+                };
+                let custom_name = self.pwa_name_input.clone();
+                self.pwa_installing = true;
+                self.pwa_status_msg = None;
+                Task::perform(
+                    async move {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let _ = std::thread::Builder::new()
+                            .name("ixo-pwa-install".to_string())
+                            .spawn(move || {
+                                let _ = tx.send(crate::browser::pwa::install_pwa(&cand, &custom_name));
+                            });
+                        rx.recv()
+                            .unwrap_or_else(|_| Err("Installer thread aborted".to_string()))
+                    },
+                    Message::PwaInstallFinished,
+                )
+            }
+            Message::PwaInstallFinished(res) => {
+                self.pwa_installing = false;
+                match res {
+                    Ok(installed) => {
+                        let win_cfg =
+                            crate::browser::pwa::PwaWindowConfig::from_installed(&installed);
+                        self.pwa_store.upsert(installed);
+                        self.pwa_popover_open = false;
+                        self.pwa_status_msg = None;
+                        self.pending_window_requests
+                            .push(super::app::WindowRequest::SyncPwaStore);
+                        self.pending_window_requests
+                            .push(super::app::WindowRequest::OpenAppWindow(win_cfg));
+                    }
+                    Err(err) => {
+                        self.pwa_status_msg = Some(err);
+                    }
+                }
+                Task::none()
+            }
+            Message::LaunchInstalledPwa(app_id) => {
+                self.app_menu_open = false;
+                self.pwa_popover_open = false;
+                if let Some(app) = self.pwa_store.find_by_id(&app_id) {
+                    let win_cfg = crate::browser::pwa::PwaWindowConfig::from_installed(app);
+                    self.pending_window_requests
+                        .push(super::app::WindowRequest::OpenAppWindow(win_cfg));
+                }
+                Task::none()
+            }
+            Message::UninstallInstalledPwa(app_id) => {
+                self.pwa_popover_open = false;
+                if let Some(removed) = self.pwa_store.remove_by_id(&app_id) {
+                    crate::browser::pwa::uninstall_pwa_files(&removed);
+                    self.pending_window_requests
+                        .push(super::app::WindowRequest::SyncPwaStore);
+                    if self
+                        .pwa_app
+                        .as_ref()
+                        .is_some_and(|cur| cur.app_id == app_id)
+                    {
+                        self.pending_window_requests
+                            .push(super::app::WindowRequest::CloseThisWindow);
+                    }
+                }
+                Task::none()
+            }
+            Message::OpenPwaInBrowser => {
+                let url = self
+                    .tabs
+                    .active_tab()
+                    .map(|t| t.url.clone())
+                    .or_else(|| self.pwa_app.as_ref().map(|p| p.start_url.clone()))
+                    .unwrap_or_else(|| "ixo://start".to_string());
+                let title = self.tabs.active_tab().map(|t| t.title.clone());
+                self.pending_window_requests
+                    .push(super::app::WindowRequest::OpenNewWindow { url, title });
+                self.pending_window_requests
+                    .push(super::app::WindowRequest::CloseThisWindow);
                 Task::none()
             }
             Message::BookmarkFolderSelected(f) => {

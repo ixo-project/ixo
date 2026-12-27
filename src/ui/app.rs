@@ -260,6 +260,8 @@ pub enum WindowRequest {
         url: String,
         title: Option<String>,
     },
+    OpenAppWindow(crate::browser::pwa::PwaWindowConfig),
+    SyncPwaStore,
     SyncFreezeOnlyMode(bool),
     CloseThisWindow,
     QuitApplication,
@@ -274,6 +276,9 @@ pub enum WindowBootMode {
     Secondary {
         url: String,
         title: Option<String>,
+    },
+    AppWindow {
+        pwa: crate::browser::pwa::PwaWindowConfig,
     },
 }
 
@@ -315,6 +320,13 @@ pub enum Message {
     FindQueryChanged(String),
     FindNext(bool),
     ToggleBookmarkPopover,
+    TogglePwaPopover,
+    PwaNameChanged(String),
+    ConfirmInstallPwa,
+    PwaInstallFinished(Result<crate::browser::pwa::InstalledPwa, String>),
+    LaunchInstalledPwa(String),
+    UninstallInstalledPwa(String),
+    OpenPwaInBrowser,
     BookmarkTitleChanged(String),
     BookmarkFolderSelected(String),
     BookmarkTagsChanged(String),
@@ -770,6 +782,7 @@ pub(super) struct CachedIcons {
     pub(super) ai: image::Handle,
     pub(super) reminders: image::Handle,
     pub(super) video_download: image::Handle,
+    pub(super) install_app: image::Handle,
     pub(super) eng_google: image::Handle,
     pub(super) eng_ddg: image::Handle,
     pub(super) eng_bing: image::Handle,
@@ -840,6 +853,7 @@ impl CachedIcons {
             ai: icons::icon_handle_colored(icons::ICON_SPARKLES, accent_hex, 16),
             reminders: icons::icon_handle_colored(icons::ICON_BELL, accent_hex, 16),
             video_download: icons::icon_handle_colored(icons::ICON_VIDEO_DOWNLOAD, accent_hex, 16),
+            install_app: icons::icon_handle_colored(icons::ICON_INSTALL_APP, accent_hex, 16),
             eng_google: icons::icon_handle(icons::ENGINE_GOOGLE, 20),
             eng_ddg: icons::icon_handle(icons::ENGINE_DUCKDUCKGO, 20),
             eng_bing: icons::icon_handle(icons::ENGINE_BING, 20),
@@ -866,6 +880,14 @@ pub struct IxoApp {
     pub(super) history: HistoryStore,
     pub(super) downloads: DownloadStore,
     pub(super) bookmarks: BookmarkStore,
+    pub(super) pwa_store: crate::browser::pwa::PwaStore,
+    pub(super) pwa_app: Option<crate::browser::pwa::PwaWindowConfig>,
+    pub(super) pwa_icon_handle: Option<image::Handle>,
+    pub(super) tab_pwa_candidates: HashMap<u64, crate::browser::pwa::PwaCandidate>,
+    pub(super) pwa_popover_open: bool,
+    pub(super) pwa_name_input: String,
+    pub(super) pwa_installing: bool,
+    pub(super) pwa_status_msg: Option<String>,
     pub(super) passwords: PasswordStore,
     pub(super) site_prefs: SitePrefsStore,
     pub(super) favicons: FaviconCache,
@@ -2098,14 +2120,33 @@ impl IxoApp {
         Self::boot_window(window_id, WindowBootMode::Secondary { url, title }, init_size)
     }
 
+    pub fn boot_app_window(
+        window_id: window::Id,
+        pwa: crate::browser::pwa::PwaWindowConfig,
+        init_size: (f32, f32),
+    ) -> (Self, Task<Message>) {
+        Self::boot_window(window_id, WindowBootMode::AppWindow { pwa }, init_size)
+    }
+
     pub fn boot_window(
         window_id: window::Id,
         mode: WindowBootMode,
         init_size: (f32, f32),
     ) -> (Self, Task<Message>) {
         let is_primary = matches!(mode, WindowBootMode::Primary { .. });
+        let pwa_app_boot = match &mode {
+            WindowBootMode::AppWindow { pwa } => Some(pwa.clone()),
+            _ => None,
+        };
+        let pwa_icon_handle = pwa_app_boot
+            .as_ref()
+            .and_then(|p| p.icon_path.as_deref())
+            .and_then(|path| std::fs::read(path).ok())
+            .map(image::Handle::from_bytes);
         if is_primary {
             crate::diag::note("Window created; restoring tabs");
+        } else if pwa_app_boot.is_some() {
+            crate::diag::note("Standalone PWA window created");
         } else {
             crate::diag::note("Secondary window created");
         }
@@ -2304,6 +2345,16 @@ impl IxoApp {
                 restored_active_id = Some(first_id);
                 target_url
             }
+            WindowBootMode::AppWindow { pwa } => {
+                let target_url = pwa.start_url.clone();
+                let (first_id, _) = tabs.create_tab(&target_url);
+                if let Some(t) = tabs.get_tab_mut(first_id) {
+                    t.title = pwa.name.clone();
+                }
+                let _ = tabs.switch_to_tab(first_id);
+                restored_active_id = Some(first_id);
+                target_url
+            }
         };
 
         let mut expanded_bm_folders = HashSet::new();
@@ -2403,6 +2454,14 @@ impl IxoApp {
             history: HistoryStore::load(),
             downloads: DownloadStore::load(),
             bookmarks: BookmarkStore::load(),
+            pwa_store: crate::browser::pwa::PwaStore::load(),
+            pwa_app: pwa_app_boot,
+            pwa_icon_handle,
+            tab_pwa_candidates: HashMap::new(),
+            pwa_popover_open: false,
+            pwa_name_input: String::new(),
+            pwa_installing: false,
+            pwa_status_msg: None,
             passwords: PasswordStore::load(),
             site_prefs: SitePrefsStore::load(),
             favicons,
@@ -2715,6 +2774,17 @@ impl IxoApp {
     }
 
     pub fn title(&self) -> String {
+        if let Some(ref pwa) = self.pwa_app {
+            if let Some(tab) = self.tabs.active_tab() {
+                if !tab.title.is_empty()
+                    && tab.title != "New Tab"
+                    && !tab.title.eq_ignore_ascii_case(&pwa.name)
+                {
+                    return format!("{} — {}", tab.title, pwa.name);
+                }
+            }
+            return pwa.name.clone();
+        }
         let suffix = if crate::storage::is_private_mode() {
             "Ixo — Private"
         } else {
@@ -3966,7 +4036,7 @@ impl IxoApp {
     ///
     /// Secondary windows (`!self.is_session_owner`) never overwrite the main saved `SessionState`.
     pub(super) fn save_session(&mut self) {
-        if !self.is_session_owner {
+        if !self.is_session_owner || self.pwa_app.is_some() {
             return;
         }
         if !crate::storage::should_persist_session(
@@ -4002,7 +4072,7 @@ impl IxoApp {
 
     pub(super) fn flush_session_save(&mut self) {
         self.session_dirty_since = None;
-        if !self.is_session_owner {
+        if !self.is_session_owner || self.pwa_app.is_some() {
             return;
         }
         if !crate::storage::should_persist_session(
@@ -5012,8 +5082,11 @@ impl IxoApp {
             }
             return;
         }
+        let is_pwa = self.pwa_app.is_some();
         let is_vert = self.config.tabs.tab_layout == TabLayout::Vertical;
-        let sb_w = if self.layout.mode != SidebarMode::Hidden {
+        let sb_w = if is_pwa {
+            0.0
+        } else if self.layout.mode != SidebarMode::Hidden {
             self.sidebar_width
                 + if is_vert && self.sidebar_width >= 1.0 {
                     4.0
@@ -5023,7 +5096,9 @@ impl IxoApp {
         } else {
             0.0
         };
-        let dr_w = if self.active_drawer != ActiveDrawer::None || self.drawer_width > 1.0 {
+        let dr_w = if is_pwa {
+            0.0
+        } else if self.active_drawer != ActiveDrawer::None || self.drawer_width > 1.0 {
             self.drawer_width
         } else {
             0.0
@@ -5039,8 +5114,8 @@ impl IxoApp {
         } else {
             0.0
         };
-        let mut top_h = 40.0_f32;
-        if !is_vert {
+        let mut top_h = if is_pwa { 34.0_f32 } else { 40.0_f32 };
+        if !is_pwa && !is_vert {
             top_h += 32.0;
         }
         let active_url = self
@@ -5539,6 +5614,14 @@ impl IxoApp {
                     }
                     if nav_changed {
                         self.tabs.clear_tab_active_work(tab_id);
+                        let new_host = crate::filter::extract_host_lower(&url);
+                        if self
+                            .tab_pwa_candidates
+                            .get(&tab_id)
+                            .is_some_and(|c| Some(c.host.as_str()) != new_host.as_deref())
+                        {
+                            self.tab_pwa_candidates.remove(&tab_id);
+                        }
                     }
                     self.favicons.get_or_fetch(&url);
                     if url_changed {
@@ -5659,6 +5742,11 @@ impl IxoApp {
                         self.start_store_install(store_id, false);
                     }
                     self.open_tab_with_url("ixo://extensions");
+                }
+                EngineEvent::PwaManifestDetected { tab_id, candidate } => {
+                    if self.tabs.get_tab(tab_id).is_some() {
+                        self.tab_pwa_candidates.insert(tab_id, candidate);
+                    }
                 }
                 EngineEvent::AiPageContextExtracted {
                     tab_id: _,
@@ -6116,6 +6204,26 @@ impl IxoApp {
             content_row.into()
         };
 
+        if self.pwa_app.is_some() {
+            let pwa_chrome = column![self.view_pwa_topbar(), content_area]
+                .width(Length::Fill)
+                .height(Length::Fill);
+            let mut layers = stack![pwa_chrome];
+            if let Some(find_bar) = self.view_find_bar_overlay() {
+                layers = layers.push(find_bar);
+            }
+            if let Some(perm_modal) = self.view_site_permission_modal() {
+                layers = layers.push(perm_modal);
+            }
+            if let Some(ext_modal) = self.view_external_protocol_modal() {
+                layers = layers.push(ext_modal);
+            }
+            if let Some(web_menu) = self.view_web_context_menu_overlay() {
+                layers = layers.push(web_menu);
+            }
+            return layers.width(Length::Fill).height(Length::Fill).into();
+        }
+
         let resizing_sb = self.resizing_sidebar;
         let sb_sash: Option<Element<'_, Message>> = if self.config.tabs.tab_layout
             != TabLayout::Horizontal
@@ -6242,6 +6350,9 @@ impl IxoApp {
         }
         if let Some(bm_pop) = self.view_bookmark_popover_overlay() {
             layers = layers.push(bm_pop);
+        }
+        if let Some(pwa_pop) = self.view_pwa_install_popover_overlay() {
+            layers = layers.push(pwa_pop);
         }
         if let Some(dl_pop) = self.view_downloads_popover_overlay() {
             layers = layers.push(dl_pop);

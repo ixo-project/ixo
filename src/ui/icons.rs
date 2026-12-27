@@ -111,6 +111,8 @@ pub const ICON_WS_ROCKET: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" wid
 
 pub const ICON_VIDEO_DOWNLOAD: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a1a1aa" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="13" x="3" y="3" rx="2.5"/><polygon points="10 7.2 15 9.5 10 11.8 10 7.2"/><path d="M12 16v5"/><path d="m9.5 19 2.5 2.5 2.5-2.5"/></svg>"##;
 
+pub const ICON_INSTALL_APP: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a1a1aa" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="14" x="3" y="3" rx="2.5"/><path d="M8 21h8"/><path d="M12 7v6"/><path d="m9.5 10.5 2.5 2.5 2.5-2.5"/></svg>"##;
+
 pub const WORKSPACE_ICON_KEYS: &[&str] = &[
     "compass", "terminal", "book", "gamepad", "play", "code", "flask", "chat", "rocket",
 ];

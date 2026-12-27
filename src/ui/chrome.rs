@@ -447,6 +447,179 @@ impl IxoApp {
         .into()
     }
 
+    pub(super) fn view_pwa_topbar(&self) -> Element<'_, Message> {
+        let active = self.tabs.active_tab();
+        let active_url = active.map(|t| t.url.as_str()).unwrap_or("");
+        let can_back = active.map(|t| t.can_go_back).unwrap_or(false);
+        let can_fwd = active.map(|t| t.can_go_forward).unwrap_or(false);
+        let is_loading = active.map(|t| t.is_loading).unwrap_or(false);
+        let accent = self.ui_accent();
+        let p = self.palette();
+
+        let pwa_name = self
+            .pwa_app
+            .as_ref()
+            .map(|a| a.name.clone())
+            .unwrap_or_else(|| "App".to_string());
+        let host_label = crate::filter::extract_host_lower(active_url)
+            .or_else(|| {
+                self.pwa_app
+                    .as_ref()
+                    .and_then(|a| crate::filter::extract_host_lower(&a.start_url))
+            })
+            .unwrap_or_default();
+        let installed_id = self
+            .pwa_app
+            .as_ref()
+            .and_then(|a| self.pwa_store.find_by_id(&a.app_id))
+            .map(|a| a.id.clone());
+
+        let app_icon: Element<'_, Message> = if let Some(ref h) = self.pwa_icon_handle {
+            image(h.clone())
+                .width(Length::Fixed(16.0))
+                .height(Length::Fixed(16.0))
+                .into()
+        } else if let Some(fav) = self.favicons.get_cached_handle(active_url) {
+            image(fav)
+                .width(Length::Fixed(16.0))
+                .height(Length::Fixed(16.0))
+                .into()
+        } else {
+            image(self.icons.globe.clone())
+                .width(Length::Fixed(16.0))
+                .height(Length::Fixed(16.0))
+                .into()
+        };
+
+        let mut left = row![
+            Self::svg_btn(
+                if can_back {
+                    self.icons.back_on.clone()
+                } else {
+                    self.icons.back_off.clone()
+                },
+                15.0,
+                Message::GoBack,
+                can_back,
+            ),
+            Self::svg_btn(
+                if can_fwd {
+                    self.icons.fwd_on.clone()
+                } else {
+                    self.icons.fwd_off.clone()
+                },
+                15.0,
+                Message::GoForward,
+                can_fwd,
+            ),
+            Self::svg_btn(
+                if is_loading {
+                    self.icons.close.clone()
+                } else {
+                    self.icons.reload.clone()
+                },
+                14.0,
+                Message::StopOrReload,
+                true,
+            ),
+            Space::new().width(Length::Fixed(6.0)),
+            app_icon,
+            text(pwa_name).size(12.5).color(p.text),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center);
+
+        if !host_label.is_empty() {
+            left = left.push(text(format!("· {host_label}")).size(11.5).color(p.text_muted));
+        }
+
+        let drag_area = mouse_area(
+            Space::new()
+                .width(Length::Fill)
+                .height(Length::Fixed(34.0)),
+        )
+        .on_press(Message::DragWindow);
+
+        let pill_btn = |label: &'static str, msg: Message, danger: bool| {
+            let fg = if danger {
+                Color::from_rgb8(248, 113, 113)
+            } else {
+                p.text_muted
+            };
+            button(text(label).size(11.0).color(fg))
+                .on_press(msg)
+                .padding([3, 8])
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                        if danger {
+                            Color::from_rgba(0.94, 0.27, 0.27, 0.18)
+                        } else {
+                            p.surface_hover
+                        }
+                    } else {
+                        Color::TRANSPARENT
+                    })),
+                    border: Border {
+                        color: Color::from_rgba(accent.r, accent.g, accent.b, 0.22),
+                        width: if matches!(status, button::Status::Hovered) { 1.0 } else { 0.0 },
+                        radius: 6.0.into(),
+                    },
+                    ..button::Style::default()
+                })
+        };
+
+        let mut right = row![pill_btn("Open in Ixo", Message::OpenPwaInBrowser, false)]
+            .spacing(4)
+            .align_y(Alignment::Center);
+        if let Some(app_id) = installed_id {
+            right = right.push(pill_btn(
+                "Uninstall",
+                Message::UninstallInstalledPwa(app_id),
+                true,
+            ));
+        }
+        right = right
+            .push(Self::svg_btn(
+                self.icons.minimize.clone(),
+                13.0,
+                Message::MinimizeWindow,
+                true,
+            ))
+            .push(Self::svg_btn(
+                self.icons.maximize.clone(),
+                12.0,
+                Message::ToggleMaximizeWindow,
+                true,
+            ))
+            .push(Self::svg_btn(
+                self.icons.close.clone(),
+                14.0,
+                Message::CloseWindow,
+                true,
+            ));
+
+        container(
+            row![left, drag_area, right]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .width(Length::Fill)
+                .height(Length::Fixed(34.0)),
+        )
+        .padding([0, 8])
+        .width(Length::Fill)
+        .height(Length::Fixed(34.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.chrome)),
+            border: Border {
+                color: p.divider,
+                width: 0.0,
+                radius: 0.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+    }
+
     pub(super) fn view_topbar(&self) -> Element<'_, Message> {
         let active = self.tabs.active_tab();
         let active_url = active.map(|t| t.url.as_str()).unwrap_or("ixo://start");
@@ -649,6 +822,49 @@ impl IxoApp {
                         ..button::Style::default()
                     });
                 url_pill_row = url_pill_row.push(zoom_capsule);
+            }
+            let active_tid = active.map(|t| t.id);
+            let has_pwa_candidate = active_tid
+                .and_then(|tid| self.tab_pwa_candidates.get(&tid))
+                .is_some();
+            let installed_pwa = self.pwa_store.find_for_url(active_url);
+            if installed_pwa.is_some() {
+                url_pill_row = url_pill_row.push(Self::svg_btn(
+                    self.icons.install_app.clone(),
+                    16.0,
+                    Message::TogglePwaPopover,
+                    true,
+                ));
+            } else if has_pwa_candidate {
+                let install_pill = button(
+                    row![
+                        image(self.icons.install_app.clone())
+                            .width(Length::Fixed(14.0))
+                            .height(Length::Fixed(14.0)),
+                        text("Install").size(11.5).color(accent),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::TogglePwaPopover)
+                .padding([2, 8])
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(if matches!(
+                        status,
+                        button::Status::Hovered
+                    ) {
+                        Color::from_rgba(accent.r, accent.g, accent.b, 0.26)
+                    } else {
+                        Color::from_rgba(accent.r, accent.g, accent.b, 0.13)
+                    })),
+                    border: Border {
+                        color: Color::from_rgba(accent.r, accent.g, accent.b, 0.50),
+                        width: 1.1,
+                        radius: 999.0.into(),
+                    },
+                    ..button::Style::default()
+                });
+                url_pill_row = url_pill_row.push(install_pill);
             }
             if crate::browser::video_download::detect_video_site(&active_url).is_some() {
                 url_pill_row = url_pill_row.push(Self::svg_btn(

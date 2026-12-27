@@ -23,6 +23,51 @@ where
     })
 }
 
+fn extract_cli_app_launch_from_args<I, S>(args: I) -> Option<(String, Option<String>)>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut app_url: Option<String> = None;
+    let mut app_id: Option<String> = None;
+    for raw in args {
+        let a = raw.as_ref().trim();
+        if let Some(u) = a.strip_prefix("--app=") {
+            let u = u.trim();
+            if u.starts_with("http://") || u.starts_with("https://") {
+                app_url = Some(u.to_string());
+            }
+        } else if let Some(id) = a.strip_prefix("--app-id=") {
+            let id = id.trim();
+            if !id.is_empty() {
+                app_id = Some(id.to_string());
+            }
+        }
+    }
+    app_url.map(|u| (u, app_id))
+}
+
+fn resolve_pwa_window_config(url: &str, app_id: Option<&str>) -> browser::pwa::PwaWindowConfig {
+    let store = browser::pwa::PwaStore::load();
+    if let Some(id) = app_id {
+        if let Some(installed) = store.find_by_id(id) {
+            let mut cfg = browser::pwa::PwaWindowConfig::from_installed(installed);
+            if !url.is_empty() {
+                cfg.start_url = url.to_string();
+            }
+            return cfg;
+        }
+    }
+    if let Some(installed) = store.find_for_url(url) {
+        let mut cfg = browser::pwa::PwaWindowConfig::from_installed(installed);
+        if !url.is_empty() {
+            cfg.start_url = url.to_string();
+        }
+        return cfg;
+    }
+    browser::pwa::PwaWindowConfig::from_ad_hoc(url, app_id)
+}
+
 fn extract_cli_url() -> Option<String> {
     for arg in std::env::args().skip(1) {
         let a = arg.trim();
@@ -100,6 +145,33 @@ mod file_url_tests {
             "file://server/share/x.html"
         );
         assert_eq!(path_to_file_url(r"C:\dir\100%.html"), "file:///C:/dir/100%25.html");
+    }
+
+    #[test]
+    fn parses_app_launch_cli_flags_and_ipc_roundtrip() {
+        let parsed = super::extract_cli_app_launch_from_args([
+            "--app=https://web.whatsapp.com/",
+            "--app-id=web-whatsapp-com-deadbeef",
+        ]);
+        assert_eq!(
+            parsed,
+            Some((
+                "https://web.whatsapp.com/".to_string(),
+                Some("web-whatsapp-com-deadbeef".to_string())
+            ))
+        );
+        assert!(super::extract_cli_app_launch_from_args(["https://example.com"]).is_none());
+        let encoded = crate::ipc::encode_app_launch_target(
+            "https://web.whatsapp.com/?a=1&b=2",
+            Some("wa-1"),
+        );
+        assert_eq!(
+            crate::ipc::decode_app_launch_target(&encoded),
+            Some((
+                "https://web.whatsapp.com/?a=1&b=2".to_string(),
+                Some("wa-1".to_string())
+            ))
+        );
     }
 
     #[test]
@@ -224,13 +296,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let is_private = has_private_flag_in_args(std::env::args().skip(1));
     storage::set_private_mode(is_private);
 
-    let cli_url = extract_cli_url();
+    let cli_app_raw = extract_cli_app_launch_from_args(std::env::args().skip(1));
+    let cli_url = if cli_app_raw.is_some() {
+        None
+    } else {
+        extract_cli_url()
+    };
     // Anchor working directory to the bundle directory after parsing any relative CLI paths,
     // so shortcuts with empty/System32 WorkingDir (e.g. pinned taskbar icons) work reliably.
     ensure_runtime_working_dir();
 
     if ipc::should_use_single_instance_ipc(is_private) {
-        if let Some(ref url) = cli_url {
+        if let Some((ref app_url, ref app_id)) = cli_app_raw {
+            let ipc_target = ipc::encode_app_launch_target(app_url, app_id.as_deref());
+            if ipc::try_forward_url_to_running_instance(&ipc_target) {
+                return Ok(());
+            }
+        } else if let Some(ref url) = cli_url {
             if ipc::try_forward_url_to_running_instance(url) {
                 return Ok(());
             }
@@ -256,7 +338,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if ipc::should_use_single_instance_ipc(is_private) {
             for _ in 0..4 {
                 std::thread::sleep(std::time::Duration::from_millis(250));
-                let handed_off = if let Some(ref url) = cli_url {
+                let handed_off = if let Some((ref app_url, ref app_id)) = cli_app_raw {
+                    let ipc_target = ipc::encode_app_launch_target(app_url, app_id.as_deref());
+                    ipc::try_forward_url_to_running_instance(&ipc_target)
+                } else if let Some(ref url) = cli_url {
                     ipc::try_forward_url_to_running_instance(url)
                 } else {
                     ipc::try_focus_running_instance()
@@ -276,9 +361,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(err);
     }
 
+    let cli_app = cli_app_raw
+        .as_ref()
+        .map(|(url, id)| resolve_pwa_window_config(url, id.as_deref()));
+
     diag::note("Chromium started; opening the window");
     let res = iced::daemon(
-        move || IxoDaemon::boot(cli_url.clone()),
+        move || IxoDaemon::boot_with_app(cli_url.clone(), cli_app.clone()),
         IxoDaemon::update,
         IxoDaemon::view,
     )

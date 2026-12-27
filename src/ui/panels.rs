@@ -3528,7 +3528,78 @@ impl IxoApp {
             .push(row_btn("Find in Page...", "Ctrl+F", Message::OpenFindBar))
             .push(row_btn("Reader Mode", "", Message::ToggleReaderMode))
             .push(row_btn("Quick Scratchpad", "", Message::ToggleScratchpadDrawer))
-            .push(row_btn("Translate Page...", "", Message::ToggleTranslatePopover))
+            .push(row_btn("Translate Page...", "", Message::ToggleTranslatePopover));
+
+        let active_web_url = self
+            .tabs
+            .active_tab()
+            .map(|t| t.url.as_str())
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"));
+        if let Some(web_url) = active_web_url {
+            if let Some(installed) = self.pwa_store.find_for_url(web_url) {
+                col = col.push(
+                    button(
+                        row![
+                            text(format!("Open in {}", installed.name))
+                                .size(12.5)
+                                .color(p.text),
+                            Space::new().width(Length::Fill),
+                            text("App").size(11).color(p.text_muted),
+                        ]
+                        .align_y(Alignment::Center),
+                    )
+                    .on_press(Message::LaunchInstalledPwa(installed.id.clone()))
+                    .padding([7, 12])
+                    .width(Length::Fill)
+                    .style(move |_, status| button::Style {
+                        background: if matches!(status, button::Status::Hovered) {
+                            Some(Background::Color(p.surface_hover))
+                        } else {
+                            None
+                        },
+                        border: Border {
+                            radius: 6.0.into(),
+                            ..Border::default()
+                        },
+                        ..button::Style::default()
+                    }),
+                );
+            } else {
+                let pwa_label = self
+                    .tabs
+                    .active_tab()
+                    .and_then(|t| self.tab_pwa_candidates.get(&t.id))
+                    .map(|c| format!("Install {}...", c.name))
+                    .unwrap_or_else(|| "Install Page as App...".to_string());
+                col = col.push(
+                    button(
+                        row![
+                            text(pwa_label).size(12.5).color(p.text),
+                            Space::new().width(Length::Fill),
+                            text("PWA").size(11).color(p.text_muted),
+                        ]
+                        .align_y(Alignment::Center),
+                    )
+                    .on_press(Message::TogglePwaPopover)
+                    .padding([7, 12])
+                    .width(Length::Fill)
+                    .style(move |_, status| button::Style {
+                        background: if matches!(status, button::Status::Hovered) {
+                            Some(Background::Color(p.surface_hover))
+                        } else {
+                            None
+                        },
+                        border: Border {
+                            radius: 6.0.into(),
+                            ..Border::default()
+                        },
+                        ..button::Style::default()
+                    }),
+                );
+            }
+        }
+
+        col = col
             .push(zoom_row)
             .push(row_btn(
                 "Eco Mode",

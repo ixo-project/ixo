@@ -88,6 +88,46 @@ const MAX_IPC_LINE_BYTES: u64 = 4096;
 const IPC_READ_TIMEOUT: Duration = Duration::from_secs(2);
 const ACCEPTED_SCHEMES: [&str; 5] = ["http://", "https://", "file://", "ixo://", "view-source:"];
 pub const FOCUS_WINDOW_SIGNAL: &str = "ixo://__focus__";
+pub const APP_LAUNCH_PREFIX: &str = "ixo://__app__?";
+
+/// Encodes a `--app=<url>` launch for single-instance IPC handoff to the running daemon.
+pub fn encode_app_launch_target(url: &str, app_id: Option<&str>) -> String {
+    use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+    let enc_url = utf8_percent_encode(url.trim(), NON_ALPHANUMERIC).to_string();
+    match app_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) => {
+            let enc_id = utf8_percent_encode(id, NON_ALPHANUMERIC).to_string();
+            format!("{APP_LAUNCH_PREFIX}id={enc_id}&url={enc_url}")
+        }
+        None => format!("{APP_LAUNCH_PREFIX}url={enc_url}"),
+    }
+}
+
+/// Decodes an `ixo://__app__?...` IPC payload into `(url, optional_app_id)`.
+pub fn decode_app_launch_target(target: &str) -> Option<(String, Option<String>)> {
+    let query = target.strip_prefix(APP_LAUNCH_PREFIX)?;
+    let mut url: Option<String> = None;
+    let mut app_id: Option<String> = None;
+    for pair in query.split('&') {
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
+        let decoded = percent_encoding::percent_decode_str(v)
+            .decode_utf8()
+            .ok()?
+            .into_owned();
+        match k {
+            "url" => url = Some(decoded),
+            "id" if !decoded.is_empty() => app_id = Some(decoded),
+            _ => {}
+        }
+    }
+    let url = url?;
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return None;
+    }
+    Some((url, app_id))
+}
 
 fn read_forwarded_target<R: Read>(source: R) -> Option<String> {
     let mut line = String::new();

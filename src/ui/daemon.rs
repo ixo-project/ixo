@@ -49,6 +49,28 @@ pub fn build_window_settings(size: Size) -> window::Settings {
     }
 }
 
+pub fn build_window_settings_for_pwa(
+    size: Size,
+    pwa: &crate::browser::pwa::PwaWindowConfig,
+) -> window::Settings {
+    let icon = crate::browser::pwa::load_pwa_window_icon(pwa.icon_path.as_deref())
+        .or_else(load_window_icon);
+    window::Settings {
+        size,
+        min_size: Some(Size::new(420.0, 360.0)),
+        maximized: false,
+        decorations: false,
+        exit_on_close_request: false,
+        icon,
+        #[cfg(target_os = "linux")]
+        platform_specific: window::settings::PlatformSpecific {
+            application_id: pwa.wm_class(),
+            ..Default::default()
+        },
+        ..window::Settings::default()
+    }
+}
+
 /// Selects the target window for single-instance IPC forwarded URLs and focus signals:
 /// prefers the currently focused open window, then the most recently focused open window,
 /// then falls back to the first open window in creation order.
@@ -127,6 +149,13 @@ pub struct IxoDaemon {
 
 impl IxoDaemon {
     pub fn boot(initial_cli_url: Option<String>) -> (Self, Task<DaemonMessage>) {
+        Self::boot_with_app(initial_cli_url, None)
+    }
+
+    pub fn boot_with_app(
+        initial_cli_url: Option<String>,
+        initial_app: Option<crate::browser::pwa::PwaWindowConfig>,
+    ) -> (Self, Task<DaemonMessage>) {
         let is_private = crate::storage::is_private_mode();
         let ipc_rx = if crate::ipc::should_use_single_instance_ipc(is_private) {
             Some(crate::ipc::start_ipc_server())
@@ -147,10 +176,20 @@ impl IxoDaemon {
             .filter(|&h| h >= 420.0 && h <= 4320.0)
             .unwrap_or(820.0);
 
-        let (first_id, open_task) =
-            window::open(build_window_settings(Size::new(init_w, init_h)));
-        let (first_app, boot_task) =
-            IxoApp::boot_primary(first_id, initial_cli_url, (init_w, init_h));
+        let (first_id, open_task, first_app, boot_task, primary_window_id) =
+            if let Some(pwa) = initial_app {
+                let app_size = Size::new(1120.0, 760.0);
+                let (id, open_t) = window::open(build_window_settings_for_pwa(app_size, &pwa));
+                let (app, boot_t) =
+                    IxoApp::boot_app_window(id, pwa, (app_size.width, app_size.height));
+                (id, open_t, app, boot_t, None)
+            } else {
+                let (id, open_t) =
+                    window::open(build_window_settings(Size::new(init_w, init_h)));
+                let (app, boot_t) =
+                    IxoApp::boot_primary(id, initial_cli_url, (init_w, init_h));
+                (id, open_t, app, boot_t, Some(id))
+            };
 
         let mut windows = HashMap::new();
         windows.insert(first_id, first_app);
@@ -158,7 +197,7 @@ impl IxoDaemon {
         let mut daemon = Self {
             windows,
             window_order: vec![first_id],
-            primary_window_id: Some(first_id),
+            primary_window_id,
             focused_window_id: Some(first_id),
             last_focused_window_id: Some(first_id),
             ipc_rx,
@@ -366,7 +405,28 @@ impl IxoDaemon {
             }
         }
         for fwd in forwarded_items {
-            if let Some(target_wid) = self.ipc_target_window() {
+            if let Some((app_url, app_id)) = crate::ipc::decode_app_launch_target(&fwd.target) {
+                let store = crate::browser::pwa::PwaStore::load();
+                let pwa = app_id
+                    .as_deref()
+                    .and_then(|id| store.find_by_id(id))
+                    .or_else(|| store.find_for_url(&app_url))
+                    .map(|installed| {
+                        let mut cfg = crate::browser::pwa::PwaWindowConfig::from_installed(installed);
+                        cfg.start_url = app_url.clone();
+                        cfg
+                    })
+                    .unwrap_or_else(|| {
+                        crate::browser::pwa::PwaWindowConfig::from_ad_hoc(
+                            &app_url,
+                            app_id.as_deref(),
+                        )
+                    });
+                tasks.push(self.open_pwa_window(pwa));
+                fwd.done();
+                continue;
+            }
+            if let Some(target_wid) = self.ipc_browser_target_window() {
                 if let Some(app) = self.windows.get_mut(&target_wid) {
                     if fwd.target != crate::ipc::FOCUS_WINDOW_SIGNAL {
                         app.open_tab_with_url(&fwd.target);
@@ -376,6 +436,16 @@ impl IxoDaemon {
                     tasks.push(window::gain_focus(target_wid));
                     fwd.done();
                 }
+            } else {
+                // Only standalone PWA windows are currently open; open a normal browser window
+                // for external links or focus launches so PWA windows stay clean single-app views.
+                let url = if fwd.target == crate::ipc::FOCUS_WINDOW_SIGNAL {
+                    "ixo://start".to_string()
+                } else {
+                    fwd.target.clone()
+                };
+                tasks.push(self.open_secondary_window(None, url, None));
+                fwd.done();
             }
         }
 
@@ -476,6 +546,50 @@ impl IxoDaemon {
         )
     }
 
+    fn ipc_browser_target_window(&self) -> Option<window::Id> {
+        select_ipc_target_window(
+            self.focused_window_id,
+            self.last_focused_window_id,
+            &self.window_order,
+            |id| self.windows.get(&id).is_some_and(|w| w.pwa_app.is_none()),
+        )
+    }
+
+    fn open_pwa_window(
+        &mut self,
+        pwa: crate::browser::pwa::PwaWindowConfig,
+    ) -> Task<DaemonMessage> {
+        // If this PWA already has an open standalone App Window, focus and unminimize it.
+        if let Some((&existing_id, _)) = self
+            .windows
+            .iter()
+            .find(|(_, w)| w.pwa_app.as_ref().is_some_and(|p| p.app_id == pwa.app_id))
+        {
+            self.focused_window_id = Some(existing_id);
+            self.last_focused_window_id = Some(existing_id);
+            return Task::batch([
+                window::minimize(existing_id, false),
+                window::gain_focus(existing_id),
+            ]);
+        }
+
+        let app_size = Size::new(1120.0, 760.0);
+        let (new_id, open_task) = window::open(build_window_settings_for_pwa(app_size, &pwa));
+        let (new_app, boot_task) =
+            IxoApp::boot_app_window(new_id, pwa, (app_size.width, app_size.height));
+
+        self.windows.insert(new_id, new_app);
+        self.window_order.push(new_id);
+        self.focused_window_id = Some(new_id);
+        self.last_focused_window_id = Some(new_id);
+        self.sync_global_aggregates();
+
+        Task::batch([
+            open_task.map(DaemonMessage::WindowOpened),
+            boot_task.map(move |m| DaemonMessage::Window(new_id, m)),
+        ])
+    }
+
     fn open_secondary_window(
         &mut self,
         source_wid: Option<window::Id>,
@@ -532,8 +646,10 @@ impl IxoDaemon {
             } else {
                 app.downloads.save();
             }
-            app.set_session_owner(true);
-            app.flush_session_save();
+            if app.pwa_app.is_none() {
+                app.set_session_owner(true);
+                app.flush_session_save();
+            }
             app.shutdown_all_webviews();
             self.primary_window_id = None;
             self.sync_global_aggregates();
@@ -541,13 +657,17 @@ impl IxoDaemon {
         }
 
         crate::diag::note("Window closed; remaining windows stay open");
-        if app.is_session_owner() {
+        if app.is_session_owner() && app.pwa_app.is_none() {
             app.flush_session_save();
         }
         app.shutdown_all_webviews();
 
         if self.primary_window_id == Some(id) {
-            let next_primary = self.window_order.first().copied();
+            let next_primary = self
+                .window_order
+                .iter()
+                .copied()
+                .find(|wid| self.windows.get(wid).is_some_and(|w| w.pwa_app.is_none()));
             self.primary_window_id = next_primary;
             if let Some(next_id) = next_primary {
                 if let Some(next_app) = self.windows.get_mut(&next_id) {
@@ -577,8 +697,10 @@ impl IxoDaemon {
                 } else {
                     primary.downloads.save();
                 }
-                primary.set_session_owner(true);
-                primary.flush_session_save();
+                if primary.pwa_app.is_none() {
+                    primary.set_session_owner(true);
+                    primary.flush_session_save();
+                }
             }
         }
 
@@ -606,6 +728,17 @@ impl IxoDaemon {
             match req {
                 WindowRequest::OpenNewWindow { url, title } => {
                     tasks.push(self.open_secondary_window(Some(source_wid), url, title));
+                }
+                WindowRequest::OpenAppWindow(pwa) => {
+                    tasks.push(self.open_pwa_window(pwa));
+                }
+                WindowRequest::SyncPwaStore => {
+                    let fresh = crate::browser::pwa::PwaStore::load();
+                    for (&wid, app) in &mut self.windows {
+                        if wid != source_wid {
+                            app.pwa_store = fresh.clone();
+                        }
+                    }
                 }
                 WindowRequest::SyncFreezeOnlyMode(enabled) => {
                     for (&wid, app) in &mut self.windows {

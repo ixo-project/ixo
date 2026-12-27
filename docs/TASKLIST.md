@@ -717,6 +717,25 @@
   - [x] Re-check `foreground_urls_snapshot()` after pre-freeze GC in `set_tab_frozen_by_url()` so an active tab is never frozen by a delayed background freeze thread
 - [x] **45.4 — Unit Tests & Verification**
   - [x] Add unit tests for `youtube_ads.js` real `JSON.parse`/`Response.prototype.json` execution, `format_linux_notification()`, Service Worker response filter streaming, Linux PNG icon materialization, and freeze abort guard; verify `cargo check --all-targets` (0 warnings) & `cargo test` (263/263 passed)
+- [x] **45.5 — Fix Service Worker Notification Bypass via Browser-Level CDP (`web.whatsapp.com` / `discord.com` never falling back to Chromium toast or Chromium logo)**
+  - [x] Live CEF 158 testing proved Service Worker script loads (`sw.js`) bypass `CefRequestHandler` and `CefRequestContextHandler` completely; removed the dead `SwNotifResponseFilter` / `SwScriptResourceRequestHandler` / `IxoRequestContextHandler` / `shared_request_context` code from `src/engine/mod.rs`
+  - [x] Added browser-event sink + `send_no_wait()` to `src/engine/cdp_pipe.rs` and implemented a lightweight `service_worker`-only CDP interceptor (`Target.setDiscoverTargets` + `Target.setAutoAttach` with `waitForDebuggerOnStart: false` + `Runtime.addBinding("__ixoSwNotify")` + duplicate-target dedup) in `src/engine/cdp_mem.rs` supporting both production `--remote-debugging-pipe` and `IXO_CDP_PORT=1`
+  - [x] Wired startup launch (`start_sw_notification_interceptor`) and live permission updates (`notify_sw_permission_changed`) in `src/engine/mod.rs`, preserving `CHROME_DESKTOP=ixo.desktop` for MPRIS media playback logo
+  - [x] Verified `cargo check --all-targets` (0 warnings), `cargo test --locked --offline` (`264/264` passed), and live CEF end-to-end Service Worker verification in both production `cdp_pipe` and `IXO_CDP_PORT=1` modes (exact 1 `notify-send` call with `ixo.png` + `Wifeyy💝 · localhost` + `Halo sayang udah makan?`)
+
+---
+
+### Phase 46: Native PWA Detection, Install UI & Standalone App Windows
+- [x] **46.1 — Core PWA Store, Icon Materializer & Cross-OS Launcher Installer (`src/browser/pwa.rs`)**
+  - [x] Implement `PwaCandidate`, `InstalledPwa`, `PwaStore` (`~/.local/share/ixo/pwa_apps.json`), deterministic app IDs, icon download/decode to 128×128 PNG (`~/.local/share/ixo/pwa_icons/<id>.png`), and native OS shortcut install/uninstall (Linux `.desktop` with `StartupWMClass=ixo-pwa-<id>`, Windows Start Menu `.lnk` + `.ico`, macOS `.app` launcher)
+- [x] **46.2 — CLI `--app=<url>` & Single-Instance IPC App Launch (`src/main.rs`, `src/ipc.rs`, `src/ui/daemon.rs`)**
+  - [x] Parse `--app=<url>` + `--app-id=<id>`, forward `ixo://__app__?...` over single-instance IPC, focus existing open App Window or spawn a new standalone App Window in the same Ixo process with per-app window icon and Wayland `application_id`
+- [x] **46.3 — Automatic Web App Manifest Detection (`src/engine/mod.rs`)**
+  - [x] Detect `<link rel="manifest">` on `on_load_end` via authenticated page `fetch()`, resolve `start_url`/`scope`/`icons`, emit `EngineEvent::PwaManifestDetected`, and clear on main-frame navigation
+- [x] **46.4 — Address Bar Install Icon, Popover, App Menu & Standalone App Titlebar (`src/ui/icons.rs`, `src/ui/chrome.rs`, `src/ui/overlays.rs`, `src/ui/panels.rs`, `src/ui/app.rs`, `src/ui/update_*.rs`)**
+  - [x] Add `ICON_INSTALL_APP` to address bar when a PWA manifest is detected (plus "Open App" when already installed), Install/Manage popover with editable app name, App Menu install/launch entries, and minimal chrome-free Standalone App Window titlebar
+- [x] **46.5 — Unit Tests, Live Verification & Release `v1.8.14`**
+  - [x] Verify `cargo check --all-targets`, `cargo test` (269/269), Node.js manifest detector check, `scripts/release-notes.py --check`, live PWA verification, and cut `v1.8.14` release
 
 
 

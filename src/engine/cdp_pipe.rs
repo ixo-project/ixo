@@ -39,6 +39,7 @@ struct Pipe {
 }
 
 static PIPE: OnceLock<Pipe> = OnceLock::new();
+static BROWSER_EVENT_TX: OnceLock<Mutex<Option<mpsc::Sender<Value>>>> = OnceLock::new();
 static PREPARED: Mutex<Option<(File, File, Option<String>)>> = Mutex::new(None);
 /// `--remote-debugging-io-pipes` value (Windows). Kept apart from PREPARED because the pipe ends
 /// are taken by [`start`] before CEF builds its command line.
@@ -119,6 +120,41 @@ pub fn relaunch_with_port_after_failure() -> Option<i32> {
     Some(status.code().unwrap_or(1))
 }
 
+/// Registers a sink for browser-level CDP events and unmatched flat session events
+/// (used by the Service Worker notification interceptor).
+pub fn set_browser_event_sink(tx: mpsc::Sender<Value>) {
+    if let Ok(mut slot) = BROWSER_EVENT_TX.get_or_init(|| Mutex::new(None)).lock() {
+        *slot = Some(tx);
+    }
+}
+
+/// Clears the browser-level CDP event sink (e.g. on shutdown).
+pub fn clear_browser_event_sink() {
+    if let Some(slot) = BROWSER_EVENT_TX.get() {
+        if let Ok(mut guard) = slot.lock() {
+            *guard = None;
+        }
+    }
+}
+
+/// Sends a CDP command over the private pipe without waiting for a response.
+/// Replies are ignored cleanly by [`dispatch`] because the command ID is not registered
+/// in `pending`.
+pub fn send_no_wait(method: &str, params: Value, session: Option<&str>) -> io::Result<()> {
+    let pipe = PIPE
+        .get()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "CDP pipe not active"))?;
+    if !is_alive() {
+        return Err(io::Error::new(io::ErrorKind::BrokenPipe, "CDP pipe closed"));
+    }
+    let id = next_id(pipe);
+    let mut msg = json!({ "id": id, "method": method, "params": params });
+    if let Some(s) = session {
+        msg["sessionId"] = Value::String(s.to_string());
+    }
+    write_message(pipe, &msg)
+}
+
 /// Starts the reader thread. Call right after the pipe switches were handed to Chromium.
 pub fn start() {
     let Some((reader, writer, _)) = PREPARED.lock().ok().and_then(|mut g| g.take()) else {
@@ -190,6 +226,7 @@ fn reader_loop(mut reader: File) {
             s.clear();
         }
     }
+    clear_browser_event_sink();
 }
 
 fn dispatch(value: Value) {
@@ -209,6 +246,13 @@ fn dispatch(value: Value) {
             .lock()
             .ok()
             .and_then(|s| s.get(session).cloned());
+        if let Some(tx) = tx {
+            let _ = tx.send(value);
+            return;
+        }
+    }
+    if let Some(slot) = BROWSER_EVENT_TX.get() {
+        let tx = slot.lock().ok().and_then(|g| g.clone());
         if let Some(tx) = tx {
             let _ = tx.send(value);
         }

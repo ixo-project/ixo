@@ -307,6 +307,250 @@ impl IxoApp {
         )
     }
 
+    pub(super) fn view_pwa_install_popover_overlay(&self) -> Option<Element<'_, Message>> {
+        if !self.pwa_popover_open {
+            return None;
+        }
+        let active = self.tabs.active_tab()?;
+        let active_url = active.url.as_str();
+        if is_internal_page(active_url) || active_url.is_empty() {
+            return None;
+        }
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let pop_bg = p.menu;
+        let pop_border = p.border;
+        let installed = self.pwa_store.find_for_url(active_url).cloned();
+        let host = crate::filter::extract_host_lower(active_url).unwrap_or_default();
+
+        let site_icon: Element<'_, Message> = if let Some(fav) = self.favicons.get_cached_handle(active_url) {
+            image(fav)
+                .width(Length::Fixed(22.0))
+                .height(Length::Fixed(22.0))
+                .into()
+        } else {
+            image(self.icons.install_app.clone())
+                .width(Length::Fixed(22.0))
+                .height(Length::Fixed(22.0))
+                .into()
+        };
+        let mut col = column![
+            row![
+                site_icon,
+                column![
+                    text(if installed.is_some() {
+                        "Web App Installed"
+                    } else {
+                        "Install Web App"
+                    })
+                    .size(13.5)
+                    .color(p.text),
+                    text(host).size(11.5).color(p.text_muted),
+                ]
+                .spacing(1),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+            container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(move |_| {
+                container::Style {
+                    background: Some(Background::Color(p.divider)),
+                    ..container::Style::default()
+                }
+            }),
+        ]
+        .spacing(10)
+        .padding(14)
+        .width(Length::Fixed(310.0));
+
+        if let Some(app) = installed {
+            col = col
+                .push(
+                    text(format!(
+                        "\"{}\" is installed as a standalone app with its own launcher shortcut.",
+                        app.name
+                    ))
+                    .size(12.0)
+                    .color(p.text_muted),
+                )
+                .push(
+                    row![
+                        button(
+                            container(text("Uninstall").size(12.0).color(Color::from_rgb8(248, 113, 113)))
+                                .center_x(Length::Fill),
+                        )
+                        .on_press(Message::UninstallInstalledPwa(app.id.clone()))
+                        .padding([7, 12])
+                        .width(Length::FillPortion(1))
+                        .style(move |_, status| button::Style {
+                            background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                                Color::from_rgba(0.94, 0.27, 0.27, 0.20)
+                            } else {
+                                Color::from_rgba(0.94, 0.27, 0.27, 0.10)
+                            })),
+                            border: Border {
+                                color: Color::from_rgba(0.94, 0.27, 0.27, 0.40),
+                                width: 1.0,
+                                radius: 8.0.into(),
+                            },
+                            ..button::Style::default()
+                        }),
+                        button(
+                            container(text("Open App").size(12.0).color(Color::WHITE))
+                                .center_x(Length::Fill),
+                        )
+                        .on_press(Message::LaunchInstalledPwa(app.id))
+                        .padding([7, 12])
+                        .width(Length::FillPortion(1))
+                        .style(move |_, status| button::Style {
+                            background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                                Color::from_rgba(accent.r, accent.g, accent.b, 0.90)
+                            } else {
+                                accent
+                            })),
+                            border: Border {
+                                radius: 8.0.into(),
+                                ..Border::default()
+                            },
+                            ..button::Style::default()
+                        }),
+                    ]
+                    .spacing(8),
+                );
+        } else {
+            col = col
+                .push(text("App name").size(12.0).color(p.text))
+                .push(
+                    text_input("App name", &self.pwa_name_input)
+                        .on_input(Message::PwaNameChanged)
+                        .on_submit(Message::ConfirmInstallPwa)
+                        .padding([7, 10])
+                        .size(12.5)
+                        .style(move |_, status| text_input::Style {
+                            background: Background::Color(p.input_bg),
+                            border: Border {
+                                color: if matches!(status, text_input::Status::Focused { .. }) {
+                                    accent
+                                } else {
+                                    p.border
+                                },
+                                width: 1.3,
+                                radius: 8.0.into(),
+                            },
+                            icon: p.text_muted,
+                            placeholder: p.text_muted,
+                            value: p.text,
+                            selection: Color::from_rgba(accent.r, accent.g, accent.b, 0.25),
+                        }),
+                )
+                .push(
+                    text("Adds a launcher shortcut and opens in its own standalone window sharing your Ixo session.")
+                        .size(11.0)
+                        .color(p.text_muted),
+                );
+            if let Some(ref msg) = self.pwa_status_msg {
+                col = col.push(
+                    text(msg.clone())
+                        .size(11.5)
+                        .color(Color::from_rgb8(248, 113, 113)),
+                );
+            }
+            let install_label = if self.pwa_installing {
+                "Installing..."
+            } else {
+                "Install"
+            };
+            let mut install_btn = button(
+                container(text(install_label).size(12.0).color(Color::WHITE))
+                    .center_x(Length::Fill),
+            )
+            .padding([7, 12])
+            .width(Length::FillPortion(1))
+            .style(move |_, status| button::Style {
+                background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                    Color::from_rgba(accent.r, accent.g, accent.b, 0.90)
+                } else {
+                    accent
+                })),
+                border: Border {
+                    radius: 8.0.into(),
+                    ..Border::default()
+                },
+                ..button::Style::default()
+            });
+            if !self.pwa_installing {
+                install_btn = install_btn.on_press(Message::ConfirmInstallPwa);
+            }
+            col = col.push(
+                row![
+                    button(
+                        container(text("Cancel").size(12.0).color(p.text))
+                            .center_x(Length::Fill),
+                    )
+                    .on_press(Message::CloseOverlays)
+                    .padding([7, 12])
+                    .width(Length::FillPortion(1))
+                    .style(move |_, status| button::Style {
+                        background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                            p.surface_hover
+                        } else {
+                            p.input_bg
+                        })),
+                        border: Border {
+                            color: p.border,
+                            width: 1.0,
+                            radius: 8.0.into(),
+                        },
+                        ..button::Style::default()
+                    }),
+                    install_btn,
+                ]
+                .spacing(8),
+            );
+        }
+
+        let card = container(col).style(move |_| container::Style {
+            background: Some(Background::Color(pop_bg)),
+            border: Border {
+                color: pop_border,
+                width: 1.0,
+                radius: 12.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+        let (card_left, arrow_left) =
+            self.popover_horizontal_placement(310.0, (self.window_width - 280.0).max(200.0));
+        let top_y = self.popover_top_y();
+        let pop_with_arrow = column![
+            container(PopoverArrow::up(pop_bg, pop_border))
+                .width(Length::Fixed(310.0))
+                .padding(iced::Padding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: arrow_left,
+                }),
+            card,
+        ]
+        .spacing(0);
+
+        Some(
+            mouse_area(
+                container(pop_with_arrow)
+                    .padding(iced::Padding {
+                        top: top_y,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: card_left,
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            )
+            .on_press(Message::CloseOverlays)
+            .into(),
+        )
+    }
+
     pub(super) fn view_bookmark_popover_overlay(&self) -> Option<Element<'_, Message>> {
         if !self.bookmark_popover_open {
             return None;

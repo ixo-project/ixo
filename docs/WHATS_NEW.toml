@@ -2,16 +2,12 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Hotfix for YouTube blank/offline/frozen playback regressions, native Ixo-branded Linux notifications, and zero-CDP Service Worker notification interception."
+tagline = "Native PWA Install & Standalone App Windows, plus live-verified Service Worker notification interception so WhatsApp and Discord notifications always show Ixo's logo and full message text."
 
 [[new]]
-title = "Zero-CDP Service Worker Notification Interception & Native Linux Branding"
-summary = "Service Worker showNotification() calls (such as WhatsApp Web) now route natively through Ixo via a streaming CefResponseFilter and local 204 endpoint, always showing Ixo's PNG logo alongside sender/group, full message text, and website origin."
+title = "Native PWA Install & Standalone App Windows"
+summary = "Sites with a Web App Manifest now show an Install button right in the address bar (and any site can be installed from the App Menu), creating a native OS launcher shortcut with the app's own icon and opening a clean, chrome-free Standalone App Window inside the same Ixo process."
 
 [[fixes]]
-title = "YouTube Blank Feed, False Offline, Frozen Progress Bar & Playback Fix"
-summary = "Fixed recursive JSON.parse and Response.prototype.json wrapper shadowing in YouTube stealth mode while keeping zero-ad [native code] masking intact, and improved CORS headers on local YouTube stealth surrogates."
-
-[[fixes]]
-title = "Stage-1 Tab Freeze & Unfreeze Race Fixes"
-summary = "Prevented minimized windows from dropping frozen-tab tracking without unfreezing, and re-checked foreground tab URLs after pre-freeze GC so a delayed freeze thread never freezes an active tab."
+title = "WhatsApp & Discord Service Worker Notification Fix"
+summary = "Replaced the bypassed CEF response filter with a lightweight service_worker-only CDP interceptor so already-cached Service Workers never fall back to Chromium's logo or hide message text behind web.whatsapp.com..., while keeping Ixo's logo on media playback."
