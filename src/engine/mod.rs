@@ -51,7 +51,8 @@ use cef::{
     WrapRenderProcessHandler,
     wrap_app, wrap_client, wrap_context_menu_handler, wrap_cookie_visitor, wrap_display_handler, wrap_download_handler,
     wrap_dialog_handler, wrap_life_span_handler, wrap_load_handler, wrap_permission_handler, wrap_render_handler,
-    wrap_request_handler, wrap_resource_handler, wrap_resource_request_handler, wrap_task,
+    wrap_request_context_handler, wrap_request_handler, wrap_resource_handler,
+    wrap_resource_request_handler, wrap_response_filter, wrap_task,
     AcceleratedPaintInfo, AlphaType, App,
     BeforeDownloadCallback, Browser,
     BrowserSettings, Callback, CefString, CefStringList, Client, ColorType, CommandLine, ContextMenuHandler,
@@ -61,20 +62,22 @@ use cef::{
     ImplDisplayHandler, ImplDragData, ImplFileDialogCallback,
     ImplDownloadHandler, ImplDownloadItem, ImplDownloadItemCallback, ImplFrame, ImplImage,
     ImplLifeSpanHandler, ImplLoadHandler, ImplMediaAccessCallback, ImplPermissionHandler,
-    ImplPermissionPromptCallback, ImplPreferenceManager, ImplRenderHandler, ImplRequest,
-    ImplRequestHandler, ImplResourceHandler, ImplResourceRequestHandler, ImplResponse,
+    ImplPermissionPromptCallback, ImplPostData, ImplPostDataElement, ImplPreferenceManager,
+    ImplRenderHandler, ImplRequest, ImplRequestContextHandler, ImplRequestHandler,
+    ImplResourceHandler, ImplResourceRequestHandler, ImplResponse, ImplResponseFilter,
     ImplRunContextMenuCallback, ImplTask, ImplValue,
     KeyEvent, KeyEventType, LifeSpanHandler, LoadHandler, LogSeverity, MediaAccessCallback,
     MenuModel, MouseButtonType, MouseEvent, PaintElementType, PermissionHandler,
-    PermissionPromptCallback, PermissionRequestResult, PopupFeatures, Rect, RenderHandler,
-    Request, RequestHandler, ResourceHandler, ResourceReadCallback, ResourceRequestHandler,
-    ResourceType, Response, ReturnValue,
+    PermissionPromptCallback, PermissionRequestResult, PopupFeatures, PostdataelementType, Rect,
+    RenderHandler, Request, RequestContext, RequestContextHandler, RequestHandler, ResourceHandler,
+    ResourceReadCallback, ResourceRequestHandler, ResourceType, Response, ResponseFilter,
+    ResponseFilterStatus, ReturnValue,
     RunContextMenuCallback, ScreenInfo,
     Settings, Task, ThreadId, WindowInfo, WindowOpenDisposition, WrapApp, WrapClient, WrapContextMenuHandler,
     WrapCookieVisitor, WrapDialogHandler,
     WrapDisplayHandler, WrapDownloadHandler, WrapLifeSpanHandler, WrapLoadHandler,
-    WrapPermissionHandler, WrapRenderHandler, WrapRequestHandler, WrapResourceHandler,
-    WrapResourceRequestHandler, WrapTask,
+    WrapPermissionHandler, WrapRenderHandler, WrapRequestContextHandler, WrapRequestHandler,
+    WrapResourceHandler, WrapResourceRequestHandler, WrapResponseFilter, WrapTask,
 };
 
 use crate::storage::{
@@ -504,11 +507,90 @@ pub fn send_os_notification(title: &str, body: &str) {
     show_desktop_notification(title, body, "ixo.local");
 }
 
+#[cfg(target_os = "linux")]
+const LINUX_NOTIF_ICON_PNG: &[u8] = include_bytes!("../../assets/logo_128.png");
+
+#[cfg(target_os = "linux")]
+fn materialize_linux_notif_icon_in(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let path = dir.join("ixo.png");
+    let up_to_date = std::fs::read(&path)
+        .map(|bytes| bytes.as_slice() == LINUX_NOTIF_ICON_PNG)
+        .unwrap_or(false);
+    if !up_to_date {
+        std::fs::create_dir_all(dir).ok()?;
+        std::fs::write(&path, LINUX_NOTIF_ICON_PNG).ok()?;
+    }
+    Some(path)
+}
+
+/// Materializes Ixo's embedded 128x128 PNG logo in the local data directory so Linux
+/// notification daemons (Quickshell, SwayNC, Dunst, Mako, KDE, GNOME) always resolve a real
+/// icon file instead of falling back to Chromium or a generic info/exclamation icon.
+#[cfg(target_os = "linux")]
+fn linux_ixo_notif_icon_path() -> String {
+    materialize_linux_notif_icon_in(&crate::storage::data_dir())
+        .or_else(|| materialize_linux_notif_icon_in(&std::env::temp_dir().join("ixo-notif")))
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "ixo".to_string())
+}
+
+fn normalize_notif_lines(raw: &str, sep: &str) -> String {
+    let mut parts = Vec::new();
+    for line in raw.lines() {
+        let cleaned: String = line
+            .chars()
+            .filter(|&c| !c.is_control() || c == '\t')
+            .map(|c| if c == '\t' { ' ' } else { c })
+            .collect();
+        let trimmed = cleaned.trim();
+        if !trimmed.is_empty() {
+            parts.push(trimmed.to_string());
+        }
+    }
+    parts.join(sep)
+}
+
+/// Formats `(summary, body)` for Linux desktop notifications so:
+/// - Multi-line titles (e.g. group + sender) and bodies stay visible even on 1-line collapsed
+///   notification popups instead of being pushed off-screen behind `origin\n\nmessage`.
+/// - Web notifications always indicate their source host (`title · web.whatsapp.com`), while
+///   internal browser notifications (`ixo.local`) omit the pseudo-host.
+fn format_linux_notification(title: &str, body: &str, host: &str) -> (String, String) {
+    let clean_title = normalize_notif_lines(title, " — ");
+    let clean_body = normalize_notif_lines(body, " · ");
+    let host_clean = host.trim().to_ascii_lowercase();
+    let is_web_host = !host_clean.is_empty() && host_clean != "ixo.local";
+
+    let base_title = if !clean_title.is_empty() {
+        clean_title
+    } else if is_web_host {
+        host_clean.clone()
+    } else {
+        "Ixo".to_string()
+    };
+
+    if !is_web_host {
+        return (base_title, clean_body);
+    }
+
+    if clean_body.is_empty() {
+        if base_title.eq_ignore_ascii_case(&host_clean) {
+            (base_title, String::new())
+        } else {
+            (base_title, host_clean)
+        }
+    } else if base_title.to_ascii_lowercase().ends_with(&host_clean) {
+        (base_title, clean_body)
+    } else {
+        (format!("{base_title} · {host_clean}"), clean_body)
+    }
+}
+
 fn show_desktop_notification(title: &str, body: &str, host: &str) {
     let title_s = title.trim().to_string();
     let body_s = body.trim().to_string();
     let host_s = host.trim().to_ascii_lowercase();
-    if title_s.is_empty() {
+    if title_s.is_empty() && body_s.is_empty() {
         return;
     }
     std::thread::spawn(move || {
@@ -516,13 +598,13 @@ fn show_desktop_notification(title: &str, body: &str, host: &str) {
         let _ = &host_s;
         #[cfg(target_os = "linux")]
         {
-            let icon_arg = crate::ui::favicon_cache::cached_favicon_path(&format!("https://{host_s}"))
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "ixo".to_string());
+            let icon_arg = linux_ixo_notif_icon_path();
+            let (summary, body_text) = format_linux_notification(&title_s, &body_s, &host_s);
             let mut cmd = std::process::Command::new("notify-send");
             // Mark Linux desktop notifications transient so KDE Plasma / GNOME do not leave
             // a permanent unread badge ("1") stuck on the taskbar icon after the user reads
-            // the message inside the webpage.
+            // the message inside the webpage, and attach desktop-entry + materialized PNG
+            // path so every Linux notification daemon renders Ixo's logo reliably.
             cmd.args([
                 "-a",
                 "Ixo",
@@ -530,13 +612,15 @@ fn show_desktop_notification(title: &str, body: &str, host: &str) {
                 "normal",
                 "-h",
                 "boolean:transient:true",
+                "-h",
+                "string:desktop-entry:ixo",
                 "-i",
                 &icon_arg,
                 "--",
-                &title_s,
+                &summary,
             ]);
-            if !body_s.is_empty() {
-                cmd.arg(&body_s);
+            if !body_text.is_empty() {
+                cmd.arg(&body_text);
             }
             match cmd.output() {
                 Ok(out) if !out.status.success() => {
@@ -555,10 +639,11 @@ fn show_desktop_notification(title: &str, body: &str, host: &str) {
         #[cfg(target_os = "macos")]
         {
             let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+            let (summary, body_text) = format_linux_notification(&title_s, &body_s, &host_s);
             let script = format!(
                 "display notification \"{}\" with title \"{}\"",
-                esc(&body_s),
-                esc(&title_s)
+                esc(&body_text),
+                esc(&summary)
             );
             let _ = std::process::Command::new("osascript")
                 .args(["-e", &script])
@@ -567,7 +652,8 @@ fn show_desktop_notification(title: &str, body: &str, host: &str) {
         #[cfg(target_os = "windows")]
         {
             let icon = crate::ui::favicon_cache::cached_favicon_path(&format!("https://{host_s}"));
-            if let Err(err) = win_toast::show(&title_s, &body_s, &host_s, icon.as_deref()) {
+            let eff_title = if title_s.is_empty() { &host_s } else { &title_s };
+            if let Err(err) = win_toast::show(eff_title, &body_s, &host_s, icon.as_deref()) {
                 eprintln!("[notify] toast failed: {err}");
             }
         }
@@ -2940,6 +3026,7 @@ pub fn clear_all_cookies() {
 }
 
 pub fn shutdown_cef() {
+    clear_shared_request_context();
     cef::shutdown();
     if let Ok(mut g) = PRIVATE_PROFILE_DIR.lock() {
         if let Some(dir) = g.take() {
@@ -5116,13 +5203,25 @@ wrap_load_handler! {
     }
 }
 
-// Local zero-network `200 OK` surrogate resource handler used for YouTube anti-adblock
-// bait and telemetry endpoints so zero ad packets leave the device while YouTube's
-// scripts never receive `ERR_BLOCKED_BY_CLIENT`.
+fn request_origin_header(req: &Request) -> Option<String> {
+    let origin = CefString::from(&req.header_by_name(Some(&CefString::from("Origin")))).to_string();
+    let trimmed = origin.trim();
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+// Local zero-network surrogate resource handler used for YouTube anti-adblock bait/telemetry
+// endpoints (200 OK) and internal Service Worker notification beacons (204 No Content).
 wrap_resource_handler! {
     struct SurrogateResourceHandler {
+        status: c_int,
+        status_text: &'static str,
         mime: &'static str,
         body: &'static [u8],
+        allow_origin: Option<String>,
         offset: Arc<std::sync::atomic::AtomicUsize>,
     }
 
@@ -5146,14 +5245,32 @@ wrap_resource_handler! {
             _redirect_url: Option<&mut CefString>,
         ) {
             if let Some(resp) = response {
-                resp.set_status(200);
-                resp.set_status_text(Some(&CefString::from("OK")));
+                resp.set_status(self.status);
+                resp.set_status_text(Some(&CefString::from(self.status_text)));
                 resp.set_mime_type(Some(&CefString::from(self.mime)));
-                resp.set_header_by_name(
-                    Some(&CefString::from("Access-Control-Allow-Origin")),
-                    Some(&CefString::from("*")),
-                    1,
-                );
+                if let Some(ref origin) = self.allow_origin {
+                    resp.set_header_by_name(
+                        Some(&CefString::from("Access-Control-Allow-Origin")),
+                        Some(&CefString::from(origin.as_str())),
+                        1,
+                    );
+                    resp.set_header_by_name(
+                        Some(&CefString::from("Access-Control-Allow-Credentials")),
+                        Some(&CefString::from("true")),
+                        1,
+                    );
+                    resp.set_header_by_name(
+                        Some(&CefString::from("Vary")),
+                        Some(&CefString::from("Origin")),
+                        1,
+                    );
+                } else {
+                    resp.set_header_by_name(
+                        Some(&CefString::from("Access-Control-Allow-Origin")),
+                        Some(&CefString::from("*")),
+                        1,
+                    );
+                }
                 resp.set_header_by_name(
                     Some(&CefString::from("Cache-Control")),
                     Some(&CefString::from("no-store")),
@@ -5193,6 +5310,359 @@ wrap_resource_handler! {
             self.offset.store(pos + n, Ordering::Release);
             *out_read = n as c_int;
             1
+        }
+    }
+}
+
+const SW_NOTIF_ENDPOINT_PATH: &str = "/__ixo_sw_notif__";
+const SW_NOTIF_MAX_BODY_BYTES: usize = 32 * 1024;
+
+/// Appended to Service Worker scripts (`ResourceType::SERVICE_WORKER`) via a streaming
+/// `CefResponseFilter` so `self.registration.showNotification()` routes through Ixo's native
+/// notification presenter instead of Chromium's `NotificationPlatformBridgeLinux` — with zero
+/// DevTools/CDP inspector overhead.
+const WORKER_NOTIF_SHIM_JS: &[u8] = br#"
+;(function(){
+if(self.__ixoSwNotifHooked)return;
+self.__ixoSwNotifHooked=true;
+function ixoSend(title,options){
+try{
+var opts=options||{};
+var t=String(title||'');
+var b=opts.body?String(opts.body):'';
+if(!t&&!b)return Promise.resolve();
+var payload=JSON.stringify({title:t,body:b});
+return fetch(self.location.origin+'/__ixo_sw_notif__',{
+method:'POST',
+headers:{'Content-Type':'application/json'},
+body:payload,
+credentials:'omit',
+cache:'no-store'
+}).then(function(){}).catch(function(){
+if(self.clients&&typeof self.clients.matchAll==='function'){
+return self.clients.matchAll({type:'window',includeUncontrolled:true}).then(function(list){
+if(list&&list.length>0){list[0].postMessage({__ixoSwNotif:{title:t,body:b}});}
+}).catch(function(){});
+}
+});
+}catch(_){return Promise.resolve();}
+}
+if(typeof ServiceWorkerRegistration!=='undefined'&&ServiceWorkerRegistration.prototype){
+try{
+ServiceWorkerRegistration.prototype.showNotification=function(title,options){
+return ixoSend(title,options);
+};
+}catch(_){}
+}
+if(self.registration){
+try{
+self.registration.showNotification=function(title,options){
+return ixoSend(title,options);
+};
+}catch(_){}
+}
+self.addEventListener('message',function(ev){
+if(ev&&ev.data&&ev.data.__ixoSwPing&&ev.ports&&ev.ports[0]){
+try{ev.ports[0].postMessage({ok:true,v:1});}catch(_){}
+}
+});
+})();
+"#;
+
+fn is_sw_notif_endpoint_url(url: &str) -> bool {
+    let Some(after_scheme) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let Some((_, rest)) = after_scheme.split_once('/') else {
+        return false;
+    };
+    let path = rest.split(['?', '#']).next().unwrap_or("");
+    path == SW_NOTIF_ENDPOINT_PATH.trim_start_matches('/')
+}
+
+fn is_javascript_mime(mime: &str) -> bool {
+    let lower = mime.trim().to_ascii_lowercase();
+    lower.contains("javascript") || lower.contains("ecmascript")
+}
+
+fn stream_append_filter(
+    data_in: Option<&[u8]>,
+    data_out: &mut [u8],
+    shim: &[u8],
+    shim_offset: &mut usize,
+) -> (usize, usize, ResponseFilterStatus) {
+    if let Some(inp) = data_in {
+        let n = inp.len().min(data_out.len());
+        data_out[..n].copy_from_slice(&inp[..n]);
+        return (n, n, ResponseFilterStatus::NEED_MORE_DATA);
+    }
+    if *shim_offset >= shim.len() {
+        return (0, 0, ResponseFilterStatus::DONE);
+    }
+    let remaining = &shim[*shim_offset..];
+    let n = remaining.len().min(data_out.len());
+    data_out[..n].copy_from_slice(&remaining[..n]);
+    *shim_offset += n;
+    let status = if *shim_offset >= shim.len() {
+        ResponseFilterStatus::DONE
+    } else {
+        ResponseFilterStatus::NEED_MORE_DATA
+    };
+    (0, n, status)
+}
+
+wrap_response_filter! {
+    struct SwNotifResponseFilter {
+        shim: &'static [u8],
+        shim_offset: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl ResponseFilter {
+        fn init_filter(&self) -> c_int {
+            1
+        }
+
+        fn filter(
+            &self,
+            data_in: Option<&mut Vec<u8>>,
+            data_in_read: Option<&mut usize>,
+            data_out: Option<&mut Vec<u8>>,
+            data_out_written: Option<&mut usize>,
+        ) -> ResponseFilterStatus {
+            let Some(out_buf) = data_out else {
+                if let Some(r) = data_in_read {
+                    *r = 0;
+                }
+                if let Some(w) = data_out_written {
+                    *w = 0;
+                }
+                return ResponseFilterStatus::DONE;
+            };
+            let mut offset = self.shim_offset.load(Ordering::Acquire);
+            let in_slice = data_in.as_deref().map(|v| v.as_slice());
+            let (read_n, written_n, status) =
+                stream_append_filter(in_slice, out_buf.as_mut_slice(), self.shim, &mut offset);
+            self.shim_offset.store(offset, Ordering::Release);
+            if let Some(r) = data_in_read {
+                *r = read_n;
+            }
+            if let Some(w) = data_out_written {
+                *w = written_n;
+            }
+            status
+        }
+    }
+}
+
+fn read_request_post_bytes(req: &Request, max_bytes: usize) -> Vec<u8> {
+    let Some(post) = req.post_data() else {
+        return Vec::new();
+    };
+    let count = post.element_count();
+    if count == 0 {
+        return Vec::new();
+    }
+    let mut elements = Vec::with_capacity(count);
+    post.elements(Some(&mut elements));
+    let mut out = Vec::new();
+    for elem in elements.into_iter().flatten() {
+        if elem.get_type() != PostdataelementType::BYTES {
+            continue;
+        }
+        let avail = elem.bytes_count();
+        if avail == 0 {
+            continue;
+        }
+        let take = avail.min(max_bytes.saturating_sub(out.len()));
+        if take == 0 {
+            break;
+        }
+        let start = out.len();
+        out.resize(start + take, 0);
+        let got = elem.bytes(take, out[start..].as_mut_ptr());
+        out.truncate(start + got);
+        if out.len() >= max_bytes {
+            break;
+        }
+    }
+    out
+}
+
+fn dispatch_sw_notification_bytes(host: &str, body_bytes: &[u8]) {
+    #[derive(serde::Deserialize)]
+    struct SwNotifPayload {
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        body: String,
+    }
+    if host.is_empty() || body_bytes.is_empty() {
+        return;
+    }
+    if let Ok(n) = serde_json::from_slice::<SwNotifPayload>(body_bytes) {
+        let prefs = SitePrefsStore::load();
+        if (!n.title.trim().is_empty() || !n.body.trim().is_empty())
+            && prefs.permission(host, SitePermissionKind::Notifications) == PermissionState::Allow
+        {
+            show_desktop_notification(&n.title, &n.body, host);
+        }
+    }
+}
+
+static SW_CACHE_BUSTED_HOSTS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+wrap_resource_request_handler! {
+    struct SwNotifResourceRequestHandler;
+
+    impl ResourceRequestHandler {
+        fn on_before_resource_load(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _callback: Option<&mut Callback>,
+        ) -> ReturnValue {
+            if let Some(req) = request {
+                let req_url = CefString::from(&req.url()).to_string();
+                if let Some(host) = crate::filter::extract_host_lower(&req_url) {
+                    let bytes = read_request_post_bytes(req, SW_NOTIF_MAX_BODY_BYTES);
+                    dispatch_sw_notification_bytes(&host, &bytes);
+                }
+            }
+            ReturnValue::CONTINUE
+        }
+
+        fn resource_handler(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+        ) -> Option<ResourceHandler> {
+            let origin = request.and_then(|r| request_origin_header(r));
+            Some(SurrogateResourceHandler::new(
+                204,
+                "No Content",
+                "text/plain",
+                b"",
+                origin,
+                Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            ))
+        }
+    }
+}
+
+wrap_resource_request_handler! {
+    struct SwScriptResourceRequestHandler;
+
+    impl ResourceRequestHandler {
+        fn on_before_resource_load(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _callback: Option<&mut Callback>,
+        ) -> ReturnValue {
+            if let Some(req) = request {
+                let req_url = CefString::from(&req.url()).to_string();
+                if let Some(host) = crate::filter::extract_host_lower(&req_url) {
+                    let allowed = SitePrefsStore::load()
+                        .permission(&host, SitePermissionKind::Notifications)
+                        == PermissionState::Allow;
+                    if allowed {
+                        let first_time = SW_CACHE_BUSTED_HOSTS
+                            .get_or_init(|| Mutex::new(HashSet::new()))
+                            .lock()
+                            .map(|mut set| set.insert(host))
+                            .unwrap_or(false);
+                        if first_time {
+                            let skip = cef::sys::cef_urlrequest_flags_t::UR_FLAG_SKIP_CACHE.0
+                                as c_int;
+                            req.set_flags(req.flags() | skip);
+                        }
+                    }
+                }
+            }
+            ReturnValue::CONTINUE
+        }
+
+        fn resource_response_filter(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+            response: Option<&mut Response>,
+        ) -> Option<ResponseFilter> {
+            let resp = response?;
+            if resp.status() != 200 {
+                return None;
+            }
+            let mime = CefString::from(&resp.mime_type()).to_string();
+            if !is_javascript_mime(&mime) {
+                return None;
+            }
+            Some(SwNotifResponseFilter::new(
+                WORKER_NOTIF_SHIM_JS,
+                Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            ))
+        }
+    }
+}
+
+wrap_request_context_handler! {
+    struct IxoRequestContextHandler;
+
+    impl RequestContextHandler {
+        fn resource_request_handler(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _is_navigation: c_int,
+            _is_download: c_int,
+            _request_initiator: Option<&CefString>,
+            _disable_default_handling: Option<&mut c_int>,
+        ) -> Option<ResourceRequestHandler> {
+            let req = request?;
+            let req_url = CefString::from(&req.url()).to_string();
+            if is_sw_notif_endpoint_url(&req_url) {
+                return Some(SwNotifResourceRequestHandler::new());
+            }
+            if req.resource_type() == ResourceType::SERVICE_WORKER {
+                return Some(SwScriptResourceRequestHandler::new());
+            }
+            None
+        }
+    }
+}
+
+struct SendRequestContext(RequestContext);
+unsafe impl Send for SendRequestContext {}
+
+static SHARED_REQUEST_CONTEXT: OnceLock<Mutex<Option<SendRequestContext>>> = OnceLock::new();
+
+fn shared_request_context() -> Option<RequestContext> {
+    let slot = SHARED_REQUEST_CONTEXT.get_or_init(|| Mutex::new(None));
+    let mut guard = slot.lock().ok()?;
+    if let Some(ref existing) = *guard {
+        return Some(existing.0.clone());
+    }
+    let mut global = cef::request_context_get_global_context()?;
+    let mut handler = IxoRequestContextHandler::new();
+    let created = cef::request_context_cef_create_context_shared(
+        Some(&mut global),
+        Some(&mut handler),
+    )?;
+    *guard = Some(SendRequestContext(created.clone()));
+    Some(created)
+}
+
+fn clear_shared_request_context() {
+    if let Some(slot) = SHARED_REQUEST_CONTEXT.get() {
+        if let Ok(mut guard) = slot.lock() {
+            let _ = guard.take();
         }
     }
 }
@@ -5257,9 +5727,13 @@ wrap_resource_request_handler! {
                 .unwrap_or_default();
             let rtype = cef_resource_type_str(req.resource_type());
             let surr = crate::filter::youtube_stealth_surrogate(&req_url, &page_url, rtype)?;
+            let origin = request_origin_header(req);
             Some(SurrogateResourceHandler::new(
+                200,
+                "OK",
                 surr.mime,
                 surr.body,
+                origin,
                 Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             ))
         }
@@ -5367,7 +5841,7 @@ wrap_request_handler! {
             &self,
             _browser: Option<&mut Browser>,
             _frame: Option<&mut Frame>,
-            _request: Option<&mut Request>,
+            request: Option<&mut Request>,
             is_navigation: c_int,
             _is_download: c_int,
             _request_initiator: Option<&CefString>,
@@ -5376,6 +5850,15 @@ wrap_request_handler! {
             if is_navigation != 0 {
                 crate::filter::reset_tab_blocked_count(self.tab_id);
                 return None;
+            }
+            if let Some(req) = request {
+                let req_url = CefString::from(&req.url()).to_string();
+                if is_sw_notif_endpoint_url(&req_url) {
+                    return Some(SwNotifResourceRequestHandler::new());
+                }
+                if req.resource_type() == ResourceType::SERVICE_WORKER {
+                    return Some(SwScriptResourceRequestHandler::new());
+                }
             }
             Some(self.resource_handler.clone())
         }
@@ -6238,6 +6721,12 @@ fn build_notification_bridge_boot_js_from_json(perm_map_json: &str) -> String {
             if (navigator.serviceWorker) {{
                 try {{
                     const sw = navigator.serviceWorker;
+                    if (typeof sw.register === 'function') {{
+                        const origRegister = sw.register.bind(sw);
+                        sw.register = function() {{
+                            return origRegister.apply(sw, arguments).then(patchReg);
+                        }};
+                    }}
                     if (typeof sw.getRegistration === 'function') {{
                         const origGetReg = sw.getRegistration.bind(sw);
                         sw.getRegistration = function() {{
@@ -6261,6 +6750,45 @@ fn build_notification_bridge_boot_js_from_json(perm_map_json: &str) -> String {
                             configurable: true
                         }});
                     }}
+                    if (typeof sw.addEventListener === 'function') {{
+                        sw.addEventListener('message', function(ev) {{
+                            const n = ev && ev.data && ev.data.__ixoSwNotif;
+                            if (n && (n.title || n.body)) {{
+                                emitNotif(n.title || '', {{ body: n.body || '' }});
+                            }}
+                        }});
+                    }}
+                    // One-shot self-heal for already-cached Service Workers installed before
+                    // Ixo's SW notification shim existed: ping the active controller and trigger
+                    // `reg.update()` only when it does not answer.
+                    const ensureSwShim = function() {{
+                        if (perm !== 'granted' || window.__ixoSwProbeDone) return;
+                        window.__ixoSwProbeDone = true;
+                        try {{
+                            const ctrl = sw.controller;
+                            if (!ctrl || typeof MessageChannel === 'undefined') return;
+                            const ch = new MessageChannel();
+                            let replied = false;
+                            const timer = setTimeout(function() {{
+                                if (replied) return;
+                                try {{
+                                    sw.getRegistration().then(function(reg) {{
+                                        if (reg && typeof reg.update === 'function') {{
+                                            reg.update().catch(function() {{}});
+                                        }}
+                                    }}).catch(function() {{}});
+                                }} catch (_) {{}}
+                            }}, 600);
+                            ch.port1.onmessage = function(ev) {{
+                                if (ev && ev.data && ev.data.ok) {{
+                                    replied = true;
+                                    clearTimeout(timer);
+                                }}
+                            }};
+                            ctrl.postMessage({{ __ixoSwPing: true }}, [ch.port2]);
+                        }} catch (_) {{}}
+                    }};
+                    setTimeout(ensureSwShim, 1500);
                 }} catch (_) {{}}
             }}
 
@@ -6309,11 +6837,19 @@ fn build_notification_bridge_js(host: &str) -> String {
         PermissionState::Block => "denied",
         PermissionState::Ask => "default",
     };
+    let mut single_map = std::collections::HashMap::new();
+    if init_perm != "default" {
+        single_map.insert(host.to_ascii_lowercase(), init_perm);
+    }
+    let map_json = serde_json::to_string(&single_map).unwrap_or_else(|_| "{}".to_string());
+    let boot = build_notification_bridge_boot_js_from_json(&map_json);
     format!(
         r#"(function(){{
-            if (window.__ixoSetNotifPerm) {{
-                window.__ixoSetNotifPerm('{init_perm}');
+            if (window.__ixoNotifHooked) {{
+                if (window.__ixoSetNotifPerm) window.__ixoSetNotifPerm('{init_perm}');
+                return;
             }}
+            {boot}
         }})();"#,
     )
 }
@@ -6583,13 +7119,14 @@ impl CefTabHandle {
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut parts = Self::build(tab_id, init_w, init_h, tx, false);
         let target = CefString::from(url);
+        let mut req_ctx = shared_request_context();
         cef::browser_host_create_browser(
             Some(&parts.window_info),
             Some(&mut parts.client),
             Some(&target),
             Some(&parts.settings),
             parts.extra_info.as_mut(),
-            None,
+            req_ctx.as_mut(),
         );
         Ok(parts.handle)
     }
@@ -7489,5 +8026,119 @@ mod popup_tests {
         assert!(js.contains("bkaEnforcementMessageViewModel"));
         assert!(js.contains("enforcementMessageViewModel"));
         assert!(js.contains("ytd-enforcement-message-view-model"));
+        assert!(js.contains("__ixoYtStealth"));
+        // Regression guard: named function expressions must call `origJsonParse` /
+        // `origResponseJson`, never shadow themselves into infinite recursion.
+        assert!(js.contains("origJsonParse.apply"));
+        assert!(js.contains("origResponseJson.apply"));
+        assert!(!js.contains("prune(parse.apply("));
+        assert!(!js.contains("return json.apply("));
+    }
+
+    #[test]
+    fn format_linux_notification_handles_dm_group_multiline_and_internal() {
+        // WhatsApp Web DM: sender + message + origin visible immediately.
+        assert_eq!(
+            format_linux_notification("Budi", "Halo bro", "web.whatsapp.com"),
+            ("Budi · web.whatsapp.com".to_string(), "Halo bro".to_string())
+        );
+
+        // WhatsApp Web Group (classic): group in title, sender: message in body.
+        assert_eq!(
+            format_linux_notification(
+                "02M | Orang orangan",
+                "mahardikuy: gas mabar",
+                "web.whatsapp.com"
+            ),
+            (
+                "02M | Orang orangan · web.whatsapp.com".to_string(),
+                "mahardikuy: gas mabar".to_string()
+            )
+        );
+
+        // WhatsApp Web Group (multiline title + multiline body): flattened cleanly so
+        // 1-line collapsed notification daemons never hide the message behind `origin\n\n`.
+        assert_eq!(
+            format_linux_notification(
+                "02M | Orang orangan\nmahardikuy",
+                "baris 1\nbaris 2",
+                "web.whatsapp.com"
+            ),
+            (
+                "02M | Orang orangan — mahardikuy · web.whatsapp.com".to_string(),
+                "baris 1 · baris 2".to_string()
+            )
+        );
+
+        // Empty body puts host in body instead of duplicating.
+        assert_eq!(
+            format_linux_notification("HIMPUNAN MAHASIGMA", "", "web.whatsapp.com"),
+            ("HIMPUNAN MAHASIGMA".to_string(), "web.whatsapp.com".to_string())
+        );
+
+        // Internal Ixo notifications omit `ixo.local`.
+        assert_eq!(
+            format_linux_notification("Download complete", "file.zip", "ixo.local"),
+            ("Download complete".to_string(), "file.zip".to_string())
+        );
+    }
+
+    #[test]
+    fn sw_notif_endpoint_and_stream_append_filter_preserve_payload_and_append_shim() {
+        assert!(is_sw_notif_endpoint_url("https://web.whatsapp.com/__ixo_sw_notif__"));
+        assert!(is_sw_notif_endpoint_url("http://localhost:3000/__ixo_sw_notif__?t=1"));
+        assert!(!is_sw_notif_endpoint_url("https://web.whatsapp.com/sw.js"));
+        assert!(!is_sw_notif_endpoint_url("https://web.whatsapp.com/foo/__ixo_sw_notif__"));
+
+        assert!(is_javascript_mime("application/javascript; charset=utf-8"));
+        assert!(is_javascript_mime("text/javascript"));
+        assert!(!is_javascript_mime("text/html"));
+
+        // Stream a multi-chunk JS payload through tiny 5-byte output buffers and verify
+        // exact concatenation of `input + shim`.
+        let chunks: &[&[u8]] = &[b"'use strict';\n", b"self.addEventListener('push',()=>{});"];
+        let shim = b"\n;(function(){})();\n";
+        let mut out = Vec::new();
+        let mut offset = 0usize;
+        let mut scratch = [0u8; 5];
+
+        for &chunk in chunks {
+            let mut pos = 0usize;
+            while pos < chunk.len() {
+                let (r, w, st) =
+                    stream_append_filter(Some(&chunk[pos..]), &mut scratch, shim, &mut offset);
+                assert_eq!(st, ResponseFilterStatus::NEED_MORE_DATA);
+                assert!(r > 0 && r == w);
+                out.extend_from_slice(&scratch[..w]);
+                pos += r;
+            }
+        }
+        loop {
+            let (r, w, st) = stream_append_filter(None, &mut scratch, shim, &mut offset);
+            assert_eq!(r, 0);
+            out.extend_from_slice(&scratch[..w]);
+            if st == ResponseFilterStatus::DONE {
+                break;
+            }
+        }
+        let mut expected = Vec::new();
+        expected.extend_from_slice(chunks[0]);
+        expected.extend_from_slice(chunks[1]);
+        expected.extend_from_slice(shim);
+        assert_eq!(out, expected);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_notif_icon_materializes_valid_png() {
+        let dir = std::env::temp_dir().join(format!("ixo_notif_icon_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let icon_path = materialize_linux_notif_icon_in(&dir)
+            .expect("materialized ixo.png must be created in temp dir");
+        let bytes = std::fs::read(&icon_path).expect("materialized ixo.png must exist on disk");
+        assert_eq!(&bytes[..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        // Second call is idempotent and returns the same path.
+        assert_eq!(materialize_linux_notif_icon_in(&dir).as_ref(), Some(&icon_path));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

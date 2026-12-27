@@ -702,5 +702,22 @@
   - [x] Add targeted unit tests for `ThreatDb` binary index (`threats.bin` lookup parity & RAM footprint), Linux Vulkan/iGPU ICD selector, YouTube stealth surrogate routing + JSON enforcement stripping, `PENDING_PERMS` dismissal/cleanup, and `download_scans`/`icon_cache` pruning
   - [x] Run `cargo check --all-targets`, `cargo test`, `cargo build --release`, live Core `/proc/<pid>/smaps` before/after comparison, and live YouTube multi-video playback verification (0 ads + 0 enforcement popups)
 
+---
+
+### Phase 45: YouTube Stealth Regression & Native Desktop Notification Audit Fixes
+- [x] **45.1 — Fix YouTube Blank Feed / Offline / Frozen Progress Bar / Playback Error (`src/engine/youtube_ads.js`, `src/engine/mod.rs`)**
+  - [x] Fix infinite recursion (`RangeError: Maximum call stack size exceeded`) caused by named function expressions `function parse` / `function json` shadowing `const parse` / `const json` in `src/engine/youtube_ads.js`, and add idempotency guard
+  - [x] Echo request `Origin` + `Access-Control-Allow-Credentials: true` in `SurrogateResourceHandler` so credentialed cross-origin fetches never fail CORS
+- [x] **45.2 — Fix Linux Notification Icon, Formatting & Service Worker Interception (`src/engine/mod.rs`)**
+  - [x] Materialize embedded Ixo logo (`assets/logo_128.png`) to `data_dir()/ixo.png` (with temp fallback) for Linux `notify-send -i` + `-h string:desktop-entry:ixo` so notifications always show Ixo's logo (never Chromium or fallback info/exclamation mark)
+  - [x] Format Linux notifications with `format_linux_notification()` so DM (`sender · host` + `message`) and group chats (`group · host` + `sender: message` or `group — sender · host` + `message`) always show sender/group, message body, and website origin even on collapsed 1-line daemons
+  - [x] Intercept Service Worker `showNotification()` with zero CDP overhead via shared `CefRequestContextHandler` + streaming `ResponseFilter` on `ResourceType::SERVICE_WORKER`, local `/__ixo_sw_notif__` handler (`204 No Content`), and one-shot cached SW auto-upgrade ping
+- [x] **45.3 — Fix Tab Stage-1 Freeze / Unfreeze Race Conditions (`src/ui/app.rs`, `src/engine/cdp_mem.rs`)**
+  - [x] Do not clear `tab.is_frozen` while `window_minimized == true` in `sync_webview_visibility()` (prevents permanently frozen tabs after unminimizing)
+  - [x] Re-check `foreground_urls_snapshot()` after pre-freeze GC in `set_tab_frozen_by_url()` so an active tab is never frozen by a delayed background freeze thread
+- [x] **45.4 — Unit Tests & Verification**
+  - [x] Add unit tests for `youtube_ads.js` real `JSON.parse`/`Response.prototype.json` execution, `format_linux_notification()`, Service Worker response filter streaming, Linux PNG icon materialization, and freeze abort guard; verify `cargo check --all-targets` (0 warnings) & `cargo test` (263/263 passed)
+
+
 
 

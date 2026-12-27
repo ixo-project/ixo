@@ -1,5 +1,7 @@
 (() => {
   if (!/(^|\.)youtube\.com$/.test(location.hostname)) return;
+  if (window.__ixoYtStealth) return;
+  window.__ixoYtStealth = true;
 
   // Pre-seed YouTube's ad-status bait globals at document_start so inline probes
   // see ads as healthy even before the local 200 OK surrogate scripts execute.
@@ -311,18 +313,18 @@
     return obj;
   };
 
-  const parse = JSON.parse;
+  const origJsonParse = JSON.parse;
   const wrappedParse = function parse(...args) {
-    return prune(parse.apply(this, args));
+    return prune(origJsonParse.apply(this, args));
   };
-  registerNativeMask(wrappedParse, parse, 'parse');
+  registerNativeMask(wrappedParse, origJsonParse, 'parse');
   JSON.parse = wrappedParse;
 
-  const json = Response.prototype.json;
+  const origResponseJson = Response.prototype.json;
   const wrappedJson = function json(...args) {
-    return json.apply(this, args).then(prune);
+    return origResponseJson.apply(this, args).then(prune);
   };
-  registerNativeMask(wrappedJson, json, 'json');
+  registerNativeMask(wrappedJson, origResponseJson, 'json');
   Response.prototype.json = wrappedJson;
 
   try {

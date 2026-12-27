@@ -4476,10 +4476,12 @@ impl IxoApp {
                     };
                     wv.set_windowless_frame_rate(tab_fps);
                     tab.hidden_since = None;
-                    let was_frozen = tab.is_frozen || self.frozen_tabs.remove(&tab.id).is_some();
-                    tab.is_frozen = false;
-                    if was_frozen && !self.window_minimized {
-                        urls_to_unfreeze.push(tab.url.clone());
+                    if !self.window_minimized {
+                        let was_frozen = tab.is_frozen || self.frozen_tabs.remove(&tab.id).is_some();
+                        tab.is_frozen = false;
+                        if was_frozen {
+                            urls_to_unfreeze.push(tab.url.clone());
+                        }
                     }
                 } else {
                     if want_thumbs && !self.hover_thumbs.contains_key(&tab.id) {

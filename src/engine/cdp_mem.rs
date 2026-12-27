@@ -1310,14 +1310,19 @@ fn lifecycle_state_command(frozen: bool) -> (&'static str, &'static str) {
 }
 
 /// Runs best-effort GC before freezing and ALWAYS sends `Page.setWebLifecycleState` even if
-/// GC times out or fails, so heavy SPAs cannot silently skip Stage-1 Freeze.
+/// GC times out or fails, unless `abort_before_freeze()` reports the tab became foreground
+/// during GC (prevents a slow background GC from freezing a newly active tab).
 fn execute_freeze_steps(
     frozen: bool,
     mut run_gc: impl FnMut() -> io::Result<()>,
+    mut abort_before_freeze: impl FnMut() -> bool,
     mut run_lifecycle: impl FnMut((&'static str, &'static str)) -> io::Result<()>,
 ) -> bool {
     if frozen {
         let _ = run_gc();
+        if abort_before_freeze() {
+            return false;
+        }
     }
     run_lifecycle(lifecycle_state_command(frozen)).is_ok()
 }
@@ -1326,8 +1331,9 @@ fn execute_freeze_steps(
 /// and `active` Page Lifecycle states via CDP `Page.setWebLifecycleState`.
 ///
 /// * `frozen == true`: runs best-effort V8 GC (`HeapProfiler.collectGarbage`, 2.5s timeout)
-///   and unconditionally freezes the hidden page so its JS timers/tasks pause with 0% CPU
-///   and ~30–60% lower RAM while preserving DOM, scroll, form inputs, and paused media state.
+///   and freezes the hidden page (aborting if it returned to the foreground during GC) so its
+///   JS timers/tasks pause with 0% CPU and ~30–60% lower RAM while preserving DOM, scroll,
+///   form inputs, and paused media state.
 /// * `frozen == false`: resumes the page to `active` in `<30ms` with zero reload.
 pub fn set_tab_frozen_by_url(port: u16, url: &str, frozen: bool) -> bool {
     if !transport_available(port) {
@@ -1335,6 +1341,9 @@ pub fn set_tab_frozen_by_url(port: u16, url: &str, frozen: bool) -> bool {
     }
     let normalized = normalize_target_url(url);
     if !(normalized.starts_with("http://") || normalized.starts_with("https://")) {
+        return false;
+    }
+    if frozen && foreground_urls_snapshot().iter().any(|u| u == &normalized) {
         return false;
     }
     let Ok(targets) = list_targets(port, IO_TIMEOUT) else {
@@ -1357,6 +1366,7 @@ pub fn set_tab_frozen_by_url(port: u16, url: &str, frozen: bool) -> bool {
                 )
                 .map(|_| ())
             },
+            || foreground_urls_snapshot().iter().any(|u| u == &normalized),
             |cmd| target_calls(port, target, &[cmd], IO_TIMEOUT).map(|_| ()),
         );
         if ok {
@@ -1527,6 +1537,7 @@ mod tests {
                 gc_ran = true;
                 Err(io::ErrorKind::TimedOut.into())
             },
+            || false,
             |cmd| {
                 sent_cmd = Some(cmd);
                 Ok(())
@@ -1541,6 +1552,20 @@ mod tests {
             json!({ "state": "frozen" })
         );
 
+        // If the tab returned to the foreground while GC ran, freeze must abort cleanly.
+        let mut aborted_lifecycle_called = false;
+        let ok_aborted = execute_freeze_steps(
+            true,
+            || Ok(()),
+            || true,
+            |_| {
+                aborted_lifecycle_called = true;
+                Ok(())
+            },
+        );
+        assert!(!ok_aborted, "freeze must abort when tab became foreground during GC");
+        assert!(!aborted_lifecycle_called);
+
         let mut gc_ran_resume = false;
         let mut resume_cmd: Option<(&str, &str)> = None;
         let ok_resume = execute_freeze_steps(
@@ -1549,6 +1574,7 @@ mod tests {
                 gc_ran_resume = true;
                 Ok(())
             },
+            || true,
             |cmd| {
                 resume_cmd = Some(cmd);
                 Ok(())
