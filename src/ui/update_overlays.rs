@@ -547,6 +547,7 @@ impl IxoApp {
                 }
                 let opened_from_menu = self.app_menu_open;
                 self.pwa_popover_open = !self.pwa_popover_open;
+                self.pwa_auto_prompt = None;
                 self.bookmark_popover_open = false;
                 self.engine_picker_open = false;
                 self.app_menu_open = false;
@@ -584,6 +585,10 @@ impl IxoApp {
                 self.pwa_status_msg = None;
                 Task::none()
             }
+            Message::PwaToggleDesktopShortcut(v) => {
+                self.pwa_add_desktop_shortcut = v;
+                Task::none()
+            }
             Message::ConfirmInstallPwa => {
                 if self.pwa_installing {
                     return Ok(Task::none());
@@ -603,6 +608,7 @@ impl IxoApp {
                     return Ok(Task::none());
                 };
                 let custom_name = self.pwa_name_input.clone();
+                let add_desktop_shortcut = self.pwa_add_desktop_shortcut;
                 self.pwa_installing = true;
                 self.pwa_status_msg = None;
                 Task::perform(
@@ -611,13 +617,54 @@ impl IxoApp {
                         let _ = std::thread::Builder::new()
                             .name("ixo-pwa-install".to_string())
                             .spawn(move || {
-                                let _ = tx.send(crate::browser::pwa::install_pwa(&cand, &custom_name));
+                                let _ = tx.send(crate::browser::pwa::install_pwa(
+                                    &cand,
+                                    &custom_name,
+                                    add_desktop_shortcut,
+                                ));
                             });
                         rx.recv()
                             .unwrap_or_else(|_| Err("Installer thread aborted".to_string()))
                     },
                     Message::PwaInstallFinished,
                 )
+            }
+            Message::AcceptPwaAutoPrompt => {
+                if self.pwa_installing {
+                    return Ok(Task::none());
+                }
+                let Some(prompt) = self.pwa_auto_prompt.clone() else {
+                    return Ok(Task::none());
+                };
+                let cand = prompt.candidate;
+                let custom_name = cand.name.clone();
+                let add_desktop_shortcut = self.pwa_add_desktop_shortcut;
+                self.pwa_installing = true;
+                self.pwa_status_msg = None;
+                Task::perform(
+                    async move {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let _ = std::thread::Builder::new()
+                            .name("ixo-pwa-install".to_string())
+                            .spawn(move || {
+                                let _ = tx.send(crate::browser::pwa::install_pwa(
+                                    &cand,
+                                    &custom_name,
+                                    add_desktop_shortcut,
+                                ));
+                            });
+                        rx.recv()
+                            .unwrap_or_else(|_| Err("Installer thread aborted".to_string()))
+                    },
+                    Message::PwaInstallFinished,
+                )
+            }
+            Message::DismissPwaAutoPrompt => {
+                if let Some(prompt) = self.pwa_auto_prompt.take() {
+                    self.dismiss_pwa_prompt_for_host(&prompt.candidate.host);
+                }
+                self.pwa_status_msg = None;
+                Task::none()
             }
             Message::PwaInstallFinished(res) => {
                 self.pwa_installing = false;
@@ -627,6 +674,7 @@ impl IxoApp {
                             crate::browser::pwa::PwaWindowConfig::from_installed(&installed);
                         self.pwa_store.upsert(installed);
                         self.pwa_popover_open = false;
+                        self.pwa_auto_prompt = None;
                         self.pwa_status_msg = None;
                         self.pending_window_requests
                             .push(super::app::WindowRequest::SyncPwaStore);
@@ -1971,6 +2019,7 @@ impl IxoApp {
             }
             Message::ClearHistory => {
                 self.history.clear();
+                self.clear_all_pwa_prompt_dismissals();
                 Task::none()
             }
             Message::OpenInternalPage(url) => {

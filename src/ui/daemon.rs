@@ -640,6 +640,7 @@ impl IxoDaemon {
             crate::diag::note("Exit: last window closed");
             if app.config.privacy.clear_cookies_on_close {
                 crate::engine::clear_all_cookies();
+                app.site_prefs.clear_all_pwa_prompt_dismissals();
             }
             if app.config.downloads.clear_on_exit {
                 app.downloads.clear_completed();
@@ -691,6 +692,7 @@ impl IxoDaemon {
             if let Some(primary) = self.windows.get_mut(&pid) {
                 if primary.config.privacy.clear_cookies_on_close {
                     crate::engine::clear_all_cookies();
+                    primary.site_prefs.clear_all_pwa_prompt_dismissals();
                 }
                 if primary.config.downloads.clear_on_exit {
                     primary.downloads.clear_completed();
@@ -737,6 +739,17 @@ impl IxoDaemon {
                     for (&wid, app) in &mut self.windows {
                         if wid != source_wid {
                             app.pwa_store = fresh.clone();
+                        }
+                    }
+                }
+                WindowRequest::SyncSitePrefs { reset_pwa_session } => {
+                    let fresh = crate::storage::SitePrefsStore::load();
+                    for (&wid, app) in &mut self.windows {
+                        if wid != source_wid {
+                            app.site_prefs = fresh.clone();
+                            if reset_pwa_session {
+                                app.pwa_auto_prompted_hosts.clear();
+                            }
                         }
                     }
                 }

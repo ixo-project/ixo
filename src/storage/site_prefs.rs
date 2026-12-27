@@ -83,6 +83,8 @@ pub struct SitePref {
     pub permissions: HashMap<SitePermissionKind, PermissionState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zoom_level: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pwa_prompt_dismissed_at: Option<u64>,
 }
 
 impl Default for SitePref {
@@ -91,13 +93,17 @@ impl Default for SitePref {
             shield_enabled: true,
             permissions: HashMap::new(),
             zoom_level: None,
+            pwa_prompt_dismissed_at: None,
         }
     }
 }
 
 impl SitePref {
     fn is_default(&self) -> bool {
-        self.shield_enabled && self.permissions.is_empty() && self.zoom_level.is_none()
+        self.shield_enabled
+            && self.permissions.is_empty()
+            && self.zoom_level.is_none()
+            && self.pwa_prompt_dismissed_at.is_none()
     }
 }
 
@@ -249,6 +255,83 @@ impl SitePrefsStore {
             self.save();
         }
     }
+
+    /// Returns `true` if the user previously dismissed the auto PWA install prompt for `host`.
+    pub fn is_pwa_prompt_dismissed(&self, host: &str) -> bool {
+        let key = host.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return false;
+        }
+        self.sites
+            .get(&key)
+            .and_then(|p| p.pwa_prompt_dismissed_at)
+            .is_some()
+    }
+
+    fn update_pwa_prompt_dismissed(&mut self, host: &str, timestamp: Option<u64>) -> bool {
+        let key = host.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return false;
+        }
+        match timestamp {
+            Some(ts) => {
+                let entry = self.sites.entry(key).or_default();
+                if entry.pwa_prompt_dismissed_at == Some(ts) {
+                    return false;
+                }
+                entry.pwa_prompt_dismissed_at = Some(ts);
+                true
+            }
+            None => {
+                if let Some(entry) = self.sites.get_mut(&key) {
+                    if entry.pwa_prompt_dismissed_at.take().is_some() {
+                        if entry.is_default() {
+                            self.sites.remove(&key);
+                        }
+                        return true;
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    /// Records that the user dismissed the auto PWA install prompt for `host`.
+    pub fn dismiss_pwa_prompt(&mut self, host: &str) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(1)
+            .max(1);
+        if self.update_pwa_prompt_dismissed(host, Some(now)) {
+            self.save();
+        }
+    }
+
+    /// Resets the PWA auto-prompt dismissal for a single host (e.g. when clearing site data for a domain).
+    pub fn clear_pwa_prompt_dismissal(&mut self, host: &str) {
+        if self.update_pwa_prompt_dismissed(host, None) {
+            self.save();
+        }
+    }
+
+    fn clear_all_pwa_prompt_dismissals_in_memory(&mut self) -> bool {
+        let mut changed = false;
+        self.sites.retain(|_, pref| {
+            if pref.pwa_prompt_dismissed_at.take().is_some() {
+                changed = true;
+            }
+            !pref.is_default()
+        });
+        changed
+    }
+
+    /// Resets all stored PWA auto-prompt dismissals (e.g. on Clear History / Clear Cookies / Clear Cache).
+    pub fn clear_all_pwa_prompt_dismissals(&mut self) {
+        if self.clear_all_pwa_prompt_dismissals_in_memory() {
+            self.save();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -366,6 +449,7 @@ mod tests {
                 shield_enabled: false,
                 permissions: HashMap::new(),
                 zoom_level: Some(1.25),
+                pwa_prompt_dismissed_at: None,
             },
         );
         initial.save_to(&path);
@@ -408,5 +492,37 @@ mod tests {
         assert_eq!(reloaded_disk.zoom_level("example.com"), 1.25);
 
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn pwa_prompt_dismissal_persists_and_clears_cleanly() {
+        let path = temp_prefs_path("pwa_dismiss");
+        let mut store = SitePrefsStore::default();
+        assert!(!store.is_pwa_prompt_dismissed("app.example.com"));
+
+        assert!(store.update_pwa_prompt_dismissed("App.Example.com", Some(1_700_000_000)));
+        assert!(store.update_pwa_prompt_dismissed("shield.test", Some(1_700_000_001)));
+        store
+            .sites
+            .entry("shield.test".to_string())
+            .or_default()
+            .shield_enabled = false;
+        store.save_to(&path);
+
+        let mut reloaded = SitePrefsStore::load_from(&path);
+        let _ = fs::remove_file(&path);
+        assert!(reloaded.is_pwa_prompt_dismissed("app.example.com"));
+        assert!(reloaded.is_pwa_prompt_dismissed("SHIELD.TEST"));
+
+        // Per-host clear removes the entry completely when it has no other overrides.
+        assert!(reloaded.update_pwa_prompt_dismissed("app.example.com", None));
+        assert!(!reloaded.is_pwa_prompt_dismissed("app.example.com"));
+        assert!(!reloaded.sites.contains_key("app.example.com"));
+
+        // Clear-all clears remaining dismissals while preserving non-default shield prefs.
+        assert!(reloaded.clear_all_pwa_prompt_dismissals_in_memory());
+        assert!(!reloaded.is_pwa_prompt_dismissed("shield.test"));
+        assert!(!reloaded.shield_enabled("shield.test"));
+        assert!(!reloaded.clear_all_pwa_prompt_dismissals_in_memory());
     }
 }

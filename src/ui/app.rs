@@ -262,6 +262,9 @@ pub enum WindowRequest {
     },
     OpenAppWindow(crate::browser::pwa::PwaWindowConfig),
     SyncPwaStore,
+    SyncSitePrefs {
+        reset_pwa_session: bool,
+    },
     SyncFreezeOnlyMode(bool),
     CloseThisWindow,
     QuitApplication,
@@ -322,7 +325,10 @@ pub enum Message {
     ToggleBookmarkPopover,
     TogglePwaPopover,
     PwaNameChanged(String),
+    PwaToggleDesktopShortcut(bool),
     ConfirmInstallPwa,
+    AcceptPwaAutoPrompt,
+    DismissPwaAutoPrompt,
     PwaInstallFinished(Result<crate::browser::pwa::InstalledPwa, String>),
     LaunchInstalledPwa(String),
     UninstallInstalledPwa(String),
@@ -873,6 +879,12 @@ pub(super) struct WebDragPreviewState {
     pub(super) label: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct PwaAutoPrompt {
+    pub(super) tab_id: u64,
+    pub(super) candidate: crate::browser::pwa::PwaCandidate,
+}
+
 pub struct IxoApp {
     pub(super) config: Config,
     pub(super) tabs: TabManager,
@@ -885,7 +897,11 @@ pub struct IxoApp {
     pub(super) pwa_icon_handle: Option<image::Handle>,
     pub(super) tab_pwa_candidates: HashMap<u64, crate::browser::pwa::PwaCandidate>,
     pub(super) pwa_popover_open: bool,
+    pub(super) pwa_auto_prompt: Option<PwaAutoPrompt>,
+    pub(super) pwa_auto_prompted_hosts: HashSet<String>,
+    pub(super) private_pwa_dismissed_hosts: HashSet<String>,
     pub(super) pwa_name_input: String,
+    pub(super) pwa_add_desktop_shortcut: bool,
     pub(super) pwa_installing: bool,
     pub(super) pwa_status_msg: Option<String>,
     pub(super) passwords: PasswordStore,
@@ -2459,7 +2475,11 @@ impl IxoApp {
             pwa_icon_handle,
             tab_pwa_candidates: HashMap::new(),
             pwa_popover_open: false,
+            pwa_auto_prompt: None,
+            pwa_auto_prompted_hosts: HashSet::new(),
+            private_pwa_dismissed_hosts: HashSet::new(),
             pwa_name_input: String::new(),
+            pwa_add_desktop_shortcut: crate::browser::pwa::default_add_desktop_shortcut(),
             pwa_installing: false,
             pwa_status_msg: None,
             passwords: PasswordStore::load(),
@@ -4651,6 +4671,94 @@ impl IxoApp {
         }
     }
 
+    pub(super) fn is_pwa_prompt_dismissed(&self, host: &str) -> bool {
+        let key = host.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return true;
+        }
+        if crate::storage::is_private_mode() && self.private_pwa_dismissed_hosts.contains(&key) {
+            return true;
+        }
+        self.site_prefs.is_pwa_prompt_dismissed(&key)
+    }
+
+    pub(super) fn should_auto_prompt_pwa(
+        &self,
+        tab_id: u64,
+        candidate: &crate::browser::pwa::PwaCandidate,
+    ) -> bool {
+        if !candidate.auto_prompt_eligible || self.pwa_app.is_some() {
+            return false;
+        }
+        if self.tabs.active_tab_id != Some(tab_id) {
+            return false;
+        }
+        if self.pwa_store.find_for_url(&candidate.start_url).is_some() {
+            return false;
+        }
+        let host = candidate.host.trim().to_ascii_lowercase();
+        if host.is_empty()
+            || self.is_pwa_prompt_dismissed(&host)
+            || self.pwa_auto_prompted_hosts.contains(&host)
+        {
+            return false;
+        }
+        // Never interrupt when another popover, menu, or modal is already open.
+        if self.pwa_popover_open
+            || self.pwa_auto_prompt.is_some()
+            || self.app_menu_open
+            || self.bookmark_popover_open
+            || self.cmd_palette_open
+            || self.pending_password_offer.is_some()
+            || self.pending_site_permission.is_some()
+        {
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn dismiss_pwa_prompt_for_host(&mut self, host: &str) {
+        let key = host.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return;
+        }
+        self.pwa_auto_prompted_hosts.insert(key.clone());
+        if crate::storage::is_private_mode() {
+            self.private_pwa_dismissed_hosts.insert(key);
+        } else {
+            self.site_prefs.dismiss_pwa_prompt(&key);
+            self.pending_window_requests.push(WindowRequest::SyncSitePrefs {
+                reset_pwa_session: false,
+            });
+        }
+    }
+
+    pub(super) fn clear_pwa_prompt_dismissal_for_host(&mut self, host: &str) {
+        let key = host.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return;
+        }
+        self.pwa_auto_prompted_hosts.remove(&key);
+        self.private_pwa_dismissed_hosts.remove(&key);
+        if !crate::storage::is_private_mode() {
+            self.site_prefs.clear_pwa_prompt_dismissal(&key);
+            self.pending_window_requests.push(WindowRequest::SyncSitePrefs {
+                reset_pwa_session: true,
+            });
+        }
+    }
+
+    pub(super) fn clear_all_pwa_prompt_dismissals(&mut self) {
+        self.pwa_auto_prompted_hosts.clear();
+        self.private_pwa_dismissed_hosts.clear();
+        if !crate::storage::is_private_mode() {
+            self.site_prefs.clear_all_pwa_prompt_dismissals();
+            self.pending_window_requests.push(WindowRequest::SyncSitePrefs {
+                reset_pwa_session: true,
+            });
+        }
+    }
+
     pub(super) fn ensure_active_webview(&mut self) {
         if let Some(id) = self.tabs.active_tab_id {
             let sz = self.viewport_size;
@@ -4665,6 +4773,8 @@ impl IxoApp {
         self.suggest_web.clear();
         self.engine_picker_open = false;
         self.bookmark_popover_open = false;
+        self.pwa_popover_open = false;
+        self.pwa_auto_prompt = None;
         self.open_folder_menu = None;
         let resolved = navigation::resolve_url_with_engines(
             raw_input,
@@ -5622,6 +5732,16 @@ impl IxoApp {
                         {
                             self.tab_pwa_candidates.remove(&tab_id);
                         }
+                        if self
+                            .pwa_auto_prompt
+                            .as_ref()
+                            .is_some_and(|p| {
+                                p.tab_id == tab_id
+                                    && Some(p.candidate.host.as_str()) != new_host.as_deref()
+                            })
+                        {
+                            self.pwa_auto_prompt = None;
+                        }
                     }
                     self.favicons.get_or_fetch(&url);
                     if url_changed {
@@ -5745,7 +5865,14 @@ impl IxoApp {
                 }
                 EngineEvent::PwaManifestDetected { tab_id, candidate } => {
                     if self.tabs.get_tab(tab_id).is_some() {
-                        self.tab_pwa_candidates.insert(tab_id, candidate);
+                        let should_prompt = self.should_auto_prompt_pwa(tab_id, &candidate);
+                        self.tab_pwa_candidates.insert(tab_id, candidate.clone());
+                        if should_prompt {
+                            self.pwa_auto_prompted_hosts
+                                .insert(candidate.host.to_ascii_lowercase());
+                            self.pwa_status_msg = None;
+                            self.pwa_auto_prompt = Some(PwaAutoPrompt { tab_id, candidate });
+                        }
                     }
                 }
                 EngineEvent::AiPageContextExtracted {
@@ -6353,6 +6480,9 @@ impl IxoApp {
         }
         if let Some(pwa_pop) = self.view_pwa_install_popover_overlay() {
             layers = layers.push(pwa_pop);
+        }
+        if let Some(pwa_prompt) = self.view_pwa_auto_prompt_overlay() {
+            layers = layers.push(pwa_prompt);
         }
         if let Some(dl_pop) = self.view_downloads_popover_overlay() {
             layers = layers.push(dl_pop);

@@ -1,5 +1,5 @@
 use iced::widget::{
-    button, column, container, image, mouse_area, pick_list, row, rule, scrollable,
+    button, checkbox, column, container, image, mouse_area, pick_list, row, rule, scrollable,
     text, text_input, toggler, Space,
 };
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length};
@@ -443,6 +443,14 @@ impl IxoApp {
                         }),
                 )
                 .push(
+                    checkbox(self.pwa_add_desktop_shortcut)
+                        .label("Add desktop shortcut")
+                        .on_toggle(Message::PwaToggleDesktopShortcut)
+                        .size(16)
+                        .text_size(12)
+                        .style(Self::themed_checkbox_style(accent, p.is_light)),
+                )
+                .push(
                     text("Adds a launcher shortcut and opens in its own standalone window sharing your Ixo session.")
                         .size(11.0)
                         .color(p.text_muted),
@@ -548,6 +556,162 @@ impl IxoApp {
             )
             .on_press(Message::CloseOverlays)
             .into(),
+        )
+    }
+
+    /// Non-blocking top-right prompt shown once when a genuine installable PWA is detected
+    /// on the active tab (never shown again after Cancel until history/cookies/site data are cleared).
+    pub(super) fn view_pwa_auto_prompt_overlay(&self) -> Option<Element<'_, Message>> {
+        if self.pwa_popover_open || self.pwa_app.is_some() {
+            return None;
+        }
+        let prompt = self.pwa_auto_prompt.as_ref()?;
+        let active = self.tabs.active_tab()?;
+        if active.id != prompt.tab_id {
+            return None;
+        }
+        if self.pwa_store.find_for_url(&prompt.candidate.start_url).is_some() {
+            return None;
+        }
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let cand = &prompt.candidate;
+
+        let app_icon: Element<'_, Message> =
+            if let Some(fav) = self.favicons.get_cached_handle(&active.url) {
+                image(fav)
+                    .width(Length::Fixed(34.0))
+                    .height(Length::Fixed(34.0))
+                    .into()
+            } else {
+                image(self.icons.install_app.clone())
+                    .width(Length::Fixed(34.0))
+                    .height(Length::Fixed(34.0))
+                    .into()
+            };
+
+        let icon_badge = container(app_icon)
+            .padding(4)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.input_bg)),
+                border: Border {
+                    color: p.border,
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..container::Style::default()
+            });
+
+        let dest_label = crate::browser::pwa::install_destination_label();
+        let dest_sub = format!("Ixo Apps › {}", cand.name);
+
+        let install_label = if self.pwa_installing {
+            "Installing..."
+        } else {
+            "Install"
+        };
+        let mut install_btn = button(
+            container(text(install_label).size(12.0).color(Color::WHITE)).center_x(Length::Shrink),
+        )
+        .padding([7, 18])
+        .style(move |_, status| button::Style {
+            background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                Color::from_rgba(accent.r, accent.g, accent.b, 0.90)
+            } else {
+                accent
+            })),
+            border: Border {
+                radius: 8.0.into(),
+                ..Border::default()
+            },
+            ..button::Style::default()
+        });
+        if !self.pwa_installing {
+            install_btn = install_btn.on_press(Message::AcceptPwaAutoPrompt);
+        }
+
+        let cancel_btn = button(
+            container(text("Cancel").size(12.0).color(p.text)).center_x(Length::Shrink),
+        )
+        .on_press(Message::DismissPwaAutoPrompt)
+        .padding([7, 16])
+        .style(move |_, status| button::Style {
+            background: Some(Background::Color(if matches!(status, button::Status::Hovered) {
+                p.surface_hover
+            } else {
+                p.input_bg
+            })),
+            border: Border {
+                color: p.border,
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            ..button::Style::default()
+        });
+
+        let mut col = column![
+            row![
+                text("Install app").size(14.5).color(p.text),
+                Space::new().width(Length::Fill),
+                text(cand.host.clone()).size(11.0).color(p.text_muted),
+            ]
+            .align_y(Alignment::Center),
+            row![
+                icon_badge,
+                column![
+                    text(dest_label).size(11.5).color(p.text_muted),
+                    text(dest_sub).size(12.5).color(p.text),
+                ]
+                .spacing(2),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+            checkbox(self.pwa_add_desktop_shortcut)
+                .label("Add desktop shortcut")
+                .on_toggle(Message::PwaToggleDesktopShortcut)
+                .size(16)
+                .text_size(12)
+                .style(Self::themed_checkbox_style(accent, p.is_light)),
+        ]
+        .spacing(11)
+        .padding(14);
+
+        if let Some(ref msg) = self.pwa_status_msg {
+            col = col.push(
+                text(msg.clone())
+                    .size(11.5)
+                    .color(Color::from_rgb8(248, 113, 113)),
+            );
+        }
+
+        col = col.push(
+            row![
+                Space::new().width(Length::Fill),
+                install_btn,
+                cancel_btn,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+
+        let card = container(col)
+            .width(Length::Fixed(348.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.menu)),
+                border: Border {
+                    color: p.border_strong,
+                    width: 1.0,
+                    radius: 12.0.into(),
+                },
+                ..container::Style::default()
+            });
+
+        Some(
+            container(card)
+                .padding([52, 20])
+                .width(Length::Fill)
+                .align_x(iced::alignment::Horizontal::Right)
+                .into(),
         )
     }
 

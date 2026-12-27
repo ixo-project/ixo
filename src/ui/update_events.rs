@@ -855,6 +855,10 @@ impl IxoApp {
                         self.tab_menu_id = None;
                         self.engine_picker_open = false;
                         self.bookmark_popover_open = false;
+                        self.pwa_popover_open = false;
+                        if let Some(prompt) = self.pwa_auto_prompt.take() {
+                            self.dismiss_pwa_prompt_for_host(&prompt.candidate.host);
+                        }
                         if self.downloads_popover_open {
                             self.dl_pop_anim = Some((Instant::now(), false));
                         }

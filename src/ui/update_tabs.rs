@@ -550,7 +550,10 @@ impl IxoApp {
                         crate::ui::viewport::evict_gpu_tab(id);
                         self.frozen_tabs.remove(&id);
                         self.hover_thumbs.remove(&id);
-                self.tab_pwa_candidates.remove(&id);
+                        self.tab_pwa_candidates.remove(&id);
+                        if self.pwa_auto_prompt.as_ref().is_some_and(|p| p.tab_id == id) {
+                            self.pwa_auto_prompt = None;
+                        }
                         if self.split_tab_id == Some(id) {
                             self.split_tab_id = None;
                         }
@@ -602,6 +605,9 @@ impl IxoApp {
                 self.engine_picker_open = false;
                 self.bookmark_popover_open = false;
                 self.pwa_popover_open = false;
+                if self.pwa_auto_prompt.as_ref().is_some_and(|p| p.tab_id != id) {
+                    self.pwa_auto_prompt = None;
+                }
                 if self.split_tab_id == Some(id) {
                     self.split_tab_id = None;
                 }
@@ -652,6 +658,9 @@ impl IxoApp {
                 self.frozen_tabs.remove(&id);
                 self.hover_thumbs.remove(&id);
                 self.tab_pwa_candidates.remove(&id);
+                if self.pwa_auto_prompt.as_ref().is_some_and(|p| p.tab_id == id) {
+                    self.pwa_auto_prompt = None;
+                }
                 if self.split_tab_id == Some(id) {
                     self.split_tab_id = None;
                 }
@@ -1047,7 +1056,10 @@ impl IxoApp {
                 if !slept.is_empty() {
                     for id in slept {
                         self.hover_thumbs.remove(&id);
-                self.tab_pwa_candidates.remove(&id);
+                        self.tab_pwa_candidates.remove(&id);
+                        if self.pwa_auto_prompt.as_ref().is_some_and(|p| p.tab_id == id) {
+                            self.pwa_auto_prompt = None;
+                        }
                     }
                     crate::ui::app::trim_process_heap();
                 }
@@ -1175,6 +1187,7 @@ impl IxoApp {
                 self.translate_open = false;
                 self.bookmark_popover_open = false;
                 self.pwa_popover_open = false;
+                self.pwa_auto_prompt = None;
                 if self.downloads_popover_open {
                     self.dl_pop_anim = Some((Instant::now(), false));
                 }

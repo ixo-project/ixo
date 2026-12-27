@@ -537,6 +537,7 @@ impl IxoApp {
             }
             Message::SettingClearCookies => {
                 crate::engine::clear_all_cookies();
+                self.clear_all_pwa_prompt_dismissals();
                 self.settings_disk_usage_text =
                     crate::storage::format_bytes(crate::storage::profile_disk_usage_bytes());
                 self.settings_status_toast = Some("All cookies cleared.".to_string());
@@ -545,6 +546,7 @@ impl IxoApp {
             Message::SettingClearCache => {
                 clear_cef_cache_dir();
                 crate::engine::clear_all_cookies();
+                self.clear_all_pwa_prompt_dismissals();
                 self.settings_disk_usage_text =
                     crate::storage::format_bytes(crate::storage::profile_disk_usage_bytes());
                 self.settings_status_toast = Some("Site data & cache cleared.".to_string());
@@ -563,6 +565,9 @@ impl IxoApp {
                         format!("https://{}", d)
                     };
                     crate::engine::clear_site_cookies(&url);
+                    if let Some(host) = crate::storage::site_prefs::host_from_url(&url) {
+                        self.clear_pwa_prompt_dismissal_for_host(&host);
+                    }
                     self.settings_clear_domain_input.clear();
                     self.settings_status_toast = Some(format!("Cleared site data for {}.", d));
                 }

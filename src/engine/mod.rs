@@ -3597,6 +3597,8 @@ wrap_display_handler! {
                     icon_url: Option<String>,
                     #[serde(default)]
                     theme_color: Option<String>,
+                    #[serde(default)]
+                    auto_prompt: bool,
                 }
                 if let Ok(p) = serde_json::from_str::<PwaPayload>(pwa_payload) {
                     let page_host = browser
@@ -3628,6 +3630,7 @@ wrap_display_handler! {
                                 }),
                                 theme_color: p.theme_color.filter(|c| !c.trim().is_empty()),
                                 host,
+                                auto_prompt_eligible: p.auto_prompt,
                             },
                         });
                     }
@@ -5396,7 +5399,8 @@ start_url:startUrl,
 name:name,
 scope:scopeUrl,
 icon_url:iconUrl,
-theme_color:typeof m.theme_color==='string'?m.theme_color:null
+theme_color:typeof m.theme_color==='string'?m.theme_color:null,
+auto_prompt:Boolean(appDisplay&&hasIcons)
 }));
 }
 }).catch(function(){});

@@ -17,6 +17,11 @@ pub struct PwaCandidate {
     pub icon_url: Option<String>,
     pub theme_color: Option<String>,
     pub host: String,
+    /// `true` only when the Web App Manifest explicitly declares an app display mode
+    /// (`standalone`, `minimal-ui`, `fullscreen`, or `window-controls-overlay`) AND icons.
+    /// Plain websites that only expose a favicon manifest keep this `false` so they remain
+    /// installable from the hamburger menu without triggering an auto-install prompt.
+    pub auto_prompt_eligible: bool,
 }
 
 impl PwaCandidate {
@@ -42,6 +47,7 @@ impl PwaCandidate {
             icon_url: None,
             theme_color: None,
             host,
+            auto_prompt_eligible: false,
         })
     }
 }
@@ -60,6 +66,37 @@ pub struct InstalledPwa {
     pub theme_color: Option<String>,
     #[serde(default)]
     pub installed_at: u64,
+    #[serde(default)]
+    pub desktop_shortcut: bool,
+}
+
+/// Human-readable OS launcher destination label shown in the PWA install prompt.
+pub fn install_destination_label() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "Adding to Start Menu"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "Adding to Applications"
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        "Adding to Applications"
+    }
+}
+
+/// Default state for the "Add desktop shortcut" checkbox.
+/// Enabled on Windows/macOS and on Linux desktops where a `Desktop` directory exists.
+pub fn default_add_desktop_shortcut() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        linux_desktop_dir().is_some_and(|d| d.is_dir())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
 }
 
 /// Standalone App Window launch configuration shared across CLI, IPC, and `IxoDaemon`.
@@ -353,9 +390,13 @@ pub fn load_pwa_window_icon(icon_path: Option<&str>) -> Option<iced::window::Ico
     iced::window::icon::from_rgba(rgba.into_raw(), 128, 128).ok()
 }
 
-/// Installs a PWA: materializes its icon, creates the native OS application launcher entry,
-/// and returns the persisted [`InstalledPwa`] record.
-pub fn install_pwa(candidate: &PwaCandidate, custom_name: &str) -> Result<InstalledPwa, String> {
+/// Installs a PWA: materializes its icon, creates the native OS application launcher entry
+/// (and optional Desktop shortcut), and returns the persisted [`InstalledPwa`] record.
+pub fn install_pwa(
+    candidate: &PwaCandidate,
+    custom_name: &str,
+    add_desktop_shortcut: bool,
+) -> Result<InstalledPwa, String> {
     let name = custom_name.trim();
     let final_name = if name.is_empty() {
         candidate.name.trim().to_string()
@@ -396,6 +437,7 @@ pub fn install_pwa(candidate: &PwaCandidate, custom_name: &str) -> Result<Instal
         icon_path: icon_path.as_ref().map(|p| p.to_string_lossy().into_owned()),
         theme_color: candidate.theme_color.clone(),
         installed_at,
+        desktop_shortcut: add_desktop_shortcut,
     };
 
     install_os_shortcut(&entry)?;
@@ -480,6 +522,40 @@ fn linux_desktop_file_path(app_id: &str) -> PathBuf {
 }
 
 #[cfg(target_os = "linux")]
+fn linux_desktop_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("XDG_DESKTOP_DIR") {
+        let p = PathBuf::from(dir);
+        if !p.as_os_str().is_empty() {
+            return Some(p);
+        }
+    }
+    if let Ok(out) = std::process::Command::new("xdg-user-dir")
+        .arg("DESKTOP")
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                let p = PathBuf::from(s);
+                let home = std::env::var_os("HOME").map(PathBuf::from);
+                if home.as_ref() != Some(&p) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Desktop"))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_desktop_shortcut_path(app_id: &str) -> Option<PathBuf> {
+    Some(
+        linux_desktop_dir()?
+            .join(format!("ixo-pwa-{}.desktop", sanitize_app_id(app_id))),
+    )
+}
+
+#[cfg(target_os = "linux")]
 fn install_os_shortcut(app: &InstalledPwa) -> Result<(), String> {
     let desktop_path = linux_desktop_file_path(&app.id);
     if let Some(parent) = desktop_path.parent() {
@@ -487,12 +563,28 @@ fn install_os_shortcut(app: &InstalledPwa) -> Result<(), String> {
             .map_err(|e| format!("Failed to create applications directory: {e}"))?;
     }
     let content = format_linux_desktop_entry(app, &current_ixo_exe_path());
-    std::fs::write(&desktop_path, content)
+    std::fs::write(&desktop_path, &content)
         .map_err(|e| format!("Failed to write desktop entry: {e}"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&desktop_path, std::fs::Permissions::from_mode(0o755));
+    }
+    if app.desktop_shortcut {
+        if let Some(shortcut_path) = linux_desktop_shortcut_path(&app.id) {
+            if shortcut_path.parent().is_some_and(|p| p.is_dir()) {
+                if std::fs::write(&shortcut_path, &content).is_ok() {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = std::fs::set_permissions(
+                            &shortcut_path,
+                            std::fs::Permissions::from_mode(0o755),
+                        );
+                    }
+                }
+            }
+        }
     }
     if let Some(dir) = desktop_path.parent() {
         let _ = std::process::Command::new("update-desktop-database")
@@ -506,6 +598,9 @@ fn install_os_shortcut(app: &InstalledPwa) -> Result<(), String> {
 fn uninstall_os_shortcut(app: &InstalledPwa) {
     let desktop_path = linux_desktop_file_path(&app.id);
     let _ = std::fs::remove_file(&desktop_path);
+    if let Some(shortcut_path) = linux_desktop_shortcut_path(&app.id) {
+        let _ = std::fs::remove_file(shortcut_path);
+    }
     if let Some(dir) = desktop_path.parent() {
         let _ = std::process::Command::new("update-desktop-database")
             .arg(dir)
@@ -514,8 +609,7 @@ fn uninstall_os_shortcut(app: &InstalledPwa) {
 }
 
 #[cfg(target_os = "windows")]
-fn windows_shortcut_path(app_id: &str, name: &str) -> PathBuf {
-    let appdata = std::env::var_os("APPDATA").unwrap_or_default();
+fn windows_shortcut_filename(app_id: &str, name: &str) -> String {
     let safe_name: String = name
         .chars()
         .map(|c| match c {
@@ -525,14 +619,29 @@ fn windows_shortcut_path(app_id: &str, name: &str) -> PathBuf {
         })
         .take(48)
         .collect();
-    let file = if safe_name.trim().is_empty() {
+    if safe_name.trim().is_empty() {
         format!("ixo-pwa-{}.lnk", sanitize_app_id(app_id))
     } else {
         format!("{}.lnk", safe_name.trim())
-    };
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_shortcut_path(app_id: &str, name: &str) -> PathBuf {
+    let appdata = std::env::var_os("APPDATA").unwrap_or_default();
     PathBuf::from(appdata)
         .join("Microsoft\\Windows\\Start Menu\\Programs\\Ixo Apps")
-        .join(file)
+        .join(windows_shortcut_filename(app_id, name))
+}
+
+#[cfg(target_os = "windows")]
+fn windows_desktop_shortcut_path(app_id: &str, name: &str) -> Option<PathBuf> {
+    let profile = std::env::var_os("USERPROFILE")?;
+    Some(
+        PathBuf::from(profile)
+            .join("Desktop")
+            .join(windows_shortcut_filename(app_id, name)),
+    )
 }
 
 #[cfg(target_os = "windows")]
@@ -575,6 +684,32 @@ fn install_os_shortcut(app: &InstalledPwa) -> Result<(), String> {
     } else {
         String::new()
     };
+    let desktop_block = if app.desktop_shortcut {
+        windows_desktop_shortcut_path(&app.id, &app.name)
+            .filter(|p| p.parent().is_some_and(|d| d.is_dir()))
+            .map(|dp| {
+                format!(
+                    " $d = $ws.CreateShortcut('{}'); \
+                     $d.TargetPath = '{}'; \
+                     $d.Arguments = '{}'; \
+                     $d.Description = '{}'; \
+                     {} \
+                     $d.Save();",
+                    ps_esc(&dp.to_string_lossy()),
+                    ps_esc(&exe),
+                    ps_esc(&args),
+                    ps_esc(&app.name),
+                    if has_ico {
+                        format!("$d.IconLocation = '{}';", ps_esc(&ico_path.to_string_lossy()))
+                    } else {
+                        String::new()
+                    }
+                )
+            })
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let script = format!(
         "$ws = New-Object -ComObject WScript.Shell; \
          $s = $ws.CreateShortcut('{}'); \
@@ -582,7 +717,7 @@ fn install_os_shortcut(app: &InstalledPwa) -> Result<(), String> {
          $s.Arguments = '{}'; \
          $s.Description = '{}'; \
          {icon_line} \
-         $s.Save();",
+         $s.Save();{desktop_block}",
         ps_esc(&lnk_path.to_string_lossy()),
         ps_esc(&exe),
         ps_esc(&args),
@@ -598,6 +733,9 @@ fn install_os_shortcut(app: &InstalledPwa) -> Result<(), String> {
 #[cfg(target_os = "windows")]
 fn uninstall_os_shortcut(app: &InstalledPwa) {
     let _ = std::fs::remove_file(windows_shortcut_path(&app.id, &app.name));
+    if let Some(dp) = windows_desktop_shortcut_path(&app.id, &app.name) {
+        let _ = std::fs::remove_file(dp);
+    }
     let _ = std::fs::remove_file(pwa_icons_dir().join(format!("{}.ico", sanitize_app_id(&app.id))));
 }
 
@@ -646,12 +784,27 @@ fn install_os_shortcut(app: &InstalledPwa) -> Result<(), String> {
         app.name.replace('&', "&amp;").replace('<', "&lt;")
     );
     let _ = std::fs::write(bundle.join("Contents/Info.plist"), plist);
+    if app.desktop_shortcut {
+        if let Some(home) = std::env::var_os("HOME") {
+            if let Some(name) = bundle.file_name() {
+                let desktop_link = PathBuf::from(home).join("Desktop").join(name);
+                let _ = std::fs::remove_file(&desktop_link);
+                let _ = std::os::unix::fs::symlink(&bundle, &desktop_link);
+            }
+        }
+    }
     Ok(())
 }
 
 #[cfg(target_os = "macos")]
 fn uninstall_os_shortcut(app: &InstalledPwa) {
-    let _ = std::fs::remove_dir_all(macos_app_bundle_path(app));
+    let bundle = macos_app_bundle_path(app);
+    if let Some(home) = std::env::var_os("HOME") {
+        if let Some(name) = bundle.file_name() {
+            let _ = std::fs::remove_file(PathBuf::from(home).join("Desktop").join(name));
+        }
+    }
+    let _ = std::fs::remove_dir_all(bundle);
 }
 
 #[cfg(test)]
@@ -680,6 +833,7 @@ mod tests {
             icon_path: Some("/tmp/whatsapp.png".to_string()),
             theme_color: None,
             installed_at: 1,
+            desktop_shortcut: true,
         };
         let entry = format_linux_desktop_entry(&app, "/opt/ixo/ixo");
         assert!(entry.contains("Name=WhatsApp\n"));
@@ -705,6 +859,7 @@ mod tests {
             icon_path: None,
             theme_color: None,
             installed_at: 42,
+            desktop_shortcut: false,
         });
         store.save_to(&path);
 
@@ -727,5 +882,13 @@ mod tests {
         let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="#f97316"/></svg>"##;
         let from_svg = normalize_icon_to_png_128(svg).expect("svg normalize");
         assert_eq!(&from_svg[..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    }
+
+    #[test]
+    fn fallback_page_candidate_never_auto_prompts() {
+        let cand = PwaCandidate::from_page("https://example.com/docs", "Docs")
+            .expect("http page candidate");
+        assert!(!cand.auto_prompt_eligible);
+        assert_eq!(cand.host, "example.com");
     }
 }

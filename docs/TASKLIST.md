@@ -744,6 +744,12 @@
   - [x] Remove the noisy orange `Install` pill / icon from the address bar so PWA install & management live cleanly inside the hamburger (`≡`) app menu with menu-anchored popover placement
   - [x] Harden Linux Service Worker notification interception (`waitForDebuggerOnStart: true` + `SW_NOTIF_SHIM_JS` injected before `Runtime.runIfWaitingForDebugger` and on `Runtime.executionContextCreated`, startup interceptor init in `initialize_cef()`, Chromium `Preferences` notification-allow import into `SitePrefsStore`, and `Target.targetDestroyed` cleanup) so Chromium's `NotificationPlatformBridgeLinux` (`web.whatsapp.com\n\n...` + `Activate`/`Settings`) never leaks through
   - [x] Verify with `cargo check --all-targets`, `cargo test` (`271/271` passed), and `cargo build --release`, then commit locally without cutting a release tag
+- [x] **46.8 — Non-Intrusive PWA Auto-Install Prompt, Per-Site Dismissal Persistence & Desktop Shortcut Option (`src/storage/site_prefs.rs`, `src/browser/pwa.rs`, `src/engine/mod.rs`, `src/ui/`)**
+  - [x] Persist per-host PWA prompt dismissal (`pwa_prompt_dismissed_at`) in `SitePrefsStore` (`site_prefs.json`) with in-memory private-mode isolation and automatic reset on Clear History / Clear Cookies / Clear Cache / Clear Site Data / Clear Cookies on Close
+  - [x] Gate auto-prompt strictly to real installable PWAs (`appDisplay && hasIcons`), active foreground tab, non-installed apps, and once-per-session fallback while keeping Hamburger Menu install always accessible
+  - [x] Add non-blocking top-right "Install app" prompt card and cross-OS "Add desktop shortcut" checkbox (with clean uninstall removal)
+  - [x] Verify with `cargo check --all-targets --locked --offline` (0 warnings) and `cargo test --locked --offline` (`273/273` passed)
+
 
 
 
