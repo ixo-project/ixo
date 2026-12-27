@@ -9,5 +9,9 @@ title = "Native PWA Install & Standalone App Windows"
 summary = "Sites with a Web App Manifest now show an Install button right in the address bar (and any site can be installed from the App Menu), creating a native OS launcher shortcut with the app's own icon and opening a clean, chrome-free Standalone App Window inside the same Ixo process."
 
 [[fixes]]
+title = "Wayland URL Bar & Searchbar Paste Fix"
+summary = "Unified Wayland clipboard and file drag-and-drop onto a single wl_data_device so Ctrl+V, Ctrl+C, Paste, and Paste & Go work reliably across the address bar, startpage searchbar, and all browser inputs on Hyprland and other Wayland compositors."
+
+[[fixes]]
 title = "WhatsApp & Discord Service Worker Notification Fix"
 summary = "Replaced the bypassed CEF response filter with a lightweight service_worker-only CDP interceptor so already-cached Service Workers never fall back to Chromium's logo or hide message text behind web.whatsapp.com..., while keeping Ixo's logo on media playback."

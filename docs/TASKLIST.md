@@ -736,6 +736,10 @@
   - [x] Add `ICON_INSTALL_APP` to address bar when a PWA manifest is detected (plus "Open App" when already installed), Install/Manage popover with editable app name, App Menu install/launch entries, and minimal chrome-free Standalone App Window titlebar
 - [x] **46.5 — Unit Tests, Live Verification & Release `v1.8.14`**
   - [x] Verify `cargo check --all-targets`, `cargo test` (269/269), Node.js manifest detector check, `scripts/release-notes.py --check`, live PWA verification, and cut `v1.8.14` release
+- [x] **46.6 — Fix Wayland URL Bar & Searchbar Paste (`vendor/winit`, `vendor/clipboard_wayland`, `src/engine/mod.rs`)**
+  - [x] Unify Wayland clipboard (`wl_data_device` selection + `CopyPasteSource` + input serial tracking) onto vendored `winit`'s single `wl_data_device` alongside file drag-and-drop so Hyprland/wlroots compositors never drop selection offers across competing data devices
+  - [x] Patch `clipboard_wayland` (`vendor/clipboard_wayland`) to route `iced` clipboard reads/writes through `winit`'s unified `wl_data_device` (eliminating `smithay-clipboard`'s duplicate `wl_data_device` and background thread) and read unified Wayland clipboard first in `src/engine/mod.rs` to avoid self-paste deadlocks
+  - [x] Verify `cargo check --all-targets --locked --offline` (0 warnings), `cargo test --locked --offline` (269/269), `scripts/release-notes.py --check`, and re-point `v1.8.14` tag to the updated commit
 
 
 

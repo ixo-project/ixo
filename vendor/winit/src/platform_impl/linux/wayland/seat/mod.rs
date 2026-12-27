@@ -31,6 +31,10 @@ pub use pointer::{PointerConstraintsState, WinitPointerData, WinitPointerDataExt
 pub use text_input::{TextInputState, ZwpTextInputV3Ext};
 
 use data_device::DndTarget;
+pub(crate) use data_device::{
+    owns_wayland_clipboard, read_wayland_clipboard_text, register_clipboard_channel,
+    register_clipboard_data_device, write_wayland_clipboard_text,
+};
 use keyboard::{KeyboardData, KeyboardState};
 use text_input::TextInputData;
 use touch::TouchPoint;
@@ -66,6 +70,9 @@ pub struct WinitSeatState {
 
     /// Active Wayland file drag-and-drop target on this seat.
     pub(crate) dnd_target: Option<DndTarget>,
+
+    /// Latest input event serial on this seat (used for `wl_data_device.set_selection`).
+    pub(crate) latest_input_serial: u32,
 }
 
 impl WinitSeatState {
@@ -216,7 +223,9 @@ impl SeatHandler for WinitState {
     ) {
         let mut seat_state = WinitSeatState::new();
         if let Some(ref ddm) = self.data_device_manager_state {
-            seat_state.data_device = Some(ddm.get_data_device(queue_handle, &seat));
+            let dd = ddm.get_data_device(queue_handle, &seat);
+            register_clipboard_data_device(dd.inner().clone());
+            seat_state.data_device = Some(dd);
         }
         self.seats.insert(seat.id(), seat_state);
     }

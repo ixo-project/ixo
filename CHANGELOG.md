@@ -20,6 +20,7 @@ collapsing behind `web.whatsapp.com...`.
 
 ### Bug Fixes
 
+- **Wayland URL Bar & Searchbar Copy/Paste Fix (Hyprland / wlroots Unified `wl_data_device`):** Fixed `Ctrl+V` / `Ctrl+C` / `Ctrl+X` and right-click **Paste / Paste & Go** failing across the URL bar, Startpage searchbar, and all native `iced` text inputs on Wayland compositors such as Hyprland. Unified Wayland clipboard handling directly onto vendored `winit`'s single `wl_data_device` (alongside native file drag-and-drop), patched `clipboard_wayland` to route through it instead of spawning `smithay-clipboard` with a conflicting second `wl_data_device`, and wired `src/engine/mod.rs` to read from the unified Wayland clipboard first (preventing self-paste deadlocks between UI inputs and webpages).
 - **Service Worker Notification Interception Fix (WhatsApp Web / Discord Logo & Collapsed Message):** Replaced the CEF `CefResponseFilter` approach (which CEF 158 never invoked for `sw.js` script loads) with a lightweight `service_worker`-only browser-level CDP interceptor (`Target.setDiscoverTargets` + `Target.setAutoAttach` with `waitForDebuggerOnStart: false` + `Runtime.addBinding("__ixoSwNotify")` + duplicate-target dedup) supporting both default `--remote-debugging-pipe` and `IXO_CDP_PORT=1`. Already-cached Service Workers, background tabs, and Web Push now reliably show Ixo's PNG logo and immediate DM/group message text (`Sender · web.whatsapp.com` + `Message`) without needing to expand first, while preserving `CHROME_DESKTOP=ixo.desktop` for MPRIS media playback.
 
 ### Contributors

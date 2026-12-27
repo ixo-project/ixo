@@ -61,6 +61,8 @@ impl PointerHandler for WinitState {
         };
 
         let device_id = crate::event::DeviceId(crate::platform_impl::DeviceId::Wayland(DeviceId));
+        let seat_id = seat.id();
+        let mut updated_serial: Option<u32> = None;
 
         for event in events {
             let surface = &event.surface;
@@ -157,6 +159,7 @@ impl PointerHandler for WinitState {
                 | ref kind @ PointerEventKind::Release { button, serial, .. } => {
                     // Update the last button serial.
                     pointer.winit_data().inner.lock().unwrap().latest_button_serial = serial;
+                    updated_serial = Some(serial);
 
                     let button = wayland_button_to_winit(button);
                     let state = if matches!(kind, PointerEventKind::Press { .. }) {
@@ -214,6 +217,13 @@ impl PointerHandler for WinitState {
                         window_id,
                     )
                 },
+            }
+        }
+
+        if let Some(serial) = updated_serial {
+            if let Some(seat_state) = self.seats.get_mut(&seat_id) {
+                seat_state.latest_input_serial = serial;
+                self.latest_clipboard_seat = Some(seat_id);
             }
         }
     }

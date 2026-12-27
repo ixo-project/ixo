@@ -42,6 +42,7 @@ codegen-units = 1
 ash = "0.38"
 ashpd = { version = "0.11", default-features = false, features = ["async-std"] }
 pollster = "0.4"
+winit = { version = "0.30", default-features = false, features = ["wayland"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 metal = "0.32"
@@ -58,3 +59,4 @@ winresource = "0.1"
 wgpu-hal = { path = "vendor/wgpu-hal" }
 iced_wgpu = { path = "vendor/iced_wgpu" }
 winit = { path = "vendor/winit" }
+clipboard_wayland = { path = "vendor/clipboard_wayland" }

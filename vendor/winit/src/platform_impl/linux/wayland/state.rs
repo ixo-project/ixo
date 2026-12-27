@@ -12,6 +12,7 @@ use sctk::reexports::client::protocol::wl_surface::WlSurface;
 use sctk::reexports::client::{Connection, Proxy, QueueHandle};
 
 use sctk::compositor::{CompositorHandler, CompositorState};
+use sctk::data_device_manager::data_source::CopyPasteSource;
 use sctk::data_device_manager::DataDeviceManagerState;
 use sctk::output::{OutputHandler, OutputState};
 use sctk::registry::{ProvidesRegistryState, RegistryState};
@@ -55,8 +56,20 @@ pub struct WinitState {
     /// The seat state responsible for all sorts of input.
     pub seat_state: SeatState,
 
-    /// Wayland data device manager for drag-and-drop.
+    /// Wayland data device manager for drag-and-drop and clipboard.
     pub data_device_manager_state: Option<DataDeviceManagerState>,
+
+    /// Seat that most recently received a keyboard or pointer event (for clipboard writes).
+    pub latest_clipboard_seat: Option<ObjectId>,
+
+    /// Active Wayland clipboard sources owned by this client alongside their payload bytes.
+    pub clipboard_sources: Vec<(CopyPasteSource, Arc<[u8]>)>,
+
+    /// Wayland connection handle used for flushing clipboard selections.
+    pub wayland_conn: Connection,
+
+    /// Queue handle for creating clipboard `CopyPasteSource` objects.
+    pub queue_handle: QueueHandle<Self>,
 
     /// The shm for software buffers, such as cursors.
     pub shm: Shm,
@@ -123,6 +136,7 @@ pub struct WinitState {
 
 impl WinitState {
     pub fn new(
+        connection: Connection,
         globals: &GlobalList,
         queue_handle: &QueueHandle<Self>,
         loop_handle: LoopHandle<'static, WinitState>,
@@ -167,6 +181,21 @@ impl WinitState {
         let shm = Shm::bind(globals, queue_handle).map_err(WaylandError::Bind)?;
         let custom_cursor_pool = Arc::new(Mutex::new(SlotPool::new(2, &shm).unwrap()));
 
+        let initial_dd = seats
+            .values()
+            .find_map(|s| s.data_device.as_ref().map(|d| d.inner().clone()));
+        let (clip_tx, clip_rx) = calloop::channel::channel::<String>();
+        let _ = loop_handle.insert_source(clip_rx, |event, _, state: &mut WinitState| {
+            if let calloop::channel::Event::Msg(text) = event {
+                state.publish_clipboard_selection(text);
+            }
+        });
+        crate::platform_impl::wayland::seat::register_clipboard_channel(
+            connection.clone(),
+            initial_dd,
+            clip_tx,
+        );
+
         Ok(Self {
             registry_state,
             compositor_state: Arc::new(compositor_state),
@@ -174,6 +203,10 @@ impl WinitState {
             output_state,
             seat_state,
             data_device_manager_state,
+            latest_clipboard_seat: None,
+            clipboard_sources: Vec::new(),
+            wayland_conn: connection,
+            queue_handle: queue_handle.clone(),
             shm,
             custom_cursor_pool,
 

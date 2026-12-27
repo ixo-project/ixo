@@ -1,0 +1,9 @@
+[package]
+edition = "2021"
+name = "clipboard_wayland"
+version = "0.2.2"
+description = "Wayland clipboard bridge backed by winit's unified wl_data_device"
+license = "Apache-2.0"
+
+[dependencies]
+winit = { version = "0.30", default-features = false, features = ["wayland"] }

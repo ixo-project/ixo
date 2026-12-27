@@ -670,6 +670,10 @@ pub fn read_os_clipboard_image_png() -> Option<Vec<u8>> {
     {
         const PNG_SIG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
         if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            // Our own wl_data_source only ever serves text; avoid spawning wl-paste when we own it.
+            if winit::platform::wayland::owns_wayland_clipboard() {
+                return None;
+            }
             if let Ok(out) = std::process::Command::new("wl-paste")
                 .args(["--no-newline", "--type", "image/png"])
                 .output()
@@ -701,6 +705,11 @@ pub fn read_os_clipboard_text() -> Option<String> {
     #[cfg(target_os = "linux")]
     {
         if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            if let Some(s) = winit::platform::wayland::read_wayland_clipboard_text() {
+                if !s.is_empty() {
+                    return Some(s);
+                }
+            }
             if let Ok(out) = std::process::Command::new("wl-paste")
                 .args(["--no-newline", "--type", "text/plain;charset=utf-8"])
                 .output()
@@ -941,6 +950,7 @@ pub fn write_os_clipboard_text(text: &str) {
         let payload = text.to_string();
         std::thread::spawn(move || {
             if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                let mut copied = false;
                 if let Ok(mut child) = std::process::Command::new("wl-copy")
                     .args(["--type", "text/plain;charset=utf-8"])
                     .stdin(std::process::Stdio::piped())
@@ -951,7 +961,10 @@ pub fn write_os_clipboard_text(text: &str) {
                     if let Some(mut stdin) = child.stdin.take() {
                         let _ = stdin.write_all(payload.as_bytes());
                     }
-                    let _ = child.wait();
+                    copied = child.wait().is_ok_and(|s| s.success());
+                }
+                if !copied {
+                    let _ = winit::platform::wayland::write_wayland_clipboard_text(payload.clone());
                 }
             }
             if std::env::var_os("DISPLAY").is_some() {

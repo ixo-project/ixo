@@ -129,3 +129,21 @@ impl MonitorHandleExtWayland for MonitorHandle {
         self.inner.native_identifier()
     }
 }
+
+/// Reads plain text from the Wayland clipboard via winit's unified `wl_data_device`.
+#[cfg(wayland_platform)]
+pub fn read_wayland_clipboard_text() -> Option<String> {
+    crate::platform_impl::wayland::read_wayland_clipboard_text()
+}
+
+/// Writes plain text to the Wayland clipboard via winit's unified `wl_data_device`.
+#[cfg(wayland_platform)]
+pub fn write_wayland_clipboard_text(text: String) -> bool {
+    crate::platform_impl::wayland::write_wayland_clipboard_text(text)
+}
+
+/// Returns true when winit's `wl_data_device` currently owns the active Wayland clipboard selection.
+#[cfg(wayland_platform)]
+pub fn owns_wayland_clipboard() -> bool {
+    crate::platform_impl::wayland::owns_wayland_clipboard()
+}
