@@ -7,6 +7,22 @@ same pull request that changes the version in `Cargo.toml`.
 Versions follow `major.minor.patch`: new features raise the minor number, fixes only raise the
 patch number.
 
+## [1.8.13] - 2026-12-27
+
+Hotfix release resolving YouTube blank homepage, false offline screen, frozen watch-page progress
+bar, and playback errors introduced in `v1.8.12`, plus native Linux desktop notifications with
+guaranteed Ixo branding, full DM/group message visibility, and zero-CDP Service Worker interception.
+
+### Bug Fixes
+
+- **YouTube Blank Feed, False Offline, Frozen Progress Bar & Playback Error Fix (`youtube_ads.js`):** Fixed infinite self-recursion (`RangeError: Maximum call stack size exceeded`) caused by named function expressions `function parse` / `function json` shadowing `const parse` / `const json` in `src/engine/youtube_ads.js`, added an idempotency guard (`window.__ixoYtStealth`), and updated `SurrogateResourceHandler` to echo `Origin` + `Access-Control-Allow-Credentials: true` for credentialed cross-origin requests.
+- **Linux Desktop Notification Icon, Message Formatting & Service Worker Interception:** Intercepted Service Worker `self.registration.showNotification()` (e.g. WhatsApp Web `sw.js`) with zero CDP overhead via a shared `CefRequestContextHandler` + `IxoRequestHandler` and streaming `SwNotifResponseFilter` routing through local `/__ixo_sw_notif__` (`204 No Content`) with `clients.matchAll` fallback and one-shot cached SW auto-upgrade ping; materialized Ixo's embedded `128×128` PNG logo to `data_dir()/ixo.png` for `notify-send -i` + `-h string:desktop-entry:ixo` (never showing Chromium or generic info/exclamation icons); and formatted Linux notifications via `format_linux_notification()` so DMs (`Sender · web.whatsapp.com` + `Message`) and group chats (`Group · web.whatsapp.com` + `Sender: Message`) always show sender/group, message body, and site origin even when collapsed to 1 line.
+- **Stage-1 Tab Freeze / Unfreeze Race Fixes:** Prevented `sync_webview_visibility()` from clearing `tab.is_frozen` while `window_minimized == true` without unfreezing, and re-checked `foreground_urls_snapshot()` after pre-freeze GC in `set_tab_frozen_by_url()` so a background freeze thread can never freeze a newly active tab.
+
+### Contributors
+
+- [@ryhndastra](https://github.com/ryhndastra)
+
 ## [1.8.12] - 2026-12-26
 
 Deep global memory diet across `Ixo Browser Core` and Chromium renderers (Phases 43 & 44), native

@@ -2,20 +2,16 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Massive Core & YouTube RAM diet, stealth zero-ad YouTube playback, native Task Manager PID attribution, and fullscreen polish."
+tagline = "Hotfix for YouTube blank/offline/frozen playback regressions, native Ixo-branded Linux notifications, and zero-CDP Service Worker notification interception."
 
 [[new]]
-title = "YouTube Anti-Adblock Stealth (Zero Ads, Zero 3-Video Block)"
-summary = "YouTube ad-bait and telemetry probes are now answered locally with in-memory 200 OK surrogates alongside native .toString() masking and enforcement stripping — zero ads, zero ad-server traffic, and no 3-video block popup."
-
-[[new]]
-title = "Native Renderer PID Attribution in Task Manager"
-summary = "Removed permanent per-tab DevTools sessions in favor of native CEF RenderProcessHandler IPC, showing exact OS PIDs, real RAM per awake tab, and true process owners across all open windows."
+title = "Zero-CDP Service Worker Notification Interception & Native Linux Branding"
+summary = "Service Worker showNotification() calls (such as WhatsApp Web) now route natively through Ixo via a streaming CefResponseFilter and local 204 endpoint, always showing Ixo's PNG logo alongside sender/group, full message text, and website origin."
 
 [[fixes]]
-title = "Core Memory Diet (-90 to -110 MB) & YouTube 1.7 GB Arena Bloat Fix"
-summary = "Moved 290k ThreatDb path rules to an indexed on-disk binary (<300 KB RAM), stopped loading unused NVIDIA/Gallium drivers into Core on hybrid Linux laptops, capped idle Tokio workers, added Linux renderer malloc_trim(0) for multi-video YouTube playback, and terminated sleeping-tab ServiceWorkers."
+title = "YouTube Blank Feed, False Offline, Frozen Progress Bar & Playback Fix"
+summary = "Fixed recursive JSON.parse and Response.prototype.json wrapper shadowing in YouTube stealth mode while keeping zero-ad [native code] masking intact, and improved CORS headers on local YouTube stealth surrogates."
 
 [[fixes]]
-title = "YouTube Fullscreen Hover Bug & Deep Lifecycle Leak Fixes"
-summary = "Cleared stale hover state during fullscreen transitions so YouTube's seek preview tooltip never sticks floating mid-screen, fixed session-restore phantom Idle tabs, and closed remaining leaks in PENDING_PERMS, download_scans, icon_cache, cdp_pipe, and HEAP_BY_URL."
+title = "Stage-1 Tab Freeze & Unfreeze Race Fixes"
+summary = "Prevented minimized windows from dropping frozen-tab tracking without unfreezing, and re-checked foreground tab URLs after pre-freeze GC so a delayed freeze thread never freezes an active tab."

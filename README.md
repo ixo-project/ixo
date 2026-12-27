@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.8.12</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
+  <strong>Status:</strong> <code>v1.8.13</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
 </p>
 
 <p align="center">
@@ -29,13 +29,15 @@
 
 ---
 
-## What's New in v1.8.12
+## What's New in v1.8.13
 
-- **Core Memory Diet, Renderer Glibc Trim & Native Task Manager PID Attribution:** Cut `Ixo Browser Core` footprint by ~90–110 MB (`ThreatDb` indexed on-disk `threats.bin`, Linux Vulkan + hybrid iGPU ICD selection avoiding unused NVIDIA/Gallium libs, `TOKIO_WORKER_THREADS=2`), added seccomp-safe Linux renderer `malloc_trim(0)` eliminating multi-video YouTube `1.7 GB+` glibc arena bloat, replaced permanent per-tab DevTools sessions with native `RenderProcessHandler` IPC + real OS PID/RAM attribution, and added sleeping-tab ServiceWorker termination + `DedicatedWorker` GC.
-- **YouTube Anti-Adblock Stealth & Fullscreen Hover Fix:** Local `200 OK` in-memory surrogates for YouTube ad-bait/telemetry requests (0 ad packets, 0 `ERR_BLOCKED_BY_CLIENT`), `[native code]` `.toString()` masking and enforcement modal stripping in `youtube_ads.js`, fixed YouTube's stuck seek-preview tooltip when clicking Fullscreen, and closed all remaining lifecycle leaks (`PENDING_PERMS`, `download_scans`, `icon_cache`, `cdp_pipe`, `HEAP_BY_URL`, `screen_share` FD).
+- **YouTube Blank Homepage, False Offline, Frozen Progress Bar & Playback Error Fix:** Resolved the `JSON.parse` / `Response.prototype.json` recursive shadowing bug in `youtube_ads.js` (keeping `[native code]` stealth masking intact), improved CORS handling on local YouTube stealth surrogates, and closed Stage-1 tab freeze/unfreeze race conditions.
+- **Native Linux Notifications & Zero-CDP Service Worker Interception:** Routed Service Worker `showNotification()` (such as WhatsApp Web) through Ixo's native notification presenter via a streaming `CefResponseFilter` + local `/__ixo_sw_notif__` (`204 No Content`), materialized Ixo's PNG logo so Linux notifications never show Chromium or fallback info/exclamation icons, and formatted DM/group notifications (`Sender/Group · host` + full message) so both sender/group, message, and website origin stay visible even when collapsed.
 
 <details>
-<summary>Previous releases (v1.8.11 – v1.3.5)</summary>
+<summary>Previous releases (v1.8.12 – v1.3.5)</summary>
+
+- **v1.8.12:** Core memory diet (~90–110 MB saved), Linux renderer `malloc_trim(0)` eliminating multi-video YouTube `1.7 GB+` glibc arena bloat, native Task Manager PID attribution, YouTube anti-adblock stealth, fullscreen hover tooltip fix, and deep lifecycle leak fixes.
 
 - **v1.8.11:** Memory management audit & runaway renderer fixes (scaled `--renderer-process-limit`, tighter V8/GPU/hidden-FPS caps, two-tier auto-reclaim, Stage-1 Freeze retry, and opt-in `IXO_ENABLE_VAAPI=1`).
 
