@@ -695,10 +695,13 @@ pub fn sync_all_saved_permissions(port: u16) {
 /// via Chromium's browser-level CDP `Target.setAutoAttach` so `self.registration.showNotification()`
 /// routes straight into Ixo's native desktop notification presenter via `Runtime.addBinding`
 /// instead of Chromium's `NotificationPlatformBridgeLinux`.
+///
+/// Idempotent across repeated evaluations (`Target.attachedToTarget` before resume, post-resume,
+/// and `Runtime.executionContextCreated`) so both `ServiceWorkerRegistration.prototype` and
+/// `self.registration` are patched even if `self.registration` appears after initial attach.
 pub(crate) const SW_NOTIF_SHIM_JS: &str = r#"(function(){
-if(self.__ixoSwNotifHooked===3)return;
-self.__ixoSwNotifHooked=3;
-function ixoDeliver(title,options){
+if(typeof self.__ixoSwDeliver!=='function'){
+self.__ixoSwDeliver=function(title,options){
 try{
 var opts=options||{};
 var t=String(title||'');
@@ -716,34 +719,47 @@ if(list&&list.length>0){list[0].postMessage({__ixoSwNotif:{title:t,body:b}});}
 }
 return Promise.resolve();
 }catch(_){return Promise.resolve();}
+};
 }
-if(typeof ServiceWorkerRegistration!=='undefined'&&ServiceWorkerRegistration.prototype){
+var ixoDeliver=self.__ixoSwDeliver;
+if(typeof ServiceWorkerRegistration!=='undefined'&&ServiceWorkerRegistration.prototype&&!ServiceWorkerRegistration.prototype.__ixoShowNotifPatched){
 try{
 Object.defineProperty(ServiceWorkerRegistration.prototype,'showNotification',{
 value:function(title,options){return ixoDeliver(title,options);},
 writable:true,
 configurable:true
 });
+ServiceWorkerRegistration.prototype.__ixoShowNotifPatched=true;
 }catch(_){
-try{ServiceWorkerRegistration.prototype.showNotification=function(title,options){return ixoDeliver(title,options);};}catch(__){}
+try{
+ServiceWorkerRegistration.prototype.showNotification=function(title,options){return ixoDeliver(title,options);};
+ServiceWorkerRegistration.prototype.__ixoShowNotifPatched=true;
+}catch(__){}
 }
 }
-if(self.registration){
+if(self.registration&&!self.registration.__ixoShowNotifPatched){
 try{
 Object.defineProperty(self.registration,'showNotification',{
 value:function(title,options){return ixoDeliver(title,options);},
 writable:true,
 configurable:true
 });
+self.registration.__ixoShowNotifPatched=true;
 }catch(_){
-try{self.registration.showNotification=function(title,options){return ixoDeliver(title,options);};}catch(__){}
+try{
+self.registration.showNotification=function(title,options){return ixoDeliver(title,options);};
+self.registration.__ixoShowNotifPatched=true;
+}catch(__){}
 }
 }
+if(!self.__ixoSwNotifHooked){
+self.__ixoSwNotifHooked=4;
 self.addEventListener('message',function(ev){
 if(ev&&ev.data&&ev.data.__ixoSwPing&&ev.ports&&ev.ports[0]){
-try{ev.ports[0].postMessage({ok:true,v:3});}catch(_){}
+try{ev.ports[0].postMessage({ok:true,v:4});}catch(_){}
 }
 });
+}
 })();"#;
 
 static SW_INTERCEPTOR_STARTED: std::sync::atomic::AtomicBool =
@@ -779,7 +795,7 @@ fn sw_discover_targets_params() -> serde_json::Value {
 fn sw_auto_attach_params() -> serde_json::Value {
     serde_json::json!({
         "autoAttach": true,
-        "waitForDebuggerOnStart": false,
+        "waitForDebuggerOnStart": true,
         "flatten": true,
         "filter": [
             { "type": "service_worker", "exclude": false },
@@ -792,10 +808,23 @@ impl SwInterceptorState {
     fn handle_event<F>(
         &mut self,
         ev: &serde_json::Value,
-        mut send_cmd: F,
+        send_cmd: F,
         on_notif: fn(&str, &str, &str),
     ) where
         F: FnMut(&str, serde_json::Value, Option<&str>),
+    {
+        self.handle_event_with_allow(ev, send_cmd, on_notif, sw_host_notifications_allowed);
+    }
+
+    fn handle_event_with_allow<F, A>(
+        &mut self,
+        ev: &serde_json::Value,
+        mut send_cmd: F,
+        on_notif: fn(&str, &str, &str),
+        allow_host: A,
+    ) where
+        F: FnMut(&str, serde_json::Value, Option<&str>),
+        A: Fn(&str) -> bool,
     {
         if let Some(perm_ev) = ev.get("__ixo_perm_changed") {
             let host = perm_ev
@@ -831,7 +860,9 @@ impl SwInterceptorState {
             return;
         };
         if std::env::var_os("IXO_CDP_DEBUG").is_some()
-            && (method.starts_with("Target.") || method == "Runtime.bindingCalled")
+            && (method.starts_with("Target.")
+                || method == "Runtime.bindingCalled"
+                || method == "Runtime.executionContextCreated")
         {
             eprintln!("[CDP debug] sw_event method={method} ev={ev}");
         }
@@ -852,12 +883,22 @@ impl SwInterceptorState {
                 }
                 let url = info.get("url").and_then(|v| v.as_str()).unwrap_or("");
                 let host = crate::filter::extract_host_lower(url).unwrap_or_default();
-                if sw_host_notifications_allowed(&host) {
+                if allow_host(&host) {
                     send_cmd(
                         "Target.attachToTarget",
                         serde_json::json!({ "targetId": tid, "flatten": true }),
                         None,
                     );
+                }
+            }
+            "Target.targetDestroyed" => {
+                if let Some(tid) = params
+                    .and_then(|p| p.get("targetId"))
+                    .and_then(|v| v.as_str())
+                {
+                    if let Some(sid) = self.target_to_session.remove(tid) {
+                        self.sessions.remove(&sid);
+                    }
                 }
             }
             "Target.attachedToTarget" => {
@@ -884,7 +925,7 @@ impl SwInterceptorState {
                     .unwrap_or("");
                 let host = crate::filter::extract_host_lower(url).unwrap_or_default();
 
-                if kind == "service_worker" && sw_host_notifications_allowed(&host) {
+                if kind == "service_worker" && allow_host(&host) {
                     if !tid.is_empty() && self.target_to_session.contains_key(tid) {
                         if waiting {
                             send_cmd(
@@ -911,18 +952,23 @@ impl SwInterceptorState {
                         serde_json::json!({ "name": "__ixoSwNotify" }),
                         Some(sid),
                     );
+                    send_cmd(
+                        "Runtime.evaluate",
+                        serde_json::json!({ "expression": SW_NOTIF_SHIM_JS }),
+                        Some(sid),
+                    );
                     if waiting {
                         send_cmd(
                             "Runtime.runIfWaitingForDebugger",
                             serde_json::json!({}),
                             Some(sid),
                         );
+                        send_cmd(
+                            "Runtime.evaluate",
+                            serde_json::json!({ "expression": SW_NOTIF_SHIM_JS }),
+                            Some(sid),
+                        );
                     }
-                    send_cmd(
-                        "Runtime.evaluate",
-                        serde_json::json!({ "expression": SW_NOTIF_SHIM_JS }),
-                        Some(sid),
-                    );
                 } else {
                     if waiting {
                         send_cmd(
@@ -937,6 +983,23 @@ impl SwInterceptorState {
                         None,
                     );
                 }
+            }
+            "Runtime.executionContextCreated" => {
+                let Some(sid) = ev.get("sessionId").and_then(|v| v.as_str()) else {
+                    return;
+                };
+                if !self.sessions.contains_key(sid) {
+                    return;
+                }
+                let mut eval_params = serde_json::json!({ "expression": SW_NOTIF_SHIM_JS });
+                if let Some(cid) = params
+                    .and_then(|p| p.get("context"))
+                    .and_then(|c| c.get("id"))
+                    .and_then(|v| v.as_i64())
+                {
+                    eval_params["contextId"] = serde_json::json!(cid);
+                }
+                send_cmd("Runtime.evaluate", eval_params, Some(sid));
             }
             "Target.detachedFromTarget" => {
                 if let Some(sid) = params
@@ -958,7 +1021,7 @@ impl SwInterceptorState {
                 let Some(host) = self.sessions.get(sid).cloned() else {
                     return;
                 };
-                if !sw_host_notifications_allowed(&host) {
+                if !allow_host(&host) {
                     return;
                 }
                 let Some(payload) = p.get("payload").and_then(|v| v.as_str()) else {
@@ -1054,7 +1117,7 @@ pub fn start_sw_notification_interceptor(port: u16, on_notif: fn(&str, &str, &st
         .spawn(move || {
             // Wait briefly for CDP readiness right after CEF startup.
             let mut ready = false;
-            for _ in 0..12 {
+            for _ in 0..40 {
                 if browser_call(port, "Browser.getVersion", "{}", FAST_IO_TIMEOUT).is_ok() {
                     ready = true;
                     break;
@@ -1091,7 +1154,19 @@ fn run_sw_interceptor_pipe(port: u16, on_notif: fn(&str, &str, &str)) {
         None,
         IO_TIMEOUT,
     );
+    if let Err(ref e) = r1 {
+        eprintln!("[ixo][sw-notif] filtered Target.setDiscoverTargets failed ({e}); retrying unfiltered");
+        let _ = super::cdp_pipe::call(
+            "Target.setDiscoverTargets",
+            serde_json::json!({ "discover": true }),
+            None,
+            IO_TIMEOUT,
+        );
+    }
     let r2 = super::cdp_pipe::call("Target.setAutoAttach", sw_auto_attach_params(), None, IO_TIMEOUT);
+    if let Err(ref e) = r2 {
+        eprintln!("[ixo][sw-notif] Target.setAutoAttach failed ({e})");
+    }
     if std::env::var_os("IXO_CDP_DEBUG").is_some() {
         eprintln!("[CDP debug] sw_interceptor_pipe discover={r1:?} autoAttach={r2:?}");
     }
@@ -2202,6 +2277,82 @@ mod tests {
             noop_notif,
         );
         assert_eq!(revoke_cmds, vec!["Target.detachFromTarget".to_string()]);
+        assert!(state.sessions.is_empty());
+        assert!(state.target_to_session.is_empty());
+    }
+
+    #[test]
+    fn sw_interceptor_pauses_patches_before_resume_and_reinjects_on_context_created() {
+        assert_eq!(
+            sw_auto_attach_params()
+                .get("waitForDebuggerOnStart")
+                .and_then(|v| v.as_bool()),
+            Some(true),
+            "SW auto-attach must pause on start so showNotification is patched before push handlers run"
+        );
+
+        let mut state = SwInterceptorState::default();
+        let mut cmds: Vec<(String, Option<String>, Option<i64>)> = Vec::new();
+        let noop_notif: fn(&str, &str, &str) = |_, _, _| {};
+        let allow_wa = |h: &str| h == "web.whatsapp.com";
+
+        let ev_attach = json!({
+            "method": "Target.attachedToTarget",
+            "params": {
+                "sessionId": "SW_WA",
+                "waitingForDebugger": true,
+                "targetInfo": {
+                    "targetId": "TID_WA",
+                    "type": "service_worker",
+                    "url": "https://web.whatsapp.com/serviceworker.js"
+                }
+            }
+        });
+        state.handle_event_with_allow(
+            &ev_attach,
+            |m, p, s| {
+                let cid = p.get("contextId").and_then(|v| v.as_i64());
+                cmds.push((m.to_string(), s.map(|v| v.to_string()), cid));
+            },
+            noop_notif,
+            allow_wa,
+        );
+        assert_eq!(
+            cmds,
+            vec![
+                ("Runtime.enable".to_string(), Some("SW_WA".to_string()), None),
+                ("Runtime.addBinding".to_string(), Some("SW_WA".to_string()), None),
+                ("Runtime.evaluate".to_string(), Some("SW_WA".to_string()), None),
+                ("Runtime.runIfWaitingForDebugger".to_string(), Some("SW_WA".to_string()), None),
+                ("Runtime.evaluate".to_string(), Some("SW_WA".to_string()), None),
+            ]
+        );
+
+        let mut ctx_cmds: Vec<(String, Option<String>, Option<i64>)> = Vec::new();
+        let ev_ctx = json!({
+            "method": "Runtime.executionContextCreated",
+            "sessionId": "SW_WA",
+            "params": { "context": { "id": 7 } }
+        });
+        state.handle_event_with_allow(
+            &ev_ctx,
+            |m, p, s| {
+                let cid = p.get("contextId").and_then(|v| v.as_i64());
+                ctx_cmds.push((m.to_string(), s.map(|v| v.to_string()), cid));
+            },
+            noop_notif,
+            allow_wa,
+        );
+        assert_eq!(
+            ctx_cmds,
+            vec![("Runtime.evaluate".to_string(), Some("SW_WA".to_string()), Some(7))]
+        );
+
+        let ev_destroyed = json!({
+            "method": "Target.targetDestroyed",
+            "params": { "targetId": "TID_WA" }
+        });
+        state.handle_event_with_allow(&ev_destroyed, |_, _, _| {}, noop_notif, allow_wa);
         assert!(state.sessions.is_empty());
         assert!(state.target_to_session.is_empty());
     }

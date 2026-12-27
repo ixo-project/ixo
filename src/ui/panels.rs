@@ -3540,7 +3540,7 @@ impl IxoApp {
                 col = col.push(
                     button(
                         row![
-                            text(format!("Open in {}", installed.name))
+                            text(format!("Open / Manage {}...", installed.name))
                                 .size(12.5)
                                 .color(p.text),
                             Space::new().width(Length::Fill),
@@ -3548,7 +3548,7 @@ impl IxoApp {
                         ]
                         .align_y(Alignment::Center),
                     )
-                    .on_press(Message::LaunchInstalledPwa(installed.id.clone()))
+                    .on_press(Message::TogglePwaPopover)
                     .padding([7, 12])
                     .width(Length::Fill)
                     .style(move |_, status| button::Style {

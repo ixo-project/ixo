@@ -740,6 +740,10 @@
   - [x] Unify Wayland clipboard (`wl_data_device` selection + `CopyPasteSource` + input serial tracking) onto vendored `winit`'s single `wl_data_device` alongside file drag-and-drop so Hyprland/wlroots compositors never drop selection offers across competing data devices
   - [x] Patch `clipboard_wayland` (`vendor/clipboard_wayland`) to route `iced` clipboard reads/writes through `winit`'s unified `wl_data_device` (eliminating `smithay-clipboard`'s duplicate `wl_data_device` and background thread) and read unified Wayland clipboard first in `src/engine/mod.rs` to avoid self-paste deadlocks
   - [x] Verify `cargo check --all-targets --locked --offline` (0 warnings), `cargo test --locked --offline` (269/269), `scripts/release-notes.py --check`, and re-point `v1.8.14` tag to the updated commit
+- [x] **46.7 — Declutter Address Bar PWA Pill & Harden Service Worker Notification Interception (`src/ui/chrome.rs`, `src/ui/panels.rs`, `src/ui/update_overlays.rs`, `src/engine/cdp_mem.rs`, `src/engine/mod.rs`)**
+  - [x] Remove the noisy orange `Install` pill / icon from the address bar so PWA install & management live cleanly inside the hamburger (`≡`) app menu with menu-anchored popover placement
+  - [x] Harden Linux Service Worker notification interception (`waitForDebuggerOnStart: true` + `SW_NOTIF_SHIM_JS` injected before `Runtime.runIfWaitingForDebugger` and on `Runtime.executionContextCreated`, startup interceptor init in `initialize_cef()`, Chromium `Preferences` notification-allow import into `SitePrefsStore`, and `Target.targetDestroyed` cleanup) so Chromium's `NotificationPlatformBridgeLinux` (`web.whatsapp.com\n\n...` + `Activate`/`Settings`) never leaks through
+  - [x] Verify with `cargo check --all-targets`, `cargo test` (`271/271` passed), and `cargo build --release`, then commit locally without cutting a release tag
 
 
 

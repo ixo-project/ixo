@@ -545,6 +545,7 @@ impl IxoApp {
                 if is_internal_page(&active_url) || active_url.is_empty() {
                     return Ok(Task::none());
                 }
+                let opened_from_menu = self.app_menu_open;
                 self.pwa_popover_open = !self.pwa_popover_open;
                 self.bookmark_popover_open = false;
                 self.engine_picker_open = false;
@@ -555,12 +556,17 @@ impl IxoApp {
                 self.tab_menu_id = None;
                 self.pwa_status_msg = None;
                 if self.pwa_popover_open {
-                    self.cursor_pos = last_cursor_pos();
-                    if self.cursor_pos.1 <= 76.0 {
-                        self.popover_anchor_x = self.cursor_pos.0;
+                    if opened_from_menu {
+                        self.popover_anchor_x = (self.window_width - 36.0).max(200.0);
                     } else {
-                        self.popover_anchor_x = (self.window_width * 0.65).max(340.0);
+                        self.cursor_pos = last_cursor_pos();
+                        if self.cursor_pos.1 <= 76.0 {
+                            self.popover_anchor_x = self.cursor_pos.0;
+                        } else {
+                            self.popover_anchor_x = (self.window_width - 36.0).max(200.0);
+                        }
                     }
+                    self.popover_anim = Some(Instant::now());
                     if let Some(installed) = self.pwa_store.find_for_url(&active_url) {
                         self.pwa_name_input = installed.name.clone();
                     } else if let Some(cand) = self.tab_pwa_candidates.get(&active_id) {

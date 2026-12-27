@@ -823,49 +823,6 @@ impl IxoApp {
                     });
                 url_pill_row = url_pill_row.push(zoom_capsule);
             }
-            let active_tid = active.map(|t| t.id);
-            let has_pwa_candidate = active_tid
-                .and_then(|tid| self.tab_pwa_candidates.get(&tid))
-                .is_some();
-            let installed_pwa = self.pwa_store.find_for_url(active_url);
-            if installed_pwa.is_some() {
-                url_pill_row = url_pill_row.push(Self::svg_btn(
-                    self.icons.install_app.clone(),
-                    16.0,
-                    Message::TogglePwaPopover,
-                    true,
-                ));
-            } else if has_pwa_candidate {
-                let install_pill = button(
-                    row![
-                        image(self.icons.install_app.clone())
-                            .width(Length::Fixed(14.0))
-                            .height(Length::Fixed(14.0)),
-                        text("Install").size(11.5).color(accent),
-                    ]
-                    .spacing(5)
-                    .align_y(Alignment::Center),
-                )
-                .on_press(Message::TogglePwaPopover)
-                .padding([2, 8])
-                .style(move |_, status| button::Style {
-                    background: Some(Background::Color(if matches!(
-                        status,
-                        button::Status::Hovered
-                    ) {
-                        Color::from_rgba(accent.r, accent.g, accent.b, 0.26)
-                    } else {
-                        Color::from_rgba(accent.r, accent.g, accent.b, 0.13)
-                    })),
-                    border: Border {
-                        color: Color::from_rgba(accent.r, accent.g, accent.b, 0.50),
-                        width: 1.1,
-                        radius: 999.0.into(),
-                    },
-                    ..button::Style::default()
-                });
-                url_pill_row = url_pill_row.push(install_pill);
-            }
             if crate::browser::video_download::detect_video_site(&active_url).is_some() {
                 url_pill_row = url_pill_row.push(Self::svg_btn(
                     self.icons.video_download.clone(),

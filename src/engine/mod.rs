@@ -2607,6 +2607,65 @@ fn disable_google_safe_browsing(profile_dir: &std::path::Path) {
     }
 }
 
+fn extract_host_from_chromium_content_setting_pattern(pattern: &str) -> Option<String> {
+    let primary = pattern.split(',').next()?.trim();
+    if primary.is_empty() || primary == "*" {
+        return None;
+    }
+    let cleaned = primary.replace("://[*.]", "://");
+    crate::storage::site_prefs::host_from_url(&cleaned)
+}
+
+fn collect_chromium_granted_notification_hosts(profile_dir: &std::path::Path) -> Vec<String> {
+    let path = profile_dir.join("Default").join("Preferences");
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return Vec::new();
+    };
+    let Some(exceptions) = root
+        .pointer("/profile/content_settings/exceptions/notifications")
+        .and_then(|v| v.as_object())
+    else {
+        return Vec::new();
+    };
+    let mut hosts = Vec::new();
+    for (pattern, entry) in exceptions {
+        if entry.get("setting").and_then(|v| v.as_i64()) != Some(1) {
+            continue;
+        }
+        if let Some(host) = extract_host_from_chromium_content_setting_pattern(pattern) {
+            if !hosts.contains(&host) {
+                hosts.push(host);
+            }
+        }
+    }
+    hosts
+}
+
+/// Imports any origins that already had `notifications: Allow (1)` saved in Chromium's
+/// `Default/Preferences` into Ixo's `SitePrefsStore` (only when `SitePrefsStore` currently has
+/// `Ask`, never overriding explicit `Block`). This ensures Ixo's Service Worker CDP interceptor
+/// attaches to legacy-granted sites like `web.whatsapp.com` instead of detaching and letting
+/// Chromium's `NotificationPlatformBridgeLinux` emit unformatted toasts.
+fn sync_chromium_granted_notifications_into_site_prefs(profile_dir: &std::path::Path) {
+    let granted_hosts = collect_chromium_granted_notification_hosts(profile_dir);
+    if granted_hosts.is_empty() {
+        return;
+    }
+    let mut prefs = SitePrefsStore::load();
+    for host in granted_hosts {
+        if prefs.permission(&host, SitePermissionKind::Notifications) == PermissionState::Ask {
+            prefs.set_permission(
+                &host,
+                SitePermissionKind::Notifications,
+                PermissionState::Allow,
+            );
+        }
+    }
+}
+
 fn sync_chromium_doh_local_state(profile_dir: &std::path::Path) {
     let cfg = crate::config::Config::load();
     let (mode, templates) = match cfg.privacy.doh_mode.as_str() {
@@ -2737,6 +2796,9 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
     }
     sync_chromium_doh_local_state(&profile_dir);
     disable_google_safe_browsing(&profile_dir);
+    if !is_private {
+        sync_chromium_granted_notifications_into_site_prefs(&profile_dir);
+    }
     let profile_str = profile_dir.to_string_lossy().to_string();
 
     let mut settings = Settings::default();
@@ -2831,6 +2893,7 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
     }
     apply_doh_preference_live(&cfg.privacy.doh_mode, &cfg.privacy.doh_custom_url);
     cdp_mem::start_poller(cdp);
+    cdp_mem::start_sw_notification_interceptor(cdp, show_desktop_notification);
     #[cfg(windows)]
     win_toast::prepare();
     Ok(())
@@ -7834,7 +7897,48 @@ mod popup_tests {
         assert!(shim.contains("ServiceWorkerRegistration.prototype"));
         assert!(shim.contains("showNotification"));
         assert!(shim.contains("__ixoSwNotif"));
-        assert!(shim.contains("v:3"));
+        assert!(shim.contains("v:4"));
+    }
+
+    #[test]
+    fn collects_chromium_granted_notification_hosts_only() {
+        assert_eq!(
+            extract_host_from_chromium_content_setting_pattern("https://web.whatsapp.com:443,*"),
+            Some("web.whatsapp.com".to_string())
+        );
+        assert_eq!(
+            extract_host_from_chromium_content_setting_pattern("https://[*.]discord.com:443,*"),
+            Some("discord.com".to_string())
+        );
+        assert_eq!(extract_host_from_chromium_content_setting_pattern("*"), None);
+
+        let dir = std::env::temp_dir().join(format!("ixo_pref_notif_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Default")).unwrap();
+        std::fs::write(
+            dir.join("Default").join("Preferences"),
+            r#"{
+                "profile": {
+                    "content_settings": {
+                        "exceptions": {
+                            "notifications": {
+                                "https://web.whatsapp.com:443,*": { "setting": 1 },
+                                "https://spam.example:443,*": { "setting": 2 },
+                                "https://discord.com:443,*": { "setting": 1 }
+                            }
+                        }
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let mut hosts = collect_chromium_granted_notification_hosts(&dir);
+        hosts.sort();
+        assert_eq!(
+            hosts,
+            vec!["discord.com".to_string(), "web.whatsapp.com".to_string()]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(target_os = "linux")]
