@@ -47,6 +47,20 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         embed_windows_resources();
     }
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        // Export `dbus_connection_send*` from the executable under libdbus's own version so
+        // `libcef.so` binds to Ixo's interposers (src/engine/notif_dbus.rs) before libdbus.
+        if let Ok(out_dir) = std::env::var("OUT_DIR") {
+            let dir = std::path::PathBuf::from(out_dir);
+            let syms = "dbus_connection_send;\n  dbus_connection_send_with_reply;\n  dbus_connection_send_with_reply_and_block;";
+            let ver = dir.join("ixo_dbus.map");
+            let dynl = dir.join("ixo_dbus.list");
+            let _ = std::fs::write(&ver, format!("LIBDBUS_1_3 {{\n global:\n  {syms}\n}};\n"));
+            let _ = std::fs::write(&dynl, format!("{{\n  {syms}\n}};\n"));
+            println!("cargo:rustc-link-arg-bins=-Wl,--dynamic-list={}", dynl.display());
+            println!("cargo:rustc-link-arg-bins=-Wl,--version-script={}", ver.display());
+        }
+    }
     println!("cargo:rerun-if-env-changed=CEF_PATH");
     println!("cargo:rerun-if-env-changed=IXO_RELEASE_BUILD");
 

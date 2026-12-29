@@ -319,10 +319,20 @@ pub fn call(
     }
 }
 
+/// Explicit match-all `TargetFilter` for `Target.getTargets` so Chromium does NOT reuse an
+/// active `Target.setDiscoverTargets` filter (such as the Service Worker notification
+/// interceptor's `service_worker`-only filter) on the shared browser CDP pipe.
+fn list_targets_params() -> Value {
+    json!({ "filter": [{}] })
+}
+
 /// Lists targets in the same shape as the legacy `/json` endpoint (`id`, `type`, `title`,
 /// `url`, `parentId`) so callers can share one code path.
 pub fn list_targets(timeout: Duration) -> io::Result<Vec<Value>> {
-    let result = call("Target.getTargets", json!({}), None, timeout)?;
+    let result = match call("Target.getTargets", list_targets_params(), None, timeout) {
+        Ok(v) => v,
+        Err(_) => call("Target.getTargets", json!({}), None, timeout)?,
+    };
     let infos = result
         .get("targetInfos")
         .and_then(|v| v.as_array())
@@ -702,6 +712,8 @@ fn serve_connection(mut stream: std::net::TcpStream, token: &str) -> io::Result<
     }
     // Maps pipe-level ids back to the ids the frontend used.
     let id_map: std::sync::Arc<Mutex<HashMap<u64, Value>>> = Default::default();
+    let child_sessions: std::sync::Arc<Mutex<std::collections::HashSet<String>>> =
+        Default::default();
 
     // Frontend -> Chromium.
     let mut ws_reader = stream.try_clone()?;
@@ -726,7 +738,16 @@ fn serve_connection(mut stream: std::net::TcpStream, token: &str) -> io::Result<
                     }
                 }
                 msg["id"] = json!(pipe_id);
-                msg["sessionId"] = Value::String(reader_session.clone());
+                // Preserve child sessionIds (subframes/workers attached via Target.setAutoAttach)
+                // so DevTools Network/Sources/Runtime.runIfWaitingForDebugger commands reach
+                // child targets instead of being hijacked onto the root page session.
+                let has_child_sid = msg
+                    .get("sessionId")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.is_empty());
+                if !has_child_sid {
+                    msg["sessionId"] = Value::String(reader_session.clone());
+                }
                 if write_message(pipe, &msg).is_err() {
                     break;
                 }
@@ -734,6 +755,7 @@ fn serve_connection(mut stream: std::net::TcpStream, token: &str) -> io::Result<
             // Wake the writer so the connection is torn down.
             let _ = reader_tx.send(json!({ "__ixo_close": true }));
         })?;
+    let child_tx = tx.clone();
     drop(tx);
 
     // Chromium -> frontend.
@@ -748,8 +770,53 @@ fn serve_connection(mut stream: std::net::TcpStream, token: &str) -> io::Result<
                 None => continue,
             }
         }
-        if let Some(obj) = msg.as_object_mut() {
-            obj.remove("sessionId");
+        // Track child sessions created by DevTools's Target.setAutoAttach so events for
+        // subframes and workers are routed back to this DevTools WebSocket instead of dropped.
+        match msg.get("method").and_then(|v| v.as_str()) {
+            Some("Target.attachedToTarget") => {
+                if let Some(child_sid) = msg
+                    .get("params")
+                    .and_then(|p| p.get("sessionId"))
+                    .and_then(|v| v.as_str())
+                {
+                    if !child_sid.is_empty() && child_sid != session {
+                        if let Ok(mut s) = pipe.sessions.lock() {
+                            s.insert(child_sid.to_string(), child_tx.clone());
+                        }
+                        if let Ok(mut cs) = child_sessions.lock() {
+                            cs.insert(child_sid.to_string());
+                        }
+                    }
+                }
+            }
+            Some("Target.detachedFromTarget") => {
+                if let Some(child_sid) = msg
+                    .get("params")
+                    .and_then(|p| p.get("sessionId"))
+                    .and_then(|v| v.as_str())
+                {
+                    if child_sid != session {
+                        if let Ok(mut s) = pipe.sessions.lock() {
+                            s.remove(child_sid);
+                        }
+                        if let Ok(mut cs) = child_sessions.lock() {
+                            cs.remove(child_sid);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        // Strip only the root page sessionId (the frontend expects root messages without
+        // sessionId), while keeping child sessionIds intact for flat-mode sub-targets.
+        let is_root_session = msg
+            .get("sessionId")
+            .and_then(|v| v.as_str())
+            .is_some_and(|sid| sid == session);
+        if is_root_session {
+            if let Some(obj) = msg.as_object_mut() {
+                obj.remove("sessionId");
+            }
         }
         if ws_write_text(&mut stream, &msg.to_string()).is_err() {
             break;
@@ -758,6 +825,11 @@ fn serve_connection(mut stream: std::net::TcpStream, token: &str) -> io::Result<
 
     if let Ok(mut s) = pipe.sessions.lock() {
         s.remove(&session);
+        if let Ok(mut cs) = child_sessions.lock() {
+            for child_sid in cs.drain() {
+                s.remove(&child_sid);
+            }
+        }
     }
     let _ = call(
         "Target.detachFromTarget",
@@ -949,6 +1021,20 @@ mod tests {
         assert_eq!(
             ws_read_message(&mut cursor).unwrap().as_deref(),
             Some("{\"id\":1}")
+        );
+    }
+
+    #[test]
+    fn list_targets_uses_explicit_match_all_filter() {
+        let params = list_targets_params();
+        let filter = params
+            .get("filter")
+            .and_then(|v| v.as_array())
+            .expect("Target.getTargets must pass an explicit filter array");
+        assert_eq!(filter.len(), 1);
+        assert!(
+            filter[0].as_object().is_some_and(|o| o.is_empty()),
+            "match-all filter entry must be an empty object {{}} so page targets are never hidden by setDiscoverTargets"
         );
     }
 

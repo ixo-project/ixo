@@ -219,17 +219,24 @@ impl IxoApp {
                 Task::none()
             }
             Message::ToggleSiteShieldForActive => {
-                if let Some(host) = self
-                    .tabs
-                    .active_tab()
-                    .and_then(|t| crate::ui::favicon_cache::extract_host(&t.url))
-                {
+                if let Some((active_id, host)) = self.tabs.active_tab().and_then(|t| {
+                    crate::ui::favicon_cache::extract_host(&t.url).map(|h| (t.id, h))
+                }) {
                     let next = !self.site_prefs.shield_enabled(&host);
                     self.site_prefs.set_shield_enabled(&host, next);
                     crate::filter::set_shield_enabled_for_host(&host, next);
-                    if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
-                        wv.reload();
-                    }
+                    self.broadcast_shield_state_to_webviews(
+                        None,
+                        Some((&host, next)),
+                        Some(active_id),
+                    );
+                    self.pending_window_requests.push(super::app::WindowRequest::SyncSitePrefs {
+                        reset_pwa_session: false,
+                    });
+                    self.pending_window_requests.push(super::app::WindowRequest::SyncShieldState {
+                        global_enabled: None,
+                        host_override: Some((host, next)),
+                    });
                 }
                 Task::none()
             }

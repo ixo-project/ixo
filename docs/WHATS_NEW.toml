@@ -2,16 +2,20 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Native PWA Install & Standalone App Windows, plus live-verified Service Worker notification interception so WhatsApp and Discord notifications always show Ixo's logo and full message text."
+tagline = "F12 DevTools & Network fixes, automatic cache & Service Worker self-healing, live Shield renderer sync, and native page error screens."
 
 [[new]]
-title = "Native PWA Install & Standalone App Windows"
-summary = "Sites with a Web App Manifest now show an Install button right in the address bar (and any site can be installed from the App Menu), creating a native OS launcher shortcut with the app's own icon and opening a clean, chrome-free Standalone App Window inside the same Ixo process."
+title = "Automatic Cache & Service Worker Self-Healing"
+summary = "Clears stale Code Cache, GPUCache, and Service Worker caches automatically on version upgrades and prunes oversized caches at startup — keeping logins, cookies, bookmarks, and history untouched."
+
+[[new]]
+title = "Native Error & Crash Screen"
+summary = "Unreachable sites and crashed tabs now display a clear native error card with the exact Chromium error code, URL, Try Again, and Go Back buttons instead of a blank grey screen."
 
 [[fixes]]
-title = "Wayland URL Bar & Searchbar Paste Fix"
-summary = "Unified Wayland clipboard and file drag-and-drop onto a single wl_data_device so Ctrl+V, Ctrl+C, Paste, and Paste & Go work reliably across the address bar, startpage searchbar, and all browser inputs on Hyprland and other Wayland compositors."
+title = "F12 DevTools & Network Reload Fix"
+summary = "Restored page target discovery and child-session routing on the shared CDP pipe so F12 DevTools, Network inspection, and page reloads work reliably across all tabs."
 
 [[fixes]]
-title = "WhatsApp & Discord Service Worker Notification Fix"
-summary = "Replaced the bypassed CEF response filter with a lightweight service_worker-only CDP interceptor so already-cached Service Workers never fall back to Chromium's logo or hide message text behind web.whatsapp.com..., while keeping Ixo's logo on media playback."
+title = "Live Shield Toggle & Linux Notification Polish"
+summary = "Turning Shield off per-site or globally now immediately disables YouTube stealth scripts without restarting, and Linux D-Bus notification rewriting ensures Ixo's icon and full message text appear consistently."

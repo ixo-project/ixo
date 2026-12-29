@@ -58,6 +58,14 @@ pub fn default_workspaces() -> Vec<Workspace> {
         .collect()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabLoadError {
+    pub url: String,
+    pub code: String,
+    pub detail: String,
+    pub is_crash: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TabState {
     Active,
@@ -87,6 +95,7 @@ pub struct Tab {
     pub active_work_at: Option<Instant>,
     pub is_frozen: bool,
     pub hidden_since: Option<Instant>,
+    pub load_error: Option<TabLoadError>,
 }
 
 impl fmt::Debug for Tab {
@@ -132,6 +141,7 @@ impl Tab {
             active_work_at: None,
             is_frozen: false,
             hidden_since: None,
+            load_error: None,
         }
     }
 
@@ -182,6 +192,7 @@ impl Tab {
         self.can_go_forward = false;
         self.is_frozen = false;
         self.hidden_since = None;
+        self.load_error = None;
         self.clear_active_work();
         self.webview = None;
         crate::ui::viewport::evict_gpu_tab(self.id);

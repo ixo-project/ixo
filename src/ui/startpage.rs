@@ -634,6 +634,9 @@ impl IxoApp {
             self.view_settings_page()
         } else if is_internal_page(active_url) {
             self.view_startpage()
+        } else if let Some(err) = active.and_then(|t| t.load_error.as_ref()) {
+            let can_back = active.map(|t| t.can_go_back).unwrap_or(false);
+            self.view_load_error_page(err, can_back)
         } else {
             let tab_id = active.map(|t| t.id).unwrap_or(0);
             let frame = active.and_then(|t| t.webview.as_ref().map(|w| w.frame_buffer()));
@@ -825,6 +828,125 @@ impl IxoApp {
                 })
                 .into(),
         )
+    }
+
+    fn view_load_error_page(
+        &self,
+        err: &crate::tab::TabLoadError,
+        can_go_back: bool,
+    ) -> Element<'_, Message> {
+        let p = self.palette();
+        let accent = self.ui_accent();
+        let heading = if err.is_crash {
+            "This page crashed"
+        } else {
+            "This site can't be reached"
+        };
+        let display_url = if err.url.chars().count() > 96 {
+            format!("{}…", err.url.chars().take(95).collect::<String>())
+        } else {
+            err.url.clone()
+        };
+
+        let mut actions = row![button(
+            text("Try Again")
+                .size(13)
+                .color(Color::from_rgb(0.05, 0.06, 0.08)),
+        )
+        .on_press(Message::StopOrReload)
+        .padding([8, 18])
+        .style(move |_, status| {
+            let bg = match status {
+                button::Status::Hovered => Color::from_rgb(
+                    (accent.r + 0.06).min(1.0),
+                    (accent.g + 0.06).min(1.0),
+                    (accent.b + 0.06).min(1.0),
+                ),
+                button::Status::Pressed => Color::from_rgb(
+                    (accent.r * 0.88).max(0.0),
+                    (accent.g * 0.88).max(0.0),
+                    (accent.b * 0.88).max(0.0),
+                ),
+                _ => accent,
+            };
+            button::Style {
+                background: Some(Background::Color(bg)),
+                border: Border {
+                    radius: 8.0.into(),
+                    ..Border::default()
+                },
+                ..button::Style::default()
+            }
+        })]
+        .spacing(10)
+        .align_y(Alignment::Center);
+
+        if can_go_back {
+            actions = actions.push(
+                button(text("Go Back").size(13).color(p.text))
+                    .on_press(Message::GoBack)
+                    .padding([8, 16])
+                    .style(move |_, status| button::Style {
+                        background: Some(Background::Color(
+                            if matches!(status, button::Status::Hovered) {
+                                p.card_hover
+                            } else {
+                                p.pill_bg
+                            },
+                        )),
+                        border: Border {
+                            color: p.border,
+                            width: 1.0,
+                            radius: 8.0.into(),
+                        },
+                        ..button::Style::default()
+                    }),
+            );
+        }
+
+        let card = container(
+            column![
+                text(heading).size(22).color(p.text),
+                text(err.detail.clone()).size(13.5).color(p.text_muted),
+                container(text(err.code.clone()).size(12).color(accent))
+                    .padding([4, 10])
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(p.pill_bg)),
+                        border: Border {
+                            color: p.border,
+                            width: 1.0,
+                            radius: 6.0.into(),
+                        },
+                        ..container::Style::default()
+                    }),
+                text(display_url).size(12).color(p.text_muted),
+                Space::new().height(8),
+                actions,
+            ]
+            .spacing(10)
+            .max_width(520.0),
+        )
+        .padding([28, 32])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.surface)),
+            border: Border {
+                color: p.border,
+                width: 1.0,
+                radius: 14.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+        container(card)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.page_bg)),
+                ..container::Style::default()
+            })
+            .into()
     }
 
 }

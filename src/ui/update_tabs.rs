@@ -737,8 +737,16 @@ impl IxoApp {
                 self.web_panel_menu = None;
                 self.unfreeze_tab_if_needed(id);
                 self.tabs.clear_tab_active_work(id);
+                let retry_url = self
+                    .tabs
+                    .get_tab_mut(id)
+                    .and_then(|t| t.load_error.take().map(|e| if e.url.is_empty() { t.url.clone() } else { e.url }));
                 if let Some(wv) = self.tabs.get_tab(id).and_then(|t| t.webview.as_ref()) {
-                    wv.reload();
+                    if let Some(u) = retry_url {
+                        wv.load_url(&u);
+                    } else {
+                        wv.reload();
+                    }
                 }
                 Task::none()
             }
@@ -1309,13 +1317,24 @@ impl IxoApp {
                     .active_tab()
                     .filter(|t| !t.is_loading)
                     .map(|t| t.id);
-                if let Some(tid) = reloading_tid {
+                let retry_url = reloading_tid.and_then(|tid| {
                     self.tabs.clear_tab_active_work(tid);
-                }
+                    self.tabs.get_tab_mut(tid).and_then(|t| {
+                        t.load_error.take().map(|e| {
+                            if e.url.is_empty() {
+                                t.url.clone()
+                            } else {
+                                e.url
+                            }
+                        })
+                    })
+                });
                 if let Some(tab) = self.tabs.active_tab() {
                     if let Some(ref wv) = tab.webview {
                         if tab.is_loading {
                             wv.stop_load();
+                        } else if let Some(u) = retry_url {
+                            wv.load_url(&u);
                         } else {
                             wv.reload();
                         }

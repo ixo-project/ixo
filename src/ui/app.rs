@@ -266,6 +266,10 @@ pub enum WindowRequest {
         reset_pwa_session: bool,
     },
     SyncFreezeOnlyMode(bool),
+    SyncShieldState {
+        global_enabled: Option<bool>,
+        host_override: Option<(String, bool)>,
+    },
     CloseThisWindow,
     QuitApplication,
 }
@@ -4759,6 +4763,33 @@ impl IxoApp {
         }
     }
 
+    pub(super) fn broadcast_shield_state_to_webviews(
+        &self,
+        global_enabled: Option<bool>,
+        host_override: Option<(&str, bool)>,
+        reload_tab_id: Option<u64>,
+    ) {
+        let owned_host = host_override.map(|(h, en)| (h.to_string(), en));
+        for tab in &self.tabs.tabs {
+            if let Some(ref wv) = tab.webview {
+                wv.notify_shield_state(
+                    global_enabled,
+                    owned_host.clone(),
+                    reload_tab_id == Some(tab.id),
+                );
+            }
+        }
+        if let Some(ref g) = self.glance {
+            if let Some(ref wv) = g.webview {
+                wv.notify_shield_state(global_enabled, owned_host.clone(), false);
+            }
+        }
+        for live in self.web_panel_views.values() {
+            live.webview
+                .notify_shield_state(global_enabled, owned_host.clone(), false);
+        }
+    }
+
     pub(super) fn ensure_active_webview(&mut self) {
         if let Some(id) = self.tabs.active_tab_id {
             let sz = self.viewport_size;
@@ -4793,6 +4824,7 @@ impl IxoApp {
                 tab.clear_active_work();
                 tab.is_audio_playing = false;
             }
+            tab.load_error = None;
             tab.url = resolved.clone();
             if is_internal_page(&resolved) {
                 tab.title = match resolved.as_str() {
@@ -6036,6 +6068,28 @@ impl IxoApp {
                         host,
                         kind,
                     });
+                }
+                EngineEvent::LoadError {
+                    tab_id,
+                    url,
+                    code,
+                    detail,
+                    is_crash,
+                } => {
+                    if let Some(tab) = self.tabs.get_tab_mut(tab_id) {
+                        tab.is_loading = false;
+                        tab.load_error = Some(crate::tab::TabLoadError {
+                            url: if url.is_empty() { tab.url.clone() } else { url },
+                            code,
+                            detail,
+                            is_crash,
+                        });
+                    }
+                }
+                EngineEvent::LoadCleared { tab_id } => {
+                    if let Some(tab) = self.tabs.get_tab_mut(tab_id) {
+                        tab.load_error = None;
+                    }
                 }
                 EngineEvent::ConfirmExternalProtocol {
                     scheme,

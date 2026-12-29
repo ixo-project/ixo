@@ -762,6 +762,22 @@ impl IxoDaemon {
                         }
                     }
                 }
+                WindowRequest::SyncShieldState {
+                    global_enabled,
+                    host_override,
+                } => {
+                    for (&wid, app) in &mut self.windows {
+                        if wid != source_wid {
+                            if let Some(enabled) = global_enabled {
+                                app.config.privacy.adblock_enabled = enabled;
+                            }
+                            let host_ref = host_override
+                                .as_ref()
+                                .map(|(h, en)| (h.as_str(), *en));
+                            app.broadcast_shield_state_to_webviews(global_enabled, host_ref, None);
+                        }
+                    }
+                }
                 WindowRequest::CloseThisWindow => {
                     tasks.push(self.close_window(source_wid));
                     break;
@@ -875,19 +891,19 @@ mod tests {
         let open: HashSet<window::Id> = [w1, w2, w3].into_iter().collect();
         let order = vec![w1, w2, w3];
 
-        // 1. Currently focused window wins.
+        // Currently focused window wins.
         assert_eq!(
             select_ipc_target_window(Some(w2), Some(w1), &order, |id| open.contains(&id)),
             Some(w2)
         );
 
-        // 2. When unfocused (e.g. user switched to Discord), last focused open window wins.
+        // When unfocused (e.g. user switched to Discord), last focused open window wins.
         assert_eq!(
             select_ipc_target_window(None, Some(w3), &order, |id| open.contains(&id)),
             Some(w3)
         );
 
-        // 3. When neither focused nor last_focused is open, falls back to first open window.
+        // When neither focused nor last_focused is open, falls back to first open window.
         assert_eq!(
             select_ipc_target_window(Some(closed), Some(closed), &order, |id| open.contains(&id)),
             Some(w1)
@@ -897,7 +913,7 @@ mod tests {
             Some(w1)
         );
 
-        // 4. Empty open set returns None.
+        // Empty open set returns None.
         assert_eq!(select_ipc_target_window(Some(w1), Some(w2), &order, |_| false), None);
     }
 

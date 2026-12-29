@@ -1,6 +1,8 @@
 mod cdp_mem;
 pub mod cdp_pipe;
 mod efficiency;
+#[cfg(target_os = "linux")]
+mod notif_dbus;
 pub(crate) mod page_icon;
 mod screen_share;
 pub mod widevine;
@@ -73,7 +75,7 @@ use cef::{
     ResourceReadCallback, ResourceRequestHandler, ResourceType, Response,
     ReturnValue,
     RunContextMenuCallback, ScreenInfo,
-    Settings, Task, ThreadId, WindowInfo, WindowOpenDisposition, WrapApp, WrapClient, WrapContextMenuHandler,
+    Settings, Task, TerminationStatus, ThreadId, WindowInfo, WindowOpenDisposition, WrapApp, WrapClient, WrapContextMenuHandler,
     WrapCookieVisitor, WrapDialogHandler,
     WrapDisplayHandler, WrapDownloadHandler, WrapLifeSpanHandler, WrapLoadHandler,
     WrapPermissionHandler, WrapRenderHandler, WrapRequestHandler,
@@ -171,6 +173,18 @@ pub enum EngineEvent {
         url: String,
         host: String,
         kind: &'static str,
+    },
+    /// A main-frame load failed (network/DNS/TLS error) or the tab's renderer process crashed.
+    LoadError {
+        tab_id: u64,
+        url: String,
+        code: String,
+        detail: String,
+        is_crash: bool,
+    },
+    /// Clears any previous [`EngineEvent::LoadError`] once a main-frame load starts or completes.
+    LoadCleared {
+        tab_id: u64,
     },
     RequestSitePermission {
         prompt_id: u64,
@@ -619,6 +633,8 @@ fn show_desktop_notification(title: &str, body: &str, host: &str) {
                 "boolean:transient:true",
                 "-h",
                 "string:desktop-entry:ixo",
+                "-h",
+                &format!("string:image-path:file://{icon_arg}"),
                 "-i",
                 &icon_arg,
                 "--",
@@ -1351,6 +1367,7 @@ fn chromium_enabled_features(is_linux: bool) -> &'static str {
 #[derive(Debug, Clone)]
 struct RendererBrowserConfig {
     shield: bool,
+    disabled_shield_hosts: HashSet<String>,
     wayland_share: bool,
     is_devtools: bool,
     notif_perms: HashMap<String, String>,
@@ -1359,16 +1376,25 @@ struct RendererBrowserConfig {
 impl Default for RendererBrowserConfig {
     fn default() -> Self {
         let mut shield = true;
+        let mut disabled_shield_hosts = HashSet::new();
         let mut wayland_share = false;
         for arg in std::env::args() {
             if let Some(v) = arg.strip_prefix("--ixo-shield=") {
                 shield = v != "0";
+            } else if let Some(v) = arg.strip_prefix("--ixo-shield-disabled-hosts=") {
+                for host in v.split(',') {
+                    let h = host.trim().to_ascii_lowercase();
+                    if !h.is_empty() {
+                        disabled_shield_hosts.insert(h);
+                    }
+                }
             } else if let Some(v) = arg.strip_prefix("--ixo-wayland-share=") {
                 wayland_share = v == "1";
             }
         }
         Self {
             shield,
+            disabled_shield_hosts,
             wayland_share,
             is_devtools: false,
             notif_perms: HashMap::new(),
@@ -1391,6 +1417,17 @@ impl RendererBrowserConfig {
         if dict.has_key(Some(&k_shield)) != 0 {
             cfg.shield = dict.bool(Some(&k_shield)) != 0;
         }
+        let k_disabled = CefString::from("shield_disabled_hosts");
+        if dict.has_key(Some(&k_disabled)) != 0 {
+            let raw = CefString::from(&dict.string(Some(&k_disabled))).to_string();
+            if let Ok(parsed) = serde_json::from_str::<Vec<String>>(&raw) {
+                cfg.disabled_shield_hosts = parsed
+                    .into_iter()
+                    .map(|h| h.trim().to_ascii_lowercase())
+                    .filter(|h| !h.is_empty())
+                    .collect();
+            }
+        }
         let k_wl = CefString::from("wayland_share");
         if dict.has_key(Some(&k_wl)) != 0 {
             cfg.wayland_share = dict.bool(Some(&k_wl)) != 0;
@@ -1407,6 +1444,30 @@ impl RendererBrowserConfig {
             }
         }
         cfg
+    }
+
+    fn is_shield_active_for_url(&self, url: &str) -> bool {
+        if !self.shield {
+            return false;
+        }
+        let Some(host) = crate::filter::extract_host_lower(url) else {
+            return true;
+        };
+        !self.disabled_shield_hosts.contains(&host)
+    }
+
+    fn apply_shield_update(&mut self, global_state: i32, host: &str, host_enabled: bool) {
+        if global_state >= 0 {
+            self.shield = global_state != 0;
+        }
+        let h = host.trim().to_ascii_lowercase();
+        if !h.is_empty() {
+            if host_enabled {
+                self.disabled_shield_hosts.remove(&h);
+            } else {
+                self.disabled_shield_hosts.insert(h);
+            }
+        }
     }
 
     fn notif_perms_json(&self) -> String {
@@ -1431,6 +1492,19 @@ fn is_youtube_url(url: &str) -> bool {
         return false;
     };
     host == "youtube.com" || host.ends_with(".youtube.com")
+}
+
+/// YouTube hosts where `youtube_ads.js` should inject (excluding sign-in, consent, and Studio).
+fn is_youtube_stealth_target(url: &str) -> bool {
+    if !is_youtube_url(url) {
+        return false;
+    }
+    let Some(host) = crate::filter::extract_host_lower(url) else {
+        return false;
+    };
+    host != "accounts.youtube.com"
+        && host != "consent.youtube.com"
+        && host != "studio.youtube.com"
 }
 
 fn eval_in_context(ctx: &V8Context, code: &str, script_name: &str) {
@@ -1563,6 +1637,14 @@ wrap_browser_process_handler! {
                 Some(&CefString::from("ixo-shield")),
                 Some(&CefString::from(shield_val)),
             );
+            let disabled_hosts = crate::filter::disabled_shield_hosts_snapshot();
+            if !disabled_hosts.is_empty() {
+                let csv = disabled_hosts.join(",");
+                cmd.append_switch_with_value(
+                    Some(&CefString::from("ixo-shield-disabled-hosts")),
+                    Some(&CefString::from(csv.as_str())),
+                );
+            }
             if screen_share::is_native_wayland_screen_share_available() {
                 cmd.append_switch_with_value(
                     Some(&CefString::from("ixo-wayland-share")),
@@ -1589,6 +1671,7 @@ wrap_render_process_handler! {
                 .lock()
             {
                 fb.shield = cfg.shield;
+                fb.disabled_shield_hosts = cfg.disabled_shield_hosts.clone();
                 fb.wayland_share = cfg.wayland_share;
                 if !cfg.notif_perms.is_empty() {
                     fb.notif_perms = cfg.notif_perms.clone();
@@ -1656,7 +1739,7 @@ wrap_render_process_handler! {
             if is_main && is_webstore_url(&url) {
                 eval_in_context(ctx, include_str!("webstore_shim.js"), "ixo://boot/webstore.js");
             }
-            if cfg.shield && is_youtube_url(&url) {
+            if is_main && cfg.is_shield_active_for_url(&url) && is_youtube_stealth_target(&url) {
                 eval_in_context(ctx, include_str!("youtube_ads.js"), "ixo://boot/youtube_ads.js");
             }
         }
@@ -1708,14 +1791,20 @@ wrap_render_process_handler! {
                     1
                 }
                 "ixo-shield-update" => {
-                    let enabled = args.int(0) != 0;
+                    let global_state = args.int(0);
+                    let host = if args.size() >= 2 {
+                        CefString::from(&args.string(1)).to_string()
+                    } else {
+                        String::new()
+                    };
+                    let host_enabled = args.size() >= 3 && args.int(2) != 0;
                     if let Some(b) = browser {
                         if let Ok(mut map) = RENDERER_BROWSER_CONFIG
                             .get_or_init(|| Mutex::new(HashMap::new()))
                             .lock()
                         {
                             if let Some(cfg) = map.get_mut(&b.identifier()) {
-                                cfg.shield = enabled;
+                                cfg.apply_shield_update(global_state, &host, host_enabled);
                             }
                         }
                     }
@@ -1723,7 +1812,7 @@ wrap_render_process_handler! {
                         .get_or_init(|| Mutex::new(RendererBrowserConfig::default()))
                         .lock()
                     {
-                        fb.shield = enabled;
+                        fb.apply_shield_update(global_state, &host, host_enabled);
                     }
                     1
                 }
@@ -2666,6 +2755,143 @@ fn sync_chromium_granted_notifications_into_site_prefs(profile_dir: &std::path::
     }
 }
 
+const SW_CACHE_STORAGE_MAX_BYTES: u64 = 150 * 1024 * 1024;
+const SW_SCRIPT_CACHE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+const SW_TOTAL_MAX_BYTES: u64 = 250 * 1024 * 1024;
+const CODE_CACHE_MAX_BYTES: u64 = 150 * 1024 * 1024;
+const HTTP_CACHE_MAX_BYTES: u64 = 200 * 1024 * 1024;
+
+/// Computes total file size under `path` without following symlinks.
+fn dir_size_bytes(path: &std::path::Path) -> u64 {
+    let mut total = 0u64;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                stack.push(entry.path());
+            } else if ft.is_file() {
+                if let Ok(meta) = entry.metadata() {
+                    total = total.saturating_add(meta.len());
+                }
+            }
+        }
+    }
+    total
+}
+
+fn remove_dir_if_exists(path: &std::path::Path, label: &str, cleaned: &mut Vec<String>) {
+    if path.exists() && std::fs::remove_dir_all(path).is_ok() {
+        cleaned.push(label.to_string());
+    }
+}
+
+/// Automatic, zero-config CEF cache & Service Worker hygiene run before `cef::initialize()`.
+///
+/// Clears ONLY disposable caches (`Cache`, `Code Cache`, `GPUCache`, `Service Worker` caches)
+/// when Ixo upgrades to a new version or when those directories exceed safe size limits.
+/// Cookies, logins, Local Storage, IndexedDB, Preferences, bookmarks, history, and passwords
+/// are never touched.
+fn maintain_cef_profile_caches(
+    profile_dir: &std::path::Path,
+    current_version: &str,
+    last_seen_version: &str,
+) {
+    maintain_cef_profile_caches_with_limits(
+        profile_dir,
+        current_version,
+        last_seen_version,
+        SW_CACHE_STORAGE_MAX_BYTES,
+        SW_SCRIPT_CACHE_MAX_BYTES,
+        SW_TOTAL_MAX_BYTES,
+        CODE_CACHE_MAX_BYTES,
+        HTTP_CACHE_MAX_BYTES,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn maintain_cef_profile_caches_with_limits(
+    profile_dir: &std::path::Path,
+    current_version: &str,
+    last_seen_version: &str,
+    sw_cache_storage_limit: u64,
+    sw_script_cache_limit: u64,
+    sw_total_limit: u64,
+    code_cache_limit: u64,
+    http_cache_limit: u64,
+) {
+    let default_dir = profile_dir.join("Default");
+    if !default_dir.is_dir() {
+        return;
+    }
+    let http_cache = default_dir.join("Cache");
+    let code_cache = default_dir.join("Code Cache");
+    let gpu_cache = default_dir.join("GPUCache");
+    let sw_dir = default_dir.join("Service Worker");
+    let sw_cache_storage = sw_dir.join("CacheStorage");
+    let sw_script_cache = sw_dir.join("ScriptCache");
+
+    let cur = current_version.trim();
+    let prev = last_seen_version.trim();
+    let is_upgrade = !prev.is_empty() && !cur.is_empty() && prev != cur;
+    let mut cleaned = Vec::new();
+
+    if is_upgrade {
+        remove_dir_if_exists(&code_cache, "Code Cache (upgrade)", &mut cleaned);
+        remove_dir_if_exists(&gpu_cache, "GPUCache (upgrade)", &mut cleaned);
+        remove_dir_if_exists(
+            &sw_cache_storage,
+            "Service Worker/CacheStorage (upgrade)",
+            &mut cleaned,
+        );
+        remove_dir_if_exists(
+            &sw_script_cache,
+            "Service Worker/ScriptCache (upgrade)",
+            &mut cleaned,
+        );
+    }
+
+    if sw_dir.is_dir() {
+        if dir_size_bytes(&sw_dir) > sw_total_limit {
+            remove_dir_if_exists(&sw_dir, "Service Worker (size cap)", &mut cleaned);
+        } else {
+            if dir_size_bytes(&sw_cache_storage) > sw_cache_storage_limit {
+                remove_dir_if_exists(
+                    &sw_cache_storage,
+                    "Service Worker/CacheStorage (size cap)",
+                    &mut cleaned,
+                );
+            }
+            if dir_size_bytes(&sw_script_cache) > sw_script_cache_limit {
+                remove_dir_if_exists(
+                    &sw_script_cache,
+                    "Service Worker/ScriptCache (size cap)",
+                    &mut cleaned,
+                );
+            }
+        }
+    }
+
+    if code_cache.is_dir() && dir_size_bytes(&code_cache) > code_cache_limit {
+        remove_dir_if_exists(&code_cache, "Code Cache (size cap)", &mut cleaned);
+    }
+    if http_cache.is_dir() && dir_size_bytes(&http_cache) > http_cache_limit {
+        remove_dir_if_exists(&http_cache, "Cache (size cap)", &mut cleaned);
+    }
+
+    if !cleaned.is_empty() {
+        eprintln!("[ixo][cache] Auto-cleaned: {}", cleaned.join(", "));
+    }
+}
+
 fn sync_chromium_doh_local_state(profile_dir: &std::path::Path) {
     let cfg = crate::config::Config::load();
     let (mode, templates) = match cfg.privacy.doh_mode.as_str() {
@@ -2793,6 +3019,11 @@ pub fn initialize_cef() -> Result<(), Box<dyn std::error::Error>> {
     let cfg = crate::config::Config::load();
     if !is_private {
         widevine::prepare_on_startup(&profile_dir, cfg.privacy.enable_drm);
+        maintain_cef_profile_caches(
+            &profile_dir,
+            crate::browser::updater::CURRENT_VERSION,
+            cfg.general.last_seen_version.as_str(),
+        );
     }
     sync_chromium_doh_local_state(&profile_dir);
     disable_google_safe_browsing(&profile_dir);
@@ -5091,6 +5322,9 @@ wrap_load_handler! {
                         playing: false,
                     });
                     self.main_loading.store(true, Ordering::Relaxed);
+                    let _ = self.tx.send(EngineEvent::LoadCleared {
+                        tab_id: self.tab_id,
+                    });
                     let can_back = browser.as_ref().map(|b| b.can_go_back() != 0).unwrap_or(false);
                     let can_fwd = browser.as_ref().map(|b| b.can_go_forward() != 0).unwrap_or(false);
                     let _ = self.tx.send(EngineEvent::NavStateChanged {
@@ -5132,9 +5366,9 @@ wrap_load_handler! {
             &self,
             browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
-            _error_code: cef::Errorcode,
-            _error_text: Option<&CefString>,
-            _failed_url: Option<&CefString>,
+            error_code: cef::Errorcode,
+            error_text: Option<&CefString>,
+            failed_url: Option<&CefString>,
         ) {
             if frame.map(|f| f.is_main() != 0).unwrap_or(false) {
                 self.main_loading.store(false, Ordering::Relaxed);
@@ -5146,6 +5380,26 @@ wrap_load_handler! {
                     can_go_back: can_back,
                     can_go_forward: can_fwd,
                 });
+                if error_code == cef::Errorcode::ABORTED {
+                    return;
+                }
+                let url = failed_url
+                    .map(|u| u.to_string())
+                    .unwrap_or_default();
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    return;
+                }
+                let err_text = error_text
+                    .map(|s| s.to_string())
+                    .unwrap_or_default();
+                let (code, detail) = describe_load_error(error_code.get_raw(), &err_text);
+                let _ = self.tx.send(EngineEvent::LoadError {
+                    tab_id: self.tab_id,
+                    url,
+                    code,
+                    detail,
+                    is_crash: false,
+                });
             }
         }
 
@@ -5153,7 +5407,7 @@ wrap_load_handler! {
             &self,
             browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
-            _http_status_code: c_int,
+            http_status_code: c_int,
         ) {
             let Some(f) = frame else { return; };
             let frame_url = CefString::from(&f.url()).to_string();
@@ -5174,6 +5428,11 @@ wrap_load_handler! {
                 return;
             }
             self.main_loading.store(false, Ordering::Relaxed);
+            if is_http_frame && http_status_code > 0 {
+                let _ = self.tx.send(EngineEvent::LoadCleared {
+                    tab_id: self.tab_id,
+                });
+            }
             let can_back = browser.as_ref().map(|b| b.can_go_back() != 0).unwrap_or(false);
             let can_fwd = browser.as_ref().map(|b| b.can_go_forward() != 0).unwrap_or(false);
             let _ = self.tx.send(EngineEvent::NavStateChanged {
@@ -5704,7 +5963,119 @@ wrap_request_handler! {
             }
             Some(self.resource_handler.clone())
         }
+
+        fn on_render_process_terminated(
+            &self,
+            browser: Option<&mut Browser>,
+            status: TerminationStatus,
+            error_code: c_int,
+            error_string: Option<&CefString>,
+        ) {
+            let url = browser
+                .and_then(|b| b.main_frame())
+                .map(|f| CefString::from(&f.url()).to_string())
+                .unwrap_or_default();
+            let extra = error_string.map(|s| s.to_string()).unwrap_or_default();
+            let (code, detail) = describe_termination_status(status, error_code, &extra);
+            eprintln!(
+                "[ixo][renderer] tab {} terminated: {} ({}) url={}",
+                self.tab_id, code, detail, url
+            );
+            let _ = self.tx.send(EngineEvent::LoadError {
+                tab_id: self.tab_id,
+                url,
+                code,
+                detail,
+                is_crash: true,
+            });
+        }
     }
+}
+
+fn describe_load_error(raw_code: i32, error_text: &str) -> (String, String) {
+    let trimmed = error_text.trim();
+    let code = if trimmed.is_empty() {
+        format!("ERR_CODE_{raw_code}")
+    } else {
+        trimmed.to_string()
+    };
+    let detail = match code.as_str() {
+        "ERR_NAME_NOT_RESOLVED" => {
+            "The server's DNS address could not be found. Check the domain or your DNS/DoH settings."
+        }
+        "ERR_INTERNET_DISCONNECTED" => {
+            "No internet connection detected. Check your network and try again."
+        }
+        "ERR_CONNECTION_TIMED_OUT" | "ERR_TIMED_OUT" | "ERR_DNS_TIMED_OUT" => {
+            "The site took too long to respond. The server may be down or blocked by your network."
+        }
+        "ERR_CONNECTION_REFUSED" => {
+            "The server actively refused the connection."
+        }
+        "ERR_CONNECTION_RESET" | "ERR_CONNECTION_CLOSED" | "ERR_EMPTY_RESPONSE" => {
+            "The connection was reset or closed unexpectedly before the page could load."
+        }
+        "ERR_BLOCKED_BY_CLIENT" => {
+            "This request was blocked by Ixo Shield or a browser extension."
+        }
+        c if c.starts_with("ERR_CERT_") || c.starts_with("ERR_SSL_") => {
+            "A secure HTTPS connection could not be established (certificate or TLS error)."
+        }
+        _ => "Chromium could not load this page.",
+    };
+    (code, detail.to_string())
+}
+
+fn describe_termination_status(
+    status: TerminationStatus,
+    error_code: i32,
+    extra: &str,
+) -> (String, String) {
+    let (code, base) = if status == TerminationStatus::PROCESS_OOM {
+        (
+            "RESULT_CODE_OOM",
+            "This tab ran out of memory and its renderer process was terminated.",
+        )
+    } else if status == TerminationStatus::EVICTED_FOR_MEMORY {
+        (
+            "TS_EVICTED_FOR_MEMORY",
+            "This tab's renderer process was evicted to reclaim memory.",
+        )
+    } else if status == TerminationStatus::PROCESS_WAS_KILLED {
+        (
+            "TS_PROCESS_WAS_KILLED",
+            "This tab's renderer process was killed externally.",
+        )
+    } else if status == TerminationStatus::LAUNCH_FAILED {
+        (
+            "TS_LAUNCH_FAILED",
+            "Failed to launch the renderer process for this tab.",
+        )
+    } else if status == TerminationStatus::INTEGRITY_FAILURE {
+        (
+            "TS_INTEGRITY_FAILURE",
+            "The renderer process failed an OS code-integrity check.",
+        )
+    } else if status == TerminationStatus::PROCESS_CRASHED {
+        (
+            "TS_PROCESS_CRASHED",
+            "This tab's renderer process crashed unexpectedly.",
+        )
+    } else {
+        (
+            "TS_ABNORMAL_TERMINATION",
+            "This tab's renderer process exited abnormally.",
+        )
+    };
+    let trimmed = extra.trim();
+    let detail = if !trimmed.is_empty() {
+        format!("{base} ({trimmed}, exit={error_code})")
+    } else if error_code != 0 {
+        format!("{base} (exit={error_code})")
+    } else {
+        base.to_string()
+    };
+    (code.to_string(), detail)
 }
 
 fn cef_permission_bits_to_kind(bits: u32) -> Option<SitePermissionKind> {
@@ -6367,6 +6738,11 @@ fn build_browser_extra_info(tab_id: u64) -> Option<DictionaryValue> {
         0
     };
     dict.set_bool(Some(&CefString::from("shield")), shield);
+    let disabled_shield_json = crate::filter::disabled_shield_hosts_json();
+    dict.set_string(
+        Some(&CefString::from("shield_disabled_hosts")),
+        Some(&CefString::from(disabled_shield_json.as_str())),
+    );
     dict.set_bool(Some(&CefString::from("wayland_share")), wayland_share);
     dict.set_bool(Some(&CefString::from("is_devtools")), is_devtools);
     let perms_json = notification_perms_json();
@@ -7307,6 +7683,43 @@ impl CefTabHandle {
         self.with_browser(|b| b.reload());
     }
 
+    /// Synchronizes global and/or per-host Shield state directly into this tab's CEF renderer
+    /// process (`ixo-shield-update`) so boot scripts such as `youtube_ads.js` immediately respect
+    /// Shield OFF/ON without requiring a browser restart. When `reload_after` is true, reloads
+    /// ignoring cache in the same CEF UI closure so the IPC message precedes the new context.
+    pub fn notify_shield_state(
+        &self,
+        global_enabled: Option<bool>,
+        host_override: Option<(String, bool)>,
+        reload_after: bool,
+    ) {
+        self.with_browser(move |b| {
+            if let Some(frame) = b.main_frame() {
+                if let Some(mut msg) =
+                    cef::process_message_create(Some(&CefString::from("ixo-shield-update")))
+                {
+                    if let Some(args) = msg.argument_list() {
+                        let global_code = match global_enabled {
+                            Some(true) => 1,
+                            Some(false) => 0,
+                            None => -1,
+                        };
+                        args.set_int(0, global_code);
+                        if let Some((ref host, enabled)) = host_override {
+                            let h = host.trim().to_ascii_lowercase();
+                            args.set_string(1, Some(&CefString::from(h.as_str())));
+                            args.set_int(2, if enabled { 1 } else { 0 });
+                        }
+                    }
+                    frame.send_process_message(ProcessId::RENDERER, Some(&mut msg));
+                }
+            }
+            if reload_after {
+                b.reload_ignore_cache();
+            }
+        });
+    }
+
     pub fn stop(&self) {
         self.stop_load();
     }
@@ -7770,10 +8183,59 @@ mod popup_tests {
         assert!(!is_youtube_url("https://notyoutube.com/"));
         assert!(!is_youtube_url("https://web.whatsapp.com/"));
 
+        assert!(is_youtube_stealth_target("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+        assert!(is_youtube_stealth_target("https://music.youtube.com/"));
+        assert!(!is_youtube_stealth_target("https://accounts.youtube.com/ServiceLogin"));
+        assert!(!is_youtube_stealth_target("https://consent.youtube.com/m"));
+        assert!(!is_youtube_stealth_target("https://studio.youtube.com/"));
+
         assert!(is_webstore_url("https://chromewebstore.google.com/detail/ublock/abc"));
         assert!(is_webstore_url("https://chrome.google.com/webstore/detail/abc"));
         assert!(!is_webstore_url("https://chrome.google.com/other"));
         assert!(!is_webstore_url("https://github.com/"));
+    }
+
+    #[test]
+    fn renderer_shield_config_respects_global_and_per_site_updates() {
+        let mut cfg = RendererBrowserConfig {
+            shield: true,
+            disabled_shield_hosts: HashSet::new(),
+            wayland_share: false,
+            is_devtools: false,
+            notif_perms: HashMap::new(),
+        };
+        assert!(cfg.is_shield_active_for_url("https://www.youtube.com/watch?v=abc"));
+
+        // Per-site disable turns Shield OFF for www.youtube.com while keeping global Shield ON.
+        cfg.apply_shield_update(-1, "WWW.YOUTUBE.COM", false);
+        assert!(cfg.shield);
+        assert!(!cfg.is_shield_active_for_url("https://www.youtube.com/watch?v=abc"));
+        assert!(cfg.is_shield_active_for_url("https://music.youtube.com/"));
+
+        // Per-site re-enable restores it.
+        cfg.apply_shield_update(-1, "www.youtube.com", true);
+        assert!(cfg.is_shield_active_for_url("https://www.youtube.com/watch?v=abc"));
+
+        // Global disable turns Shield OFF everywhere.
+        cfg.apply_shield_update(0, "", false);
+        assert!(!cfg.is_shield_active_for_url("https://www.youtube.com/watch?v=abc"));
+        assert!(!cfg.is_shield_active_for_url("https://example.com/"));
+    }
+
+    #[test]
+    fn load_error_and_termination_status_format_clear_messages() {
+        let (code, detail) = describe_load_error(-105, "ERR_NAME_NOT_RESOLVED");
+        assert_eq!(code, "ERR_NAME_NOT_RESOLVED");
+        assert!(detail.contains("DNS"));
+
+        let (fallback_code, _) = describe_load_error(-21, "");
+        assert_eq!(fallback_code, "ERR_CODE_-21");
+
+        let (crash_code, crash_detail) =
+            describe_termination_status(TerminationStatus::PROCESS_OOM, 137, "");
+        assert_eq!(crash_code, "RESULT_CODE_OOM");
+        assert!(crash_detail.contains("memory"));
+        assert!(crash_detail.contains("137"));
     }
 
     #[cfg(target_os = "linux")]
@@ -7956,6 +8418,74 @@ mod popup_tests {
         assert_eq!(&bytes[..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
         // Second call is idempotent and returns the same path.
         assert_eq!(materialize_linux_notif_icon_in(&dir).as_ref(), Some(&icon_path));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_cache_hygiene_cleans_on_upgrade_and_size_caps_without_touching_logins() {
+        let dir = std::env::temp_dir().join(format!("ixo_cache_hygiene_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let def = dir.join("Default");
+        std::fs::create_dir_all(def.join("Cache")).unwrap();
+        std::fs::create_dir_all(def.join("Code Cache")).unwrap();
+        std::fs::create_dir_all(def.join("GPUCache")).unwrap();
+        std::fs::create_dir_all(def.join("Service Worker").join("CacheStorage")).unwrap();
+        std::fs::create_dir_all(def.join("Service Worker").join("ScriptCache")).unwrap();
+        std::fs::create_dir_all(def.join("Service Worker").join("Database")).unwrap();
+        std::fs::write(def.join("Cookies"), b"keep-cookies").unwrap();
+        std::fs::write(def.join("Preferences"), b"{}").unwrap();
+        std::fs::write(def.join("Cache").join("a"), vec![1u8; 32]).unwrap();
+        std::fs::write(def.join("Code Cache").join("b"), vec![2u8; 32]).unwrap();
+        std::fs::write(def.join("GPUCache").join("c"), vec![3u8; 16]).unwrap();
+        std::fs::write(
+            def.join("Service Worker").join("CacheStorage").join("d"),
+            vec![4u8; 64],
+        )
+        .unwrap();
+        std::fs::write(
+            def.join("Service Worker").join("ScriptCache").join("e"),
+            vec![5u8; 32],
+        )
+        .unwrap();
+
+        // Same version with plenty of headroom -> nothing removed.
+        maintain_cef_profile_caches_with_limits(
+            &dir, "1.8.14", "1.8.14", 1024, 1024, 2048, 1024, 1024,
+        );
+        assert!(def.join("Code Cache").exists());
+        assert!(def.join("Service Worker").join("CacheStorage").exists());
+
+        // Version upgrade -> clears Code Cache, GPUCache, SW CacheStorage & ScriptCache, keeps Cookies/Preferences/SW Database.
+        maintain_cef_profile_caches_with_limits(
+            &dir, "1.8.15", "1.8.14", 1024, 1024, 2048, 1024, 1024,
+        );
+        assert!(!def.join("Code Cache").exists());
+        assert!(!def.join("GPUCache").exists());
+        assert!(!def.join("Service Worker").join("CacheStorage").exists());
+        assert!(!def.join("Service Worker").join("ScriptCache").exists());
+        assert!(def.join("Service Worker").join("Database").exists());
+        assert!(def.join("Cache").exists());
+        assert_eq!(std::fs::read(def.join("Cookies")).unwrap(), b"keep-cookies");
+        assert_eq!(std::fs::read(def.join("Preferences")).unwrap(), b"{}");
+
+        // Same version but oversized caches -> automatically pruned while keeping Cookies/Preferences.
+        std::fs::create_dir_all(def.join("Code Cache")).unwrap();
+        std::fs::write(def.join("Code Cache").join("big"), vec![9u8; 200]).unwrap();
+        std::fs::create_dir_all(def.join("Service Worker").join("CacheStorage")).unwrap();
+        std::fs::write(
+            def.join("Service Worker").join("CacheStorage").join("big"),
+            vec![9u8; 200],
+        )
+        .unwrap();
+        maintain_cef_profile_caches_with_limits(
+            &dir, "1.8.15", "1.8.15", 50, 50, 100, 50, 16,
+        );
+        assert!(!def.join("Cache").exists());
+        assert!(!def.join("Code Cache").exists());
+        assert!(!def.join("Service Worker").exists());
+        assert_eq!(std::fs::read(def.join("Cookies")).unwrap(), b"keep-cookies");
+        assert_eq!(std::fs::read(def.join("Preferences")).unwrap(), b"{}");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

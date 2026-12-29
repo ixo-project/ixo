@@ -471,6 +471,21 @@ pub fn set_shield_enabled_for_host(host: &str, enabled: bool) {
     }
 }
 
+/// Returns a sorted snapshot of lowercase hosts where Ixo Shield is disabled.
+pub fn disabled_shield_hosts_snapshot() -> Vec<String> {
+    let mut hosts: Vec<String> = runtime()
+        .read()
+        .map(|rt| rt.disabled_hosts.iter().cloned().collect())
+        .unwrap_or_default();
+    hosts.sort();
+    hosts
+}
+
+/// Serializes disabled Shield hosts as a compact JSON array for CEF renderer `extra_info`.
+pub fn disabled_shield_hosts_json() -> String {
+    serde_json::to_string(&disabled_shield_hosts_snapshot()).unwrap_or_else(|_| "[]".to_string())
+}
+
 pub fn reset_tab_blocked_count(tab_id: u64) {
     if let Ok(mut rt) = runtime().write() {
         rt.tab_blocked_counts.insert(tab_id, 0);

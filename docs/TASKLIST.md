@@ -750,7 +750,22 @@
   - [x] Add non-blocking top-right "Install app" prompt card and cross-OS "Add desktop shortcut" checkbox (with clean uninstall removal)
   - [x] Verify with `cargo check --all-targets --locked --offline` (0 warnings) and `cargo test --locked --offline` (`273/273` passed)
 
+---
 
+### Phase 47: Catch-all Linux Notification Rewrite (D-Bus layer)
+- [-] **47.1 — Interpose `dbus_connection_send*` to rewrite Chromium `Notify` calls (`src/engine/notif_dbus.rs`, `build.rs`)**
+  - [x] Export interposers under `LIBDBUS_1_3`, rewrite icon/hints/actions/origin, unit tests
+  - [ ] Live verification with real WhatsApp notification (user)
 
+---
 
-
+### Phase 48: Fix F12 DevTools CDP Filter Regression, Per-Site Shield Renderer IPC & Page Load/Crash Error Screen
+- [x] **48.1 — Restore `Target.getTargets` Page Discovery & DevTools Child-Session Routing on Shared CDP Pipe (`src/engine/cdp_pipe.rs`)**
+  - [x] Pass explicit match-all `"filter": [{}]` in `cdp_pipe::list_targets()` (with fallback to `{}`) so `Target.setDiscoverTargets`'s `service_worker`-only filter never hides `page` targets from F12 DevTools, Stage-1 Freeze, Task Manager JS heap, or Free RAM Now GC
+  - [x] Preserve child `sessionId`s (`Target.attachedToTarget` / `Target.detachedFromTarget`) inside `cdp_pipe::serve_connection()` so DevTools Network/Sources/subframe/worker sessions receive events and `Runtime.runIfWaitingForDebugger` instead of hanging reloads on every page while DevTools is open
+- [x] **48.2 — Propagate Global & Per-Site Shield State to Renderer Processes (`src/filter/mod.rs`, `src/engine/mod.rs`, `src/ui/update_overlays.rs`, `src/ui/update_settings.rs`, `src/ui/app.rs`, `src/ui/daemon.rs`)**
+  - [x] Pass per-site `disabled_shield_hosts` via renderer boot args, `extra_info`, and live `"ixo-shield-update"` IPC so toggling Shield OFF (per-site or global) immediately disables `youtube_ads.js` without requiring a browser restart; scope `youtube_ads.js` injection to main frames (`is_main`)
+- [x] **48.3 — Native Page Load Error & Renderer Crash Screen (`src/engine/mod.rs`, `src/tab/tab_item.rs`, `src/ui/app.rs`, `src/ui/startpage.rs`, `src/ui/update_tabs.rs`)**
+  - [x] Emit `EngineEvent::LoadError` from `on_load_error` (ignoring `ERR_ABORTED`) and `on_render_process_terminated` so failed loads or crashed renderers display a clear native error card with exact Chromium `ERR_*` / crash status, URL, and **Try Again** button instead of a silent grey screen
+- [x] **48.4 — Automatic CEF Cache & Service Worker Self-Healing (`src/engine/mod.rs`)**
+  - [x] Run `maintain_cef_profile_caches()` automatically before `cef::initialize()` (non-private only): clear stale `Code Cache`, `GPUCache`, `Service Worker/CacheStorage`, and `Service Worker/ScriptCache` on version upgrade, and enforce safe size caps (`CacheStorage > 150 MB`, `ScriptCache > 64 MB`, total `Service Worker > 250 MB`, `Code Cache > 150 MB`, `Cache > 200 MB`) while preserving cookies, logins, bookmarks, history, and passwords

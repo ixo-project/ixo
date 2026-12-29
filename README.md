@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.8.14</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
+  <strong>Status:</strong> <code>v1.8.15</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
 </p>
 
 <p align="center">
@@ -29,13 +29,17 @@
 
 ---
 
-## What's New in v1.8.14
+## What's New in v1.8.15
 
-- **Native PWA Install & Standalone App Windows:** Websites with a Web App Manifest now show an **Install** button directly in the address bar (and any site can be installed from the App Menu), creating a native OS launcher shortcut with the app's own icon and opening a clean, chrome-free Standalone App Window inside the same single Ixo process (`ixo --app=<url>`).
-- **Live-Verified Service Worker Notification Fix (WhatsApp Web / Discord):** Replaced the bypassed `CefResponseFilter` path with a lightweight `service_worker`-only browser-level CDP interceptor (`Runtime.addBinding`), guaranteeing Ixo's PNG logo and immediately readable message text without collapsing behind `web.whatsapp.com...` or reverting to Chromium's logo, while keeping Ixo's logo on MPRIS media playback.
+- **F12 DevTools & Network Reload Fix:** Restored `Target.getTargets` page discovery (`"filter": [{}]`) and child-session routing on the shared CDP pipe so F12 DevTools, Network inspection, Stage-1 Freeze, and reloads work reliably across all tabs.
+- **Automatic Cache & Service Worker Self-Healing:** Automatically clears stale `Code Cache`, `GPUCache`, and Service Worker caches on version upgrades and prunes oversized caches at startup without ever touching cookies, logins, bookmarks, history, or passwords.
+- **Live Shield IPC & Native Error Screen:** Turning Shield off per-site or globally now immediately disables `youtube_ads.js` without restarting; failed loads and renderer crashes show a native error card with exact Chromium `ERR_*` codes, URL, **Try Again**, and **Go Back**.
+- **Linux Catch-All Notification Rewrite & Cleaner PWA UX:** Rewrites Chromium D-Bus `Notify` calls with Ixo's icon (`app_icon` + `image-path`) and readable text; moves PWA install into the hamburger menu with a non-blocking auto-install prompt and desktop shortcut option.
 
 <details>
-<summary>Previous releases (v1.8.13 – v1.3.5)</summary>
+<summary>Previous releases (v1.8.14 – v1.3.5)</summary>
+
+- **v1.8.14:** Native PWA Install & Standalone App Windows (`ixo --app=<url>`), Wayland unified `wl_data_device` copy/paste fix, and browser-level CDP Service Worker notification interception.
 
 - **v1.8.13:** YouTube blank homepage / false offline / frozen progress bar / playback error hotfix, native Linux notification PNG icon & DM/group message formatting, and Stage-1 freeze race fixes.
 

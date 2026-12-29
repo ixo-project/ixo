@@ -6,5 +6,6 @@ pub use manager::{
     DEVTOOLS_TAB_ID_BASE,
 };
 pub use tab_item::{
-    default_workspace_id, default_workspaces, Tab, TabState, Workspace, DEFAULT_WORKSPACE_ID,
+    default_workspace_id, default_workspaces, Tab, TabLoadError, TabState, Workspace,
+    DEFAULT_WORKSPACE_ID,
 };

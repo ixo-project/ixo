@@ -7,6 +7,30 @@ same pull request that changes the version in `Cargo.toml`.
 Versions follow `major.minor.patch`: new features raise the minor number, fixes only raise the
 patch number.
 
+## [1.8.15] - 2026-12-29
+
+Restores **F12 DevTools** discovery and **Network/Reload** stability on the shared CDP pipe, adds
+**automatic CEF cache & Service Worker self-healing** (zero user action, logins untouched),
+propagates **Shield ON/OFF** live to renderer processes, adds a **native load-error & crash card**,
+and includes a D-Bus catch-all notification rewrite on Linux alongside the cleaner **PWA menu &
+non-blocking auto-prompt**.
+
+### New & Improvements
+
+- **Automatic Cache & Service Worker Self-Healing:** Before Chromium initializes (non-private profiles only), Ixo automatically clears stale `Code Cache`, `GPUCache`, `Service Worker/CacheStorage`, and `Service Worker/ScriptCache` on version upgrades and prunes oversized caches (`CacheStorage > 150 MB`, `ScriptCache > 64 MB`, total `Service Worker > 250 MB`, `Code Cache > 150 MB`, `Cache > 200 MB`) — preventing blank grey pages and broken playback from stale/corrupted caches without ever touching cookies, logins, bookmarks, history, or passwords.
+- **Native Page Load Error & Renderer Crash Screen:** Implemented `on_load_error` (ignoring `ERR_ABORTED`) and `on_render_process_terminated` so unreachable sites or crashed tabs show a clear error card with the exact Chromium `ERR_*` / crash status, URL, **Try Again**, and **Go Back** buttons instead of a silent grey viewport.
+- **Linux Catch-All Notification Rewrite (D-Bus Layer):** Interposed `dbus_connection_send*` under `LIBDBUS_1_3` so any Chromium `org.freedesktop.Notifications.Notify` call carries Ixo's icon (`app_icon` + `image-path`), `desktop-entry=ixo`, clean sender/message/origin formatting, and no redundant `Activate`/`Settings` buttons.
+- **Cleaner PWA Install UX:** Consolidated PWA install/management into the hamburger (`≡`) menu, added a non-blocking top-right auto-install prompt gated to real installable PWAs with per-site dismissal persistence (reset on clear data), and added a cross-OS **Add desktop shortcut** option.
+
+### Bug Fixes
+
+- **F12 DevTools Discovery & Child-Session Routing Fix:** Passed explicit match-all `"filter": [{}]` in `cdp_pipe::list_targets()` so the Service Worker notification interceptor's `Target.setDiscoverTargets` filter no longer hides `page` targets from F12 DevTools, Stage-1 Freeze, or Task Manager JS heap readings. Preserved child `sessionId`s (`Target.attachedToTarget` / `Target.detachedFromTarget`) inside `cdp_pipe::serve_connection()` so DevTools Network/Sources panels and page reloads never hang on paused child targets.
+- **Live Shield ON/OFF Propagation to Renderers:** Synchronized global Shield and per-site `disabled_shield_hosts` via renderer boot args, `extra_info`, live `"ixo-shield-update"` IPC (`reload_ignore_cache()`), and multi-window `SyncShieldState` so disabling Shield immediately turns off `youtube_ads.js` without requiring a restart. Scoped `youtube_ads.js` strictly to main frames excluding `accounts`/`consent`/`studio.youtube.com`.
+
+### Contributors
+
+- [@ryhndastra](https://github.com/ryhndastra)
+
 ## [1.8.14] - 2026-12-27
 
 Adds native PWA detection, address-bar **Install** button, OS app launcher shortcuts, and chrome-free

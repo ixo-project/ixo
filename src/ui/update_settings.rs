@@ -481,6 +481,11 @@ impl IxoApp {
                 self.config.privacy.adblock_enabled = enabled;
                 crate::filter::set_global_shield_enabled(enabled);
                 crate::filter::set_tracking_level(&lvl);
+                self.broadcast_shield_state_to_webviews(Some(enabled), None, None);
+                self.pending_window_requests.push(WindowRequest::SyncShieldState {
+                    global_enabled: Some(enabled),
+                    host_override: None,
+                });
                 let _ = self.config.save();
                 Task::none()
             }
@@ -585,6 +590,14 @@ impl IxoApp {
             Message::SettingReenableShieldHost(host) => {
                 self.site_prefs.set_shield_enabled(&host, true);
                 crate::filter::set_shield_enabled_for_host(&host, true);
+                self.broadcast_shield_state_to_webviews(None, Some((&host, true)), None);
+                self.pending_window_requests.push(WindowRequest::SyncSitePrefs {
+                    reset_pwa_session: false,
+                });
+                self.pending_window_requests.push(WindowRequest::SyncShieldState {
+                    global_enabled: None,
+                    host_override: Some((host, true)),
+                });
                 Task::none()
             }
             Message::SettingHistoryMode(mode) => {
