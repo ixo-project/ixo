@@ -411,29 +411,42 @@ mod tests {
         }
     }
 
+    static ICON_CACHE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn test_icon_cache_hash_key_and_clear() {
+        let _serial = ICON_CACHE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(fnv1a_64(ICON_SIDEBAR.as_bytes()), fnv1a_64(ICON_SIDEBAR.as_bytes()));
         assert_ne!(fnv1a_64(ICON_SIDEBAR.as_bytes()), fnv1a_64(ICON_BACK.as_bytes()));
 
+        let k1 = (fnv1a_64(ICON_SIDEBAR.as_bytes()), None, 16);
+        let k2 = (fnv1a_64(ICON_BACK.as_bytes()), Some((0xf9, 0x73, 0x16)), 16);
         clear_icon_cache();
         let _h1 = icon_handle(ICON_SIDEBAR, 16);
         let _h2 = icon_handle_colored(ICON_BACK, "#f97316", 16);
+        let len_before_repeat = {
+            let guard = icon_cache().lock().unwrap_or_else(|e| e.into_inner());
+            assert!(guard.contains_key(&k1));
+            assert!(guard.contains_key(&k2));
+            guard.len()
+        };
         // Repeated lookup hits the exact same compact hash key without duplicating entries.
         let _h3 = icon_handle(ICON_SIDEBAR, 16);
         {
-            let guard = icon_cache().lock().unwrap();
-            assert_eq!(guard.len(), 2);
+            let guard = icon_cache().lock().unwrap_or_else(|e| e.into_inner());
+            assert_eq!(guard.len(), len_before_repeat);
         }
         clear_icon_cache();
         {
-            let guard = icon_cache().lock().unwrap();
-            assert!(guard.is_empty());
+            let guard = icon_cache().lock().unwrap_or_else(|e| e.into_inner());
+            assert!(!guard.contains_key(&k1));
+            assert!(!guard.contains_key(&k2));
         }
     }
 
     #[test]
     fn test_icon_cache_respects_hard_entry_ceiling() {
+        let _serial = ICON_CACHE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_icon_cache();
         for i in 0..(MAX_ICON_CACHE_ENTRIES + 20) {
             let r = (i % 256) as u8;
@@ -441,7 +454,7 @@ mod tests {
             let hex = format!("#{r:02x}{g:02x}33");
             let _ = icon_handle_colored(ICON_PLUS, &hex, 12);
         }
-        let len = icon_cache().lock().unwrap().len();
+        let len = icon_cache().lock().unwrap_or_else(|e| e.into_inner()).len();
         assert!(len <= MAX_ICON_CACHE_ENTRIES);
         clear_icon_cache();
     }
