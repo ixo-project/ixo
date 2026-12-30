@@ -3328,7 +3328,9 @@ pub fn clear_site_cookies(url: &str) {
         let _ = mgr.delete_cookies(Some(&cef_url), None, None);
         let _ = mgr.flush_store(None);
     }
-    let _ = cdp_mem::clear_origin_site_data(cdp_port(), url);
+    if let Err(e) = cdp_mem::clear_origin_site_data(cdp_port(), url) {
+        eprintln!("[ixo][storage] clearDataForOrigin failed for {url}: {e}");
+    }
 }
 
 pub fn clear_all_cookies() {
@@ -7684,6 +7686,10 @@ impl CefTabHandle {
         self.with_browser(|b| b.reload());
     }
 
+    pub fn reload_ignore_cache(&self) {
+        self.with_browser(|b| b.reload_ignore_cache());
+    }
+
     /// Synchronizes global and/or per-host Shield state directly into this tab's CEF renderer
     /// process (`ixo-shield-update`) so boot scripts such as `youtube_ads.js` immediately respect
     /// Shield OFF/ON without requiring a browser restart. When `reload_after` is true, reloads
@@ -8502,5 +8508,23 @@ mod popup_tests {
         );
         assert_eq!(cdp_mem::origin_from_url("ixo://settings"), None);
         assert_eq!(cdp_mem::origin_from_url("not-a-url"), None);
+
+        let targets = vec![
+            serde_json::json!({ "id": "sw1", "type": "service_worker", "url": "https://www.youtube.com/sw.js" }),
+            serde_json::json!({ "id": "p1", "type": "page", "url": "https://github.com/" }),
+            serde_json::json!({ "id": "p2", "type": "page", "url": "https://www.youtube.com/watch?v=abc" }),
+        ];
+        assert_eq!(
+            cdp_mem::pick_page_target_for_origin(&targets, "https://www.youtube.com")
+                .and_then(|t| t.get("id"))
+                .and_then(|v| v.as_str()),
+            Some("p2")
+        );
+        assert_eq!(
+            cdp_mem::pick_page_target_for_origin(&targets, "https://other.example")
+                .and_then(|t| t.get("id"))
+                .and_then(|v| v.as_str()),
+            Some("p1")
+        );
     }
 }

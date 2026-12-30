@@ -2,12 +2,12 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "One-click full per-origin 'Clear cookies & site data' fix for stuck YouTube and web app storage."
+tagline = "Fixes one-click 'Clear cookies & site data' so stale YouTube IndexedDB and Service Worker data are actually wiped."
 
 [[new]]
-title = "Complete Per-Origin Site Data Reset"
-summary = "Clicking 'Clear cookies & site data' now wipes Local Storage, IndexedDB, CacheStorage, Service Workers, and FileSystem data for that origin in addition to cookies, keeping every other site signed in."
+title = "Hard-Reload After Site Data Reset"
+summary = "Clicking 'Clear cookies & site data' now also clears storage buckets and reloads the page ignoring cache so changes take effect immediately."
 
 [[fixes]]
-title = "Stuck YouTube Playback Error (282054944) Recovery"
-summary = "Clearing site data from the Shield popover now resolves stale IndexedDB/Local Storage playback errors without opening F12 DevTools."
+title = "Page-Session Storage.clearDataForOrigin Fix"
+summary = "Fixed v1.8.16 calling Storage.clearDataForOrigin on the browser root target instead of a page CDP session, ensuring stale IndexedDB/Local Storage/Service Worker errors (like YouTube 282054944) are genuinely wiped in one click."

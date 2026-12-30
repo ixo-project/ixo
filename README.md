@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.8.16</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
+  <strong>Status:</strong> <code>v1.8.17</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
 </p>
 
 <p align="center">
@@ -29,12 +29,14 @@
 
 ---
 
-## What's New in v1.8.16
+## What's New in v1.8.17
 
-- **Complete Per-Origin `Clear cookies & site data`:** Upgraded `clear_site_cookies()` to invoke CDP `Storage.clearDataForOrigin` (`cookies`, `local_storage`, `indexeddb`, `cache_storage`, `service_workers`, `file_systems`) alongside `CookieManager::delete_cookies()`, fixing stale YouTube/SPA errors (such as `282054944`) in one click without touching logins on other sites.
+- **Fixed One-Click `Clear cookies & site data`:** Routed CDP `Storage.clearDataForOrigin` onto a matched `page` session (fixing the silent browser-root-target failure in `v1.8.16`), added `storage_buckets`, logged any errors, and triggered `reload_ignore_cache()` so stuck YouTube/SPA `IndexedDB` and `Service Worker` data are genuinely cleared in one click.
 
 <details>
-<summary>Previous releases (v1.8.15 – v1.3.5)</summary>
+<summary>Previous releases (v1.8.16 – v1.3.5)</summary>
+
+- **v1.8.16:** Initial full per-origin `Clear cookies & site data` via CDP `Storage.clearDataForOrigin`.
 
 - **v1.8.15:** F12 DevTools target discovery & Network child-session routing fix, automatic CEF cache & Service Worker self-healing, live Shield renderer IPC, native load-error/crash screen, and Linux D-Bus notification rewrite.
 

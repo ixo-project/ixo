@@ -7,6 +7,20 @@ same pull request that changes the version in `Cargo.toml`.
 Versions follow `major.minor.patch`: new features raise the minor number, fixes only raise the
 patch number.
 
+## [1.8.17] - 2026-12-30
+
+Fixes **`Clear cookies & site data`** silently failing in `v1.8.16` by dispatching
+`Storage.clearDataForOrigin` on a matched **page CDP session** (instead of the browser root
+target), clearing `storage_buckets` as well, logging any CDP errors, and reloading ignoring cache.
+
+### Bug Fixes
+
+- **Page-Session `Storage.clearDataForOrigin` Fix:** Routed `clear_origin_site_data()` through `target_calls()` on a matched `page` session (`pick_page_target_for_origin`), added `storage_buckets` to `storageTypes`, logged failures instead of swallowing them, and switched `ClearActiveSiteCookies` to `wv.reload_ignore_cache()` so stuck YouTube/SPA `IndexedDB` and `Service Worker` state is actually removed in one click.
+
+### Contributors
+
+- [@ryhndastra](https://github.com/ryhndastra)
+
 ## [1.8.16] - 2026-12-30
 
 Fixes **"Clear cookies & site data"** so it genuinely wipes full per-origin site storage

@@ -282,7 +282,7 @@ impl IxoApp {
                 if let Some(url) = self.tabs.active_tab().map(|t| t.url.clone()) {
                     crate::engine::clear_site_cookies(&url);
                     if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
-                        wv.reload();
+                        wv.reload_ignore_cache();
                     }
                 }
                 self.site_perms_open = false;

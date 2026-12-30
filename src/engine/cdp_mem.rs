@@ -365,17 +365,42 @@ pub(crate) fn origin_from_url(url: &str) -> Option<String> {
     Some(format!("{scheme}://{authority}"))
 }
 
+pub(crate) fn pick_page_target_for_origin<'a>(
+    targets: &'a [serde_json::Value],
+    origin: &str,
+) -> Option<&'a serde_json::Value> {
+    targets
+        .iter()
+        .find(|t| {
+            t.get("type").and_then(|v| v.as_str()) == Some("page")
+                && t.get("url")
+                    .and_then(|v| v.as_str())
+                    .and_then(origin_from_url)
+                    .as_deref()
+                    == Some(origin)
+        })
+        .or_else(|| {
+            targets
+                .iter()
+                .find(|t| t.get("type").and_then(|v| v.as_str()) == Some("page"))
+        })
+}
+
 /// Clears all browser-stored site data (`cookies`, `local_storage`, `indexeddb`,
-/// `cache_storage`, `service_workers`, `file_systems`) for the origin of `url` via
-/// Chromium's `Storage.clearDataForOrigin` CDP command.
+/// `cache_storage`, `service_workers`, `file_systems`, `storage_buckets`, `cache`) for the
+/// origin of `url` via Chromium's page-level `Storage.clearDataForOrigin` CDP command.
 pub fn clear_origin_site_data(port: u16, url: &str) -> io::Result<()> {
     let origin = origin_from_url(url)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid http/https url"))?;
     let params = serde_json::json!({
         "origin": origin,
-        "storageTypes": "cookies,local_storage,indexeddb,cache_storage,service_workers,file_systems"
+        "storageTypes": "cookies,local_storage,indexeddb,cache_storage,service_workers,file_systems,storage_buckets"
     });
-    let _ = browser_call(port, "Storage.clearDataForOrigin", &params.to_string(), IO_TIMEOUT)?;
+    let params_str = params.to_string();
+    let targets = list_targets(port, IO_TIMEOUT)?;
+    let page = pick_page_target_for_origin(&targets, &origin)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no page target for clearDataForOrigin"))?;
+    let _ = target_calls(port, page, &[("Storage.clearDataForOrigin", &params_str)], IO_TIMEOUT)?;
     Ok(())
 }
 
