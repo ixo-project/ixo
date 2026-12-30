@@ -3328,6 +3328,7 @@ pub fn clear_site_cookies(url: &str) {
         let _ = mgr.delete_cookies(Some(&cef_url), None, None);
         let _ = mgr.flush_store(None);
     }
+    let _ = cdp_mem::clear_origin_site_data(cdp_port(), url);
 }
 
 pub fn clear_all_cookies() {
@@ -8487,5 +8488,19 @@ mod popup_tests {
         assert_eq!(std::fs::read(def.join("Preferences")).unwrap(), b"{}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_origin_url_extraction_handles_http_https_ports_and_paths() {
+        assert_eq!(
+            cdp_mem::origin_from_url("https://www.youtube.com/watch?v=QtqXuLfINvk&t=3s"),
+            Some("https://www.youtube.com".to_string())
+        );
+        assert_eq!(
+            cdp_mem::origin_from_url("http://localhost:3000/app#home"),
+            Some("http://localhost:3000".to_string())
+        );
+        assert_eq!(cdp_mem::origin_from_url("ixo://settings"), None);
+        assert_eq!(cdp_mem::origin_from_url("not-a-url"), None);
     }
 }

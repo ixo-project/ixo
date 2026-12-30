@@ -7,6 +7,21 @@ same pull request that changes the version in `Cargo.toml`.
 Versions follow `major.minor.patch`: new features raise the minor number, fixes only raise the
 patch number.
 
+## [1.8.16] - 2026-12-30
+
+Fixes **"Clear cookies & site data"** so it genuinely wipes full per-origin site storage
+(`cookies`, `local_storage`, `indexeddb`, `cache_storage`, `service_workers`, `file_systems`)
+via CDP `Storage.clearDataForOrigin`, resolving stale YouTube/SPA storage errors (such as
+`282054944`) with one click instead of requiring manual DevTools clearing.
+
+### Bug Fixes
+
+- **Full Per-Origin Site Data Clearing:** Upgraded `clear_site_cookies()` to invoke Chromium's `Storage.clearDataForOrigin` alongside `CookieManager::delete_cookies()`, ensuring **Clear cookies & site data** removes stale `Local Storage`, `IndexedDB`, `CacheStorage`, `Service Worker`, and `FileSystem` state for that origin while leaving all other sites' logins intact.
+
+### Contributors
+
+- [@ryhndastra](https://github.com/ryhndastra)
+
 ## [1.8.15] - 2026-12-29
 
 Restores **F12 DevTools** discovery and **Network/Reload** stability on the shared CDP pipe, adds

@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.8.15</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
+  <strong>Status:</strong> <code>v1.8.16</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
 </p>
 
 <p align="center">
@@ -29,15 +29,14 @@
 
 ---
 
-## What's New in v1.8.15
+## What's New in v1.8.16
 
-- **F12 DevTools & Network Reload Fix:** Restored `Target.getTargets` page discovery (`"filter": [{}]`) and child-session routing on the shared CDP pipe so F12 DevTools, Network inspection, Stage-1 Freeze, and reloads work reliably across all tabs.
-- **Automatic Cache & Service Worker Self-Healing:** Automatically clears stale `Code Cache`, `GPUCache`, and Service Worker caches on version upgrades and prunes oversized caches at startup without ever touching cookies, logins, bookmarks, history, or passwords.
-- **Live Shield IPC & Native Error Screen:** Turning Shield off per-site or globally now immediately disables `youtube_ads.js` without restarting; failed loads and renderer crashes show a native error card with exact Chromium `ERR_*` codes, URL, **Try Again**, and **Go Back**.
-- **Linux Catch-All Notification Rewrite & Cleaner PWA UX:** Rewrites Chromium D-Bus `Notify` calls with Ixo's icon (`app_icon` + `image-path`) and readable text; moves PWA install into the hamburger menu with a non-blocking auto-install prompt and desktop shortcut option.
+- **Complete Per-Origin `Clear cookies & site data`:** Upgraded `clear_site_cookies()` to invoke CDP `Storage.clearDataForOrigin` (`cookies`, `local_storage`, `indexeddb`, `cache_storage`, `service_workers`, `file_systems`) alongside `CookieManager::delete_cookies()`, fixing stale YouTube/SPA errors (such as `282054944`) in one click without touching logins on other sites.
 
 <details>
-<summary>Previous releases (v1.8.14 – v1.3.5)</summary>
+<summary>Previous releases (v1.8.15 – v1.3.5)</summary>
+
+- **v1.8.15:** F12 DevTools target discovery & Network child-session routing fix, automatic CEF cache & Service Worker self-healing, live Shield renderer IPC, native load-error/crash screen, and Linux D-Bus notification rewrite.
 
 - **v1.8.14:** Native PWA Install & Standalone App Windows (`ixo --app=<url>`), Wayland unified `wl_data_device` copy/paste fix, and browser-level CDP Service Worker notification interception.
 

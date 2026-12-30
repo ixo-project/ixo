@@ -2,20 +2,12 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "F12 DevTools & Network fixes, automatic cache & Service Worker self-healing, live Shield renderer sync, and native page error screens."
+tagline = "One-click full per-origin 'Clear cookies & site data' fix for stuck YouTube and web app storage."
 
 [[new]]
-title = "Automatic Cache & Service Worker Self-Healing"
-summary = "Clears stale Code Cache, GPUCache, and Service Worker caches automatically on version upgrades and prunes oversized caches at startup — keeping logins, cookies, bookmarks, and history untouched."
-
-[[new]]
-title = "Native Error & Crash Screen"
-summary = "Unreachable sites and crashed tabs now display a clear native error card with the exact Chromium error code, URL, Try Again, and Go Back buttons instead of a blank grey screen."
+title = "Complete Per-Origin Site Data Reset"
+summary = "Clicking 'Clear cookies & site data' now wipes Local Storage, IndexedDB, CacheStorage, Service Workers, and FileSystem data for that origin in addition to cookies, keeping every other site signed in."
 
 [[fixes]]
-title = "F12 DevTools & Network Reload Fix"
-summary = "Restored page target discovery and child-session routing on the shared CDP pipe so F12 DevTools, Network inspection, and page reloads work reliably across all tabs."
-
-[[fixes]]
-title = "Live Shield Toggle & Linux Notification Polish"
-summary = "Turning Shield off per-site or globally now immediately disables YouTube stealth scripts without restarting, and Linux D-Bus notification rewriting ensures Ixo's icon and full message text appear consistently."
+title = "Stuck YouTube Playback Error (282054944) Recovery"
+summary = "Clearing site data from the Shield popover now resolves stale IndexedDB/Local Storage playback errors without opening F12 DevTools."

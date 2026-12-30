@@ -348,6 +348,37 @@ fn target_heap_bytes(port: u16, target: &serde_json::Value, timeout: Duration) -
     heap_from_metrics(results.get(1).unwrap_or(&serde_json::Value::Null))
 }
 
+/// Extracts a scheme+host(+port) origin string (e.g. `https://www.youtube.com`) from a URL.
+pub(crate) fn origin_from_url(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        ("https", r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        ("http", r)
+    } else {
+        return None;
+    };
+    let authority = rest.split(['/', '?', '#']).next()?.trim();
+    if authority.is_empty() {
+        return None;
+    }
+    Some(format!("{scheme}://{authority}"))
+}
+
+/// Clears all browser-stored site data (`cookies`, `local_storage`, `indexeddb`,
+/// `cache_storage`, `service_workers`, `file_systems`) for the origin of `url` via
+/// Chromium's `Storage.clearDataForOrigin` CDP command.
+pub fn clear_origin_site_data(port: u16, url: &str) -> io::Result<()> {
+    let origin = origin_from_url(url)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid http/https url"))?;
+    let params = serde_json::json!({
+        "origin": origin,
+        "storageTypes": "cookies,local_storage,indexeddb,cache_storage,service_workers,file_systems"
+    });
+    let _ = browser_call(port, "Storage.clearDataForOrigin", &params.to_string(), IO_TIMEOUT)?;
+    Ok(())
+}
+
 /// Browser-level command (not tied to a page).
 fn browser_call(
     port: u16,
