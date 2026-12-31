@@ -335,5 +335,19 @@ pub fn handle_request(
             let _ = reply_tx.send(DebugReply::ok(json!({ "overlays_closed": true })));
             task
         }
+        DebugCommand::ToggleDevTools => {
+            let task = app
+                .update(Message::ToggleDevTools)
+                .map(move |m| DaemonMessage::Window(wid, m));
+            let _ = reply_tx.send(DebugReply::ok(json!({ "devtools": app.devtools_open })));
+            task
+        }
+        DebugCommand::ClearActiveSiteCookies => {
+            let task = app
+                .update(Message::ClearActiveSiteCookies)
+                .map(move |m| DaemonMessage::Window(wid, m));
+            let _ = reply_tx.send(DebugReply::ok(json!({ "cleared": true })));
+            task
+        }
     }
 }

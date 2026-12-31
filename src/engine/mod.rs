@@ -162,6 +162,23 @@ pub enum EngineEvent {
         username: String,
         password: String,
     },
+    PasswordFieldFocused {
+        tab_id: u64,
+        origin: String,
+        is_password: bool,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        query: String,
+    },
+    PasswordFieldBlurred {
+        tab_id: u64,
+    },
+    StatusMessage {
+        tab_id: u64,
+        text: String,
+    },
     ConfirmExternalProtocol {
         scheme: String,
         url: String,
@@ -767,6 +784,57 @@ pub fn read_os_clipboard_text() -> Option<String> {
     }
 }
 
+/// Builds an isolated, JSON-escaped JS snippet that fills a login form's username and/or
+/// password inputs using the native `HTMLInputElement.prototype.value` setter so React, Vue,
+/// Angular, Google, and standard HTML forms all observe the update cleanly.
+pub fn build_password_autofill_js(username: &str, password: &str) -> String {
+    let u_json = serde_json::to_string(username).unwrap_or_else(|_| "\"\"".to_string());
+    let p_json = serde_json::to_string(password).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        r#"(function(u,p){{
+  function setVal(el,val){{
+    if(!el||el.disabled||el.readOnly)return false;
+    try{{
+      var desc=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');
+      if(desc&&desc.set)desc.set.call(el,val);
+      else el.value=val;
+      el.dispatchEvent(new Event('input',{{bubbles:true}}));
+      el.dispatchEvent(new Event('change',{{bubbles:true}}));
+      return true;
+    }}catch(_){{return false;}}
+  }}
+  function isVisible(el){{
+    if(!el||el.type==='hidden'||el.disabled||el.readOnly)return false;
+    var r=el.getBoundingClientRect();
+    return r&&r.width>4&&r.height>4;
+  }}
+  function isUserField(el){{
+    if(!el||el.tagName!=='INPUT'||!isVisible(el))return false;
+    var t=(el.type||'text').toLowerCase();
+    if(t==='password'||t==='checkbox'||t==='radio'||t==='submit'||t==='button'||t==='search'||t==='file'||t==='number'||t==='date')return false;
+    if(t==='email')return true;
+    var ac=(el.autocomplete||'').toLowerCase();
+    if(ac.indexOf('username')!==-1||ac.indexOf('email')!==-1)return true;
+    var nm=((el.name||'')+' '+(el.id||'')+' '+(el.placeholder||'')+' '+(el.getAttribute&&el.getAttribute('aria-label')||'')).toLowerCase();
+    if(/user|email|e-mail|login|ident|account|phone|nim|npm|nip/.test(nm))return true;
+    return (t==='text'||t==='tel')&&!!(el.form&&el.form.querySelector('input[type="password"]'));
+  }}
+  var active=document.activeElement;
+  var scope=(active&&active.form)||document;
+  var userEl=(active&&isUserField(active))?active:null;
+  var pwEl=(active&&active.tagName==='INPUT'&&(active.type||'').toLowerCase()==='password'&&isVisible(active))?active:null;
+  var inputs=scope.querySelectorAll('input');
+  for(var i=0;i<inputs.length;i++){{
+    var el=inputs[i];
+    if(!pwEl&&(el.type||'').toLowerCase()==='password'&&isVisible(el))pwEl=el;
+    if(!userEl&&isUserField(el))userEl=el;
+  }}
+  if(userEl&&u)setVal(userEl,u);
+  if(pwEl&&p)setVal(pwEl,p);
+}})({u_json},{p_json});"#
+    )
+}
+
 const PASSWORD_CAPTURE_JS: &str = r#"(function(){
 if(window.__ixoPwHooked)return;
 window.__ixoPwHooked=true;
@@ -785,12 +853,50 @@ function saveUser(v){
 function isUserInput(el){
   if(!el||el.tagName!=='INPUT')return false;
   var t=(el.type||'text').toLowerCase();
-  if(t==='password'||t==='hidden'||t==='checkbox'||t==='radio'||t==='submit'||t==='button'||t==='search')return false;
+  if(t==='password'||t==='hidden'||t==='checkbox'||t==='radio'||t==='submit'||t==='button'||t==='search'||t==='file'||t==='number'||t==='date')return false;
   if(t==='email')return true;
   var ac=(el.autocomplete||'').toLowerCase();
   if(ac.indexOf('username')!==-1||ac.indexOf('email')!==-1)return true;
-  var nm=((el.name||'')+' '+(el.id||'')).toLowerCase();
-  return /user|email|login|ident|account|phone/.test(nm);
+  var nm=((el.name||'')+' '+(el.id||'')+' '+(el.placeholder||'')+' '+(el.getAttribute&&el.getAttribute('aria-label')||'')).toLowerCase();
+  if(/user|email|e-mail|login|ident|account|phone|nim|npm|nip/.test(nm))return true;
+  if((t==='text'||t==='tel')&&el.form&&el.form.querySelector('input[type="password"]'))return true;
+  return false;
+}
+var activeField=null;
+var blurTimer=null;
+function emitLog(msg){
+  var logFn=window.__ixoLog||(typeof console!=='undefined'&&console.log&&console.log.bind(console));
+  if(logFn){try{logFn(msg);}catch(_){}}
+}
+function emitFocus(el){
+  if(window!==window.top)return;
+  if(!el||el.tagName!=='INPUT'||el.disabled||el.readOnly)return;
+  var t=(el.type||'text').toLowerCase();
+  var isPw=(t==='password');
+  if(!isPw&&!isUserInput(el))return;
+  var origin=location.origin||'';
+  if(!origin||origin==='null')return;
+  var r=el.getBoundingClientRect();
+  if(!r||r.width<10||r.height<8)return;
+  if(blurTimer){clearTimeout(blurTimer);blurTimer=null;}
+  activeField=el;
+  emitLog('__IXO_PW_FOCUS__:'+JSON.stringify({
+    origin:origin,
+    is_password:isPw,
+    x:Math.round(r.left),
+    y:Math.round(r.top),
+    width:Math.round(r.width),
+    height:Math.round(r.height),
+    query:isPw?'':(el.value||'').trim().slice(0,64)
+  }));
+}
+function scheduleBlur(){
+  if(blurTimer)clearTimeout(blurTimer);
+  blurTimer=setTimeout(function(){
+    blurTimer=null;
+    activeField=null;
+    emitLog('__IXO_PW_BLUR__');
+  },220);
 }
 function findUsername(scope){
   var root=scope||document;
@@ -836,9 +942,21 @@ function onInput(e){
   }else if(isUserInput(el)&&el.value&&el.value.trim()){
     saveUser(el.value.trim());
   }
+  if(el===activeField)emitFocus(el);
 }
 document.addEventListener('input',onInput,true);
 document.addEventListener('change',onInput,true);
+document.addEventListener('focusin',function(e){emitFocus(e&&e.target);},true);
+document.addEventListener('click',function(e){
+  if(e&&e.target&&e.target.tagName==='INPUT')emitFocus(e.target);
+},true);
+document.addEventListener('focusout',function(e){
+  if(activeField&&e&&e.target===activeField)scheduleBlur();
+},true);
+window.addEventListener('scroll',function(){if(activeField)scheduleBlur();},true);
+if(document.activeElement&&document.activeElement.tagName==='INPUT'){
+  emitFocus(document.activeElement);
+}
 document.addEventListener('submit',function(e){
   emitCred(e&&e.target&&e.target.querySelectorAll?e.target:document);
 },true);
@@ -1330,7 +1448,7 @@ fn current_time_hhmm() -> String {
 }
 
 /// Verified, non-redundant Chromium `--disable-features` shared across all platforms.
-const BASE_DISABLED_FEATURES: &str = "BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations,FedCm,LiveCaption,LiveCaptionMultiLanguage,GlobalMediaControls,LensOverlay,TabOrganization,HistoryEmbeddings,ReadingList,ShoppingList,BrowsingTopics,Fledge,InterestGroupStorage,AttributionReportingCrossAppWeb,ConversionMeasurement,SharedStorageAPI,PrivateAggregationApi,PrivacySandboxAdsAPIsOverride,FencedFrames,SpeculationRulesPrefetchFuture,SpeculationRulesPointerHoverHeuristics,PreloadingHeuristicsMLModel";
+const BASE_DISABLED_FEATURES: &str = "BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,Prerender2,PreloadMediaEngagementData,Translate,TranslateUI,AutofillServerCommunication,InterestFeedContentSuggestions,HeavyAdPrivacyMitigations,FedCm,LiveCaption,LiveCaptionMultiLanguage,GlobalMediaControls,LensOverlay,TabOrganization,HistoryEmbeddings,ReadingList,ShoppingList,BrowsingTopics,Fledge,InterestGroupStorage,AttributionReportingCrossAppWeb,ConversionMeasurement,SharedStorageAPI,PrivateAggregationApi,PrivacySandboxAdsAPIsOverride,FencedFrames,SpeculationRulesPrefetchFuture,SpeculationRulesPointerHoverHeuristics,PreloadingHeuristicsMLModel,kFileChooserMinWindowSize,FileChooserMinWindowSize";
 
 #[cfg(target_os = "linux")]
 fn linux_vaapi_opt_in() -> bool {
@@ -3326,10 +3444,18 @@ pub fn clear_site_cookies(url: &str) {
     if let Some(mgr) = cef::cookie_manager_get_global_manager(None) {
         let cef_url = CefString::from(url);
         let _ = mgr.delete_cookies(Some(&cef_url), None, None);
+        if let Some(host) = crate::filter::extract_host_lower(url) {
+            let base = cdp_mem::registrable_domain(&host);
+            if !base.is_empty() && base != host {
+                let base_url = format!("https://{base}/");
+                let _ = mgr.delete_cookies(Some(&CefString::from(base_url.as_str())), None, None);
+            }
+        }
         let _ = mgr.flush_store(None);
     }
-    if let Err(e) = cdp_mem::clear_origin_site_data(cdp_port(), url) {
-        eprintln!("[ixo][storage] clearDataForOrigin failed for {url}: {e}");
+    match cdp_mem::clear_origin_site_data(cdp_port(), url) {
+        Ok(n) => eprintln!("[ixo][storage] Cleared site data for {url} ({n} cookies removed)"),
+        Err(e) => eprintln!("[ixo][storage] clearDataForOrigin failed for {url}: {e}"),
     }
 }
 
@@ -3674,6 +3800,14 @@ wrap_display_handler! {
             }
         }
 
+        fn on_status_message(&self, _browser: Option<&mut Browser>, value: Option<&CefString>) {
+            let text = value.map(|v| v.to_string()).unwrap_or_default();
+            let _ = self.tx.send(EngineEvent::StatusMessage {
+                tab_id: self.tab_id,
+                text,
+            });
+        }
+
         fn on_address_change(
             &self,
             _browser: Option<&mut Browser>,
@@ -3918,6 +4052,40 @@ wrap_display_handler! {
                         });
                     }
                 }
+                return 1;
+            }
+            if let Some(focus_payload) = text.strip_prefix("__IXO_PW_FOCUS__:") {
+                #[derive(serde::Deserialize)]
+                struct PwFocus {
+                    origin: String,
+                    is_password: bool,
+                    x: f32,
+                    y: f32,
+                    width: f32,
+                    height: f32,
+                    #[serde(default)]
+                    query: String,
+                }
+                if let Ok(f) = serde_json::from_str::<PwFocus>(focus_payload) {
+                    if !f.origin.is_empty() && f.width >= 10.0 && f.height >= 8.0 {
+                        let _ = self.tx.send(EngineEvent::PasswordFieldFocused {
+                            tab_id: self.tab_id,
+                            origin: f.origin,
+                            is_password: f.is_password,
+                            x: f.x,
+                            y: f.y,
+                            width: f.width,
+                            height: f.height,
+                            query: f.query,
+                        });
+                    }
+                }
+                return 1;
+            }
+            if text == "__IXO_PW_BLUR__" {
+                let _ = self.tx.send(EngineEvent::PasswordFieldBlurred {
+                    tab_id: self.tab_id,
+                });
                 return 1;
             }
             0
@@ -4676,6 +4844,22 @@ wrap_render_handler! {
     }
 
     impl RenderHandler {
+        fn root_screen_rect(
+            &self,
+            _browser: Option<&mut Browser>,
+            rect: Option<&mut Rect>,
+        ) -> c_int {
+            if let Some(r) = rect {
+                let (w, h) = self.size_slot.lock().map(|g| *g).unwrap_or((1280, 800));
+                r.x = 0;
+                r.y = 0;
+                r.width = w.max(400);
+                r.height = h.max(300);
+                return 1;
+            }
+            0
+        }
+
         fn view_rect(&self, _browser: Option<&mut Browser>, rect: Option<&mut Rect>) {
             if let Some(r) = rect {
                 let (w, h) = self.size_slot.lock().map(|g| *g).unwrap_or((1024, 768));
@@ -6536,12 +6720,15 @@ wrap_dialog_handler! {
                     dialog = dialog.add_filter("Supported files", &extensions);
                     dialog = dialog.add_filter("All files", &["*"]);
                 }
-                let picked: Vec<std::path::PathBuf> = match mode_raw {
-                    M::FILE_DIALOG_OPEN_MULTIPLE => dialog.pick_files().unwrap_or_default(),
-                    M::FILE_DIALOG_OPEN_FOLDER => dialog.pick_folder().into_iter().collect(),
-                    M::FILE_DIALOG_SAVE => dialog.save_file().into_iter().collect(),
-                    _ => dialog.pick_file().into_iter().collect(),
-                };
+                let picked: Vec<std::path::PathBuf> = std::panic::catch_unwind(
+                    std::panic::AssertUnwindSafe(move || match mode_raw {
+                        M::FILE_DIALOG_OPEN_MULTIPLE => dialog.pick_files().unwrap_or_default(),
+                        M::FILE_DIALOG_OPEN_FOLDER => dialog.pick_folder().into_iter().collect(),
+                        M::FILE_DIALOG_SAVE => dialog.save_file().into_iter().collect(),
+                        _ => dialog.pick_file().into_iter().collect(),
+                    }),
+                )
+                .unwrap_or_default();
                 if debug_media_enabled() {
                     eprintln!("[ixo][dialog] picked {} path(s)", picked.len());
                 }
@@ -7344,6 +7531,12 @@ impl CefTabHandle {
         let mut window_info = WindowInfo::default().set_as_windowless(std::ptr::null_mut());
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         let mut window_info = WindowInfo::default().set_as_windowless(0);
+        window_info.bounds = Rect {
+            x: 0,
+            y: 0,
+            width: init_w.max(400),
+            height: init_h.max(300),
+        };
         if is_zero_copy_gpu_enabled() {
             window_info.shared_texture_enabled = 1;
         }
@@ -8299,7 +8492,7 @@ mod popup_tests {
     }
 
     #[test]
-    fn youtube_stealth_script_masks_native_tostring_and_strips_enforcement() {
+    fn youtube_stealth_script_masks_native_tostring_and_preserves_tracking_param_integrity() {
         let js = include_str!("youtube_ads.js");
         assert!(js.contains("[native code]"));
         assert!(js.contains("google_ad_status"));
@@ -8307,12 +8500,26 @@ mod popup_tests {
         assert!(js.contains("enforcementMessageViewModel"));
         assert!(js.contains("ytd-enforcement-message-view-model"));
         assert!(js.contains("__ixoYtStealth"));
-        // Regression guard: named function expressions must call `origJsonParse` /
-        // `origResponseJson`, never shadow themselves into infinite recursion.
-        assert!(js.contains("origJsonParse.apply"));
+        // Regression guard: never strip `bkaEnforcementMessageViewModel` /
+        // `enforcementMessageViewModel` from `playerResponse.auxiliaryUi.messageRenderers`,
+        // which fails YouTube's `trackingParam` checksum and triggers error `282054944`.
+        assert!(!js.contains("delete msgRenderers.bkaEnforcementMessageViewModel"));
+        assert!(!js.contains("delete msgRenderers.enforcementMessageViewModel"));
+        assert!(!js.contains("delete obj.bkaEnforcementMessageViewModel"));
+        // Regression guard: never wrap `JSON.parse` globally (caught by YouTube's `yCX()`
+        // honeypot) and guard `Response.prototype.json` by `isRealYoutubeUrl` (avoiding
+        // `fUS()` `data:` URI honeypots) without self-shadowing recursion.
+        assert!(!js.contains("JSON.parse ="));
+        assert!(js.contains("isRealYoutubeUrl"));
         assert!(js.contains("origResponseJson.apply"));
-        assert!(!js.contains("prune(parse.apply("));
         assert!(!js.contains("return json.apply("));
+
+        let fill = build_password_autofill_js("muh.caesar", "p@ss\"'\\123");
+        assert!(fill.contains("HTMLInputElement.prototype"));
+        assert!(fill.contains("\"muh.caesar\""));
+        assert!(fill.contains("\"p@ss\\\"'\\\\123\""));
+        assert!(PASSWORD_CAPTURE_JS.contains("__IXO_PW_FOCUS__:"));
+        assert!(PASSWORD_CAPTURE_JS.contains("__IXO_PW_BLUR__"));
     }
 
     #[test]
@@ -8526,5 +8733,15 @@ mod popup_tests {
                 .and_then(|v| v.as_str()),
             Some("p1")
         );
+
+        assert_eq!(cdp_mem::registrable_domain("www.youtube.com"), "youtube.com");
+        assert_eq!(cdp_mem::registrable_domain("music.youtube.com"), "youtube.com");
+        assert_eq!(cdp_mem::registrable_domain("berdampak.widyatama.ac.id"), "widyatama.ac.id");
+        assert_eq!(cdp_mem::registrable_domain("localhost"), "localhost");
+        assert!(cdp_mem::cookie_matches_base_domain(".youtube.com", "youtube.com"));
+        assert!(cdp_mem::cookie_matches_base_domain("www.youtube.com", "youtube.com"));
+        assert!(cdp_mem::cookie_matches_base_domain("youtube.com", "youtube.com"));
+        assert!(!cdp_mem::cookie_matches_base_domain(".google.com", "youtube.com"));
+        assert!(!cdp_mem::cookie_matches_base_domain("notyoutube.com", "youtube.com"));
     }
 }

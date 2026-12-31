@@ -7,6 +7,29 @@ same pull request that changes the version in `Cargo.toml`.
 Versions follow `major.minor.patch`: new features raise the minor number, fixes only raise the
 patch number.
 
+## [1.8.18] - 2026-12-31
+
+Fixes **YouTube `282054944` playback error** (logged-in + Shield ON across all OSes),
+**dead F12 DevTools** on the shared CDP pipe, **web `<input type="file">` picker suppression**
+in Chromium 158 OSR, and **complete domain/partitioned cookie clearing** — while adding
+**Password Vault autofill suggestions** and the **bottom-left link hover URL bubble**.
+
+### New Features
+
+- **Password Vault Autofill Suggestions:** Focusing a username, email, or password input on a site with saved credentials now shows a native floating dropdown anchored under the field (`PasswordStore::matching_for_url()` supports exact origin, `www.` equivalents, and legacy scheme-less entries while blocking HTTPS-to-HTTP leaks, and respects `autofill_passwords`, private mode, and primary-password vault lock). Clicking fills the form via the native `HTMLInputElement.prototype.value` setter so React, Vue, Google, and standard HTML login forms accept the value.
+- **Bottom-Left Link Hover URL Preview:** Wired `IxoDisplayHandler::on_status_message` to render a clean destination URL status bubble at the bottom-left of the web viewport (auto-flipping to bottom-right when the cursor approaches the bottom-left corner).
+
+### Bug Fixes
+
+- **YouTube `282054944` & Anti-Adblock Honeypot Fix:** Stopped `youtube_ads.js` from deleting `bkaEnforcementMessageViewModel` / `enforcementMessageViewModel` (and `adBreakHeartbeatParams`/`adBreakParams`) from `ytInitialPlayerResponse` so YouTube's `trackingParam` integrity check (`Vn0`) passes while ad-stripping (`adPlacements`, `playerAds`, `adSlots`) and DOM popup dismissal remain active. Removed global `JSON.parse` wrapping and gated `Response.prototype.json` / XHR response pruning to `https://*.youtube.com/` URLs (`isRealYoutubeUrl`) to evade `yCX()`/`fUS()` honeypots, and added `200 OK` stealth surrogates for `google.*/pagead/*` beacons on YouTube.
+- **F12 DevTools & Shared CDP Pipe Fix:** Ignored non-`service_worker` `Target.attachedToTarget` events in `SwInterceptorState` so it no longer detaches F12 DevTools or page CDP sessions (`Session with given id not found`). Added `AttachGuard` suppression and synchronous child-session registration in `cdp_pipe`, plus `wv.set_hidden(false)` when reusing `devtools_webview` across tabs.
+- **Web File Picker Suppression Fix:** Disabled Chromium 158's CEF-OSR false-positive `kFileChooserMinWindowSize,FileChooserMinWindowSize` check, implemented `IxoRenderHandler::root_screen_rect()` with `window_info.bounds` (`>= 400x300`), and wrapped `rfd` calls in `catch_unwind` so WhatsApp attachments, GitHub avatar uploads, and other `<input type="file">` dialogs open reliably.
+- **Complete Domain & Partitioned Cookie Clearing:** Upgraded `clear_origin_site_data()` and `clear_site_cookies()` to clear both `origin` and `registrable_domain`, enumerate cookies via `Storage.getCookies`, and delete every matching domain and CHIPS partitioned cookie via `Network.deleteCookies` (preserving `partitionKey`) plus `CookieManager::delete_cookies`.
+
+### Contributors
+
+- [@ryhndastra](https://github.com/ryhndastra)
+
 ## [1.8.17] - 2026-12-30
 
 Fixes **`Clear cookies & site data`** silently failing in `v1.8.16` by dispatching

@@ -2319,6 +2319,45 @@ impl IxoApp {
                 self.password_offer_reveal = !self.password_offer_reveal;
                 Task::none()
             }
+            Message::FillSavedPassword(entry_id) => {
+                let popup = self.pw_autofill_popup.take();
+                let vault_locked = !self.config.privacy.primary_password_hash.is_empty()
+                    && !self.vault_unlocked;
+                if !vault_locked && !crate::storage::is_private_mode() {
+                    if let Some(tab) = self.tabs.active_tab() {
+                        let tab_matches = popup
+                            .as_ref()
+                            .map(|p| p.tab_id == tab.id)
+                            .unwrap_or(true);
+                        if tab_matches {
+                            let cur_url = tab
+                                .webview
+                                .as_ref()
+                                .and_then(|w| w.current_url())
+                                .unwrap_or_else(|| tab.url.clone());
+                            if let Some(entry) = self
+                                .passwords
+                                .matching_for_url(&cur_url)
+                                .into_iter()
+                                .find(|e| e.id == entry_id)
+                            {
+                                let js = crate::engine::build_password_autofill_js(
+                                    &entry.username,
+                                    &entry.password,
+                                );
+                                if let Some(ref wv) = tab.webview {
+                                    wv.execute_js(&js);
+                                }
+                            }
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::DismissPasswordAutofill => {
+                self.pw_autofill_popup = None;
+                Task::none()
+            }
             Message::ConfirmExternalProtocol => {
                 if let Some(req) = self.pending_external_protocol.take() {
                     if self.external_proto_always_allow {

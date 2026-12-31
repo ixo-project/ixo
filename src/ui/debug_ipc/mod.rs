@@ -28,6 +28,8 @@ pub enum DebugCommand {
     Resize { width: f32, height: f32 },
     Focus,
     CloseOverlays,
+    ToggleDevTools,
+    ClearActiveSiteCookies,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -125,6 +127,8 @@ enum RawCommand {
     },
     Focus,
     CloseOverlays,
+    ToggleDevTools,
+    ClearActiveSiteCookies,
 }
 
 pub fn parse_command(line: &str) -> Result<DebugCommand, String> {
@@ -168,6 +172,8 @@ pub fn parse_command(line: &str) -> Result<DebugCommand, String> {
         }
         RawCommand::Focus => DebugCommand::Focus,
         RawCommand::CloseOverlays => DebugCommand::CloseOverlays,
+        RawCommand::ToggleDevTools => DebugCommand::ToggleDevTools,
+        RawCommand::ClearActiveSiteCookies => DebugCommand::ClearActiveSiteCookies,
     };
     Ok(cmd)
 }

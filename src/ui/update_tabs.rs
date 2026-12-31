@@ -403,9 +403,11 @@ impl IxoApp {
                         };
                         if pressed {
                             self.mouse_buttons_mask |= bit;
+                            self.url_focused = false;
                             self.devtools_focused = true;
                             self.viewport_focused = false;
                             self.split_focused = false;
+                            self.web_panel_focused = false;
                         } else {
                             self.mouse_buttons_mask &= !bit;
                         }
@@ -605,6 +607,8 @@ impl IxoApp {
                 self.engine_picker_open = false;
                 self.bookmark_popover_open = false;
                 self.pwa_popover_open = false;
+                self.pw_autofill_popup = None;
+                self.hover_status_url.clear();
                 if self.pwa_auto_prompt.as_ref().is_some_and(|p| p.tab_id != id) {
                     self.pwa_auto_prompt = None;
                 }
@@ -1195,6 +1199,8 @@ impl IxoApp {
                 self.translate_open = false;
                 self.bookmark_popover_open = false;
                 self.pwa_popover_open = false;
+                self.pw_autofill_popup = None;
+                self.hover_status_url.clear();
                 self.pwa_auto_prompt = None;
                 if self.downloads_popover_open {
                     self.dl_pop_anim = Some((Instant::now(), false));
@@ -1355,6 +1361,11 @@ impl IxoApp {
                         }
                     }
                     ViewportInput::MouseMove { x, y, leave } => {
+                        if leave {
+                            self.hover_status_url.clear();
+                        } else {
+                            self.hover_viewport_pos = (x as f32, y as f32);
+                        }
                         if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
                             wv.send_mouse_move(x, y, mods, leave);
                         }
@@ -1379,8 +1390,11 @@ impl IxoApp {
                             self.engine_picker_open = false;
                             self.bookmark_popover_open = false;
                 self.pwa_popover_open = false;
+                self.pw_autofill_popup = None;
+                self.hover_status_url.clear();
                             self.chrome_ctx_menu = None;
                             self.viewport_focused = true;
+                            self.devtools_focused = false;
                             self.split_focused = false;
                             self.web_panel_focused = false;
                         } else {

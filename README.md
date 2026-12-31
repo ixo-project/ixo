@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> <code>v1.8.17</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
+  <strong>Status:</strong> <code>v1.8.18</code> (Stable) · Linux · Windows · macOS · <a href="LICENSE">MIT License</a> · <a href="docs/media/ixo-launch-film.mp4">Watch the launch film (41 s, 1080p60)</a>
 </p>
 
 <p align="center">
@@ -29,12 +29,19 @@
 
 ---
 
-## What's New in v1.8.17
+## What's New in v1.8.18
 
-- **Fixed One-Click `Clear cookies & site data`:** Routed CDP `Storage.clearDataForOrigin` onto a matched `page` session (fixing the silent browser-root-target failure in `v1.8.16`), added `storage_buckets`, logged any errors, and triggered `reload_ignore_cache()` so stuck YouTube/SPA `IndexedDB` and `Service Worker` data are genuinely cleared in one click.
+- **Fixed YouTube `282054944` Playback Error (All OSes):** Preserved YouTube's `trackingParam`-checked response fields while keeping ad stripping active, evaded `yCX()`/`fUS()` honeypots, and added `200 OK` stealth surrogates for `google.*/pagead/*` beacons on YouTube.
+- **Fixed Dead F12 DevTools:** Prevented the Service Worker notification interceptor from detaching DevTools/page CDP sessions on the shared `--remote-debugging-pipe` and added synchronous child-session routing.
+- **Fixed Web File Pickers:** Disabled Chromium 158's CEF-OSR false-positive `kFileChooserMinWindowSize` suppression and implemented `root_screen_rect()` so WhatsApp attachments, GitHub avatar uploads, and `<input type="file">` dialogs open again.
+- **Password Vault Autofill Suggestions:** Focusing a login field now opens a native dropdown of matching saved logins (exact origin, `www.` equivalents, legacy entries, HTTPS-only guard).
+- **Bottom-Left Link Hover URL Preview:** Hovering links now shows the destination URL in the bottom-left corner (auto-flipping bottom-right when covered by the cursor).
+- **Complete Partitioned Cookie Clearing:** `Clear cookies & site data` now wipes domain and CHIPS partitioned cookies alongside origin storage.
 
 <details>
-<summary>Previous releases (v1.8.16 – v1.3.5)</summary>
+<summary>Previous releases (v1.8.17 – v1.3.5)</summary>
+
+- **v1.8.17:** Routed CDP `Storage.clearDataForOrigin` onto a matched `page` session, added `storage_buckets`, logged any errors, and triggered `reload_ignore_cache()`.
 
 - **v1.8.16:** Initial full per-origin `Clear cookies & site data` via CDP `Storage.clearDataForOrigin`.
 

@@ -269,6 +269,11 @@ pub fn youtube_stealth_surrogate(
     let is_googlesynd = host_matches_suffix(&req_host, "googlesyndication.com");
     let is_googleads = host_matches_suffix(&req_host, "googleadservices.com")
         || host_matches_suffix(&req_host, "adservice.google.com");
+    let is_google_pagead = path_q.starts_with("/pagead/")
+        && (req_host == "google.com"
+            || req_host.ends_with(".google.com")
+            || req_host.starts_with("www.google.")
+            || req_host.starts_with("google."));
 
     if is_doubleclick && path_q.contains("/instream/ad_status.js") {
         return Some(StealthSurrogate {
@@ -288,7 +293,7 @@ pub fn youtube_stealth_surrogate(
             body: SURROGATE_EMPTY_JSON,
         });
     }
-    if is_doubleclick || is_googlesynd || is_googleads {
+    if is_doubleclick || is_googlesynd || is_googleads || is_google_pagead {
         return match resource_type {
             "script" => Some(StealthSurrogate {
                 mime: "application/javascript",
@@ -1105,6 +1110,8 @@ mod tests {
             "https://www.youtube.com/ptracking?video_id=abc",
             "https://www.youtube.com/get_midroll_info?v=abc",
             "https://www.youtube.com/pcs/activeview?x=1",
+            "https://www.google.com/pagead/lvz?evtid=abc",
+            "https://www.google.co.id/pagead/lvz?evtid=abc",
         ] {
             assert!(
                 youtube_stealth_surrogate(url, yt, "xmlhttprequest").is_some(),

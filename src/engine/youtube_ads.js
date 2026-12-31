@@ -67,8 +67,6 @@
     'adPlacements',
     'playerAds',
     'adSlots',
-    'adBreakHeartbeatParams',
-    'adBreakParams',
     'adBlockEnforcement',
   ];
   const adRendererRe =
@@ -94,30 +92,12 @@
     return false;
   };
 
-  const stripEnforcement = (obj) => {
-    if (!obj || typeof obj !== 'object') return;
-    const msgRenderers = obj.auxiliaryUi && obj.auxiliaryUi.messageRenderers;
-    if (msgRenderers && typeof msgRenderers === 'object') {
-      if ('bkaEnforcementMessageViewModel' in msgRenderers) {
-        delete msgRenderers.bkaEnforcementMessageViewModel;
-      }
-      if ('enforcementMessageViewModel' in msgRenderers) {
-        delete msgRenderers.enforcementMessageViewModel;
-      }
-    }
-    if ('bkaEnforcementMessageViewModel' in obj) delete obj.bkaEnforcementMessageViewModel;
-    if ('enforcementMessageViewModel' in obj) delete obj.enforcementMessageViewModel;
-    const errScreen =
-      obj.playabilityStatus &&
-      obj.playabilityStatus.errorScreen &&
-      obj.playabilityStatus.errorScreen.playerErrorMessageRenderer;
-    if (errScreen && typeof errScreen === 'object') {
-      if (errScreen.bkaEnforcementMessageViewModel || errScreen.enforcementMessageViewModel) {
-        delete errScreen.bkaEnforcementMessageViewModel;
-        delete errScreen.enforcementMessageViewModel;
-      }
-    }
-  };
+  // Note: NEVER delete `auxiliaryUi.messageRenderers.bkaEnforcementMessageViewModel` or
+  // `enforcementMessageViewModel` from `playerResponse` — YouTube validates those paths
+  // against `responseContext.mainAppWebResponseContext.trackingParam` (`Vn0`) and replaces
+  // `playabilityStatus` with `"Something went wrong. Please try again later. 282054944"`
+  // if they are stripped. Popup/dialog enforcement is handled via `isEnforcementAction` and
+  // the DOM `dismissEnforcementOverlay` observer without tripping `trackingParam` integrity.
 
   const isAdRichItem = (item) =>
     Boolean(item && item.richItemRenderer && hasAdRendererKey(item.richItemRenderer.content));
@@ -270,7 +250,6 @@
       for (const key of adKeys) {
         if (key in obj) delete obj[key];
       }
-      stripEnforcement(obj);
       if (obj.playerResponse && typeof obj.playerResponse === 'object') {
         prune(obj.playerResponse);
       }
@@ -313,16 +292,15 @@
     return obj;
   };
 
-  const origJsonParse = JSON.parse;
-  const wrappedParse = function parse(...args) {
-    return prune(origJsonParse.apply(this, args));
-  };
-  registerNativeMask(wrappedParse, origJsonParse, 'parse');
-  JSON.parse = wrappedParse;
+  // Only prune real YouTube network responses — never touch `JSON.parse` globally or
+  // `data:` URI `fetch()` honeypots used by YouTube's `yCX()` / `fUS()` detectors.
+  const isRealYoutubeUrl = (url) =>
+    typeof url === 'string' && /^https:\/\/([^/]+\.)?youtube\.com\//i.test(url);
 
   const origResponseJson = Response.prototype.json;
   const wrappedJson = function json(...args) {
-    return origResponseJson.apply(this, args).then(prune);
+    const p = origResponseJson.apply(this, args);
+    return isRealYoutubeUrl(this && this.url) ? p.then(prune) : p;
   };
   registerNativeMask(wrappedJson, origResponseJson, 'json');
   Response.prototype.json = wrappedJson;
@@ -334,7 +312,13 @@
       const origGet = desc.get;
       const wrappedGet = function () {
         const val = origGet.call(this);
-        if (this.responseType === 'json' && val && typeof val === 'object' && !seen.has(val)) {
+        if (
+          this.responseType === 'json' &&
+          isRealYoutubeUrl(this.responseURL) &&
+          val &&
+          typeof val === 'object' &&
+          !seen.has(val)
+        ) {
           seen.add(val);
           prune(val);
         }

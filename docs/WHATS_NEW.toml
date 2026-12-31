@@ -2,12 +2,28 @@
 # Edit this file before cutting any new release tag (v1.x.x).
 # Compiled directly into the binary (0 network requests, 0 MB extra RAM).
 
-tagline = "Fixes one-click 'Clear cookies & site data' so stale YouTube IndexedDB and Service Worker data are actually wiped."
+tagline = "Fixes YouTube 282054944 playback error, F12 DevTools, web file pickers, and adds Password Vault autofill suggestions plus bottom-left link hover URLs."
 
 [[new]]
-title = "Hard-Reload After Site Data Reset"
-summary = "Clicking 'Clear cookies & site data' now also clears storage buckets and reloads the page ignoring cache so changes take effect immediately."
+title = "Password Vault Autofill Suggestions"
+summary = "Focusing a login field on any site with saved credentials now shows a native dropdown beneath the input to autofill username and password in one click (matching exact origin, www. equivalents, and legacy entries while keeping HTTPS-only protection)."
+
+[[new]]
+title = "Bottom-Left Link Hover URL Preview"
+summary = "Hovering over links or image links now displays the destination URL in a clean bottom-left status bubble that auto-flips to the bottom-right when your cursor is near the corner."
 
 [[fixes]]
-title = "Page-Session Storage.clearDataForOrigin Fix"
-summary = "Fixed v1.8.16 calling Storage.clearDataForOrigin on the browser root target instead of a page CDP session, ensuring stale IndexedDB/Local Storage/Service Worker errors (like YouTube 282054944) are genuinely wiped in one click."
+title = "YouTube 282054944 & Anti-Adblock Honeypot Fix"
+summary = "Stopped stripping trackingParam-verified fields from YouTube player responses, removed global JSON.parse wrapping, and added stealth surrogates for google.*/pagead/* beacons so logged-in YouTube playback stays error-free with Shield ON and zero ads."
+
+[[fixes]]
+title = "F12 DevTools & Shared CDP Pipe Fix"
+summary = "Stopped the Service Worker notification interceptor from detaching DevTools and page CDP sessions, fixing Console, Network reload, Application storage clearing, and preventing dropped subframe events."
+
+[[fixes]]
+title = "Web File Picker Suppression Fix"
+summary = "Disabled Chromium 158's CEF-OSR false-positive kFileChooserMinWindowSize check and implemented root_screen_rect() so file upload dialogs (WhatsApp attachments, GitHub avatar upload, etc.) open reliably again."
+
+[[fixes]]
+title = "Complete Domain & Partitioned Cookie Clearing"
+summary = "Clear cookies & site data now clears both the origin and registrable domain and removes matching domain and CHIPS partitioned cookies via Network.deleteCookies."

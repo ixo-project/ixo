@@ -136,6 +136,18 @@ pub(super) struct PendingPasswordOffer {
 }
 
 #[derive(Debug, Clone)]
+pub(super) struct PasswordAutofillPopup {
+    pub(super) tab_id: u64,
+    pub(super) origin: String,
+    pub(super) is_password: bool,
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) width: f32,
+    pub(super) height: f32,
+    pub(super) query: String,
+}
+
+#[derive(Debug, Clone)]
 pub(super) struct PendingDangerousSite {
     pub(super) tab_id: u64,
     pub(super) url: String,
@@ -489,6 +501,8 @@ pub enum Message {
     PasswordOfferUsernameChanged(String),
     PasswordOfferPasswordChanged(String),
     PasswordOfferToggleReveal,
+    FillSavedPassword(u64),
+    DismissPasswordAutofill,
     ConfirmExternalProtocol,
     DangerousSiteGoBack,
     DangerousSiteVisitAnyway,
@@ -1006,6 +1020,9 @@ pub struct IxoApp {
     pub(super) web_ctx_menu: Option<WebContextMenuState>,
     pub(super) pending_password_offer: Option<PendingPasswordOffer>,
     pub(super) password_offer_reveal: bool,
+    pub(super) pw_autofill_popup: Option<PasswordAutofillPopup>,
+    pub(super) hover_status_url: String,
+    pub(super) hover_viewport_pos: (f32, f32),
     pub(super) pending_external_protocol: Option<PendingExternalProtocol>,
     pub(super) pending_dangerous_site: Option<PendingDangerousSite>,
     pub(super) download_scans: HashMap<u64, crate::browser::download_scan::ScanResult>,
@@ -2583,6 +2600,9 @@ impl IxoApp {
             web_ctx_menu: None,
             pending_password_offer: None,
             password_offer_reveal: false,
+            pw_autofill_popup: None,
+            hover_status_url: String::new(),
+            hover_viewport_pos: (0.0, 0.0),
             pending_external_protocol: None,
             pending_dangerous_site: None,
             download_scans: HashMap::new(),
@@ -5528,6 +5548,7 @@ impl IxoApp {
             if self.devtools_open {
                 if let Some(dt_url) = maybe_dt {
                     if let Some(ref wv) = self.devtools_webview {
+                        wv.set_hidden(false);
                         wv.load_url(&dt_url);
                         wv.resize(self.devtools_size.0, self.devtools_size.1);
                     } else if let Ok(wv) = CefTabHandle::create(
@@ -5729,6 +5750,12 @@ impl IxoApp {
                     }
                 }
                 EngineEvent::UrlChanged { tab_id, url } => {
+                    if self.tabs.active_tab_id == Some(tab_id) {
+                        self.hover_status_url.clear();
+                    }
+                    if self.pw_autofill_popup.as_ref().is_some_and(|p| p.tab_id == tab_id) {
+                        self.pw_autofill_popup = None;
+                    }
                     if let Some(ref mut g) = self.glance {
                         if g.tab_id == tab_id {
                             g.url = url.clone();
@@ -6176,6 +6203,56 @@ impl IxoApp {
                             username,
                             password,
                         });
+                    }
+                }
+                EngineEvent::PasswordFieldFocused {
+                    tab_id,
+                    origin,
+                    is_password,
+                    x,
+                    y,
+                    width,
+                    height,
+                    query,
+                } => {
+                    let vault_locked = !self.config.privacy.primary_password_hash.is_empty()
+                        && !self.vault_unlocked;
+                    if self.tabs.active_tab_id == Some(tab_id)
+                        && self.config.privacy.autofill_passwords
+                        && !crate::storage::is_private_mode()
+                        && !vault_locked
+                        && !self.passwords.matching_for_url(&origin).is_empty()
+                    {
+                        self.pw_autofill_popup = Some(PasswordAutofillPopup {
+                            tab_id,
+                            origin,
+                            is_password,
+                            x,
+                            y,
+                            width,
+                            height,
+                            query,
+                        });
+                    } else if self
+                        .pw_autofill_popup
+                        .as_ref()
+                        .is_some_and(|p| p.tab_id == tab_id)
+                    {
+                        self.pw_autofill_popup = None;
+                    }
+                }
+                EngineEvent::PasswordFieldBlurred { tab_id } => {
+                    if self
+                        .pw_autofill_popup
+                        .as_ref()
+                        .is_some_and(|p| p.tab_id == tab_id)
+                    {
+                        self.pw_autofill_popup = None;
+                    }
+                }
+                EngineEvent::StatusMessage { tab_id, text } => {
+                    if self.tabs.active_tab_id == Some(tab_id) {
+                        self.hover_status_url = text;
                     }
                 }
                 EngineEvent::ContextMenu {

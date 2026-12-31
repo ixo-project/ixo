@@ -35,6 +35,7 @@ struct Pipe {
     writer: Mutex<File>,
     pending: Mutex<HashMap<u64, mpsc::Sender<Value>>>,
     sessions: Mutex<HashMap<String, mpsc::Sender<Value>>>,
+    attaching_targets: Mutex<HashMap<String, usize>>,
     next_id: AtomicU64,
 }
 
@@ -164,6 +165,7 @@ pub fn start() {
         writer: Mutex::new(writer),
         pending: Mutex::new(HashMap::new()),
         sessions: Mutex::new(HashMap::new()),
+        attaching_targets: Mutex::new(HashMap::new()),
         next_id: AtomicU64::new(1),
     };
     if PIPE.set(pipe).is_err() {
@@ -229,6 +231,56 @@ fn reader_loop(mut reader: File) {
     clear_browser_event_sink();
 }
 
+/// Returns true when a browser-level `Target.attachedToTarget` event corresponds to an
+/// in-flight `Target.attachToTarget` initiated by `cdp_pipe` (DevTools, `with_session`, etc.),
+/// so it must not be forwarded to the Service Worker interceptor's browser event sink.
+fn should_suppress_browser_attach(
+    value: &Value,
+    attaching: &HashMap<String, usize>,
+) -> bool {
+    if value.get("method").and_then(|v| v.as_str()) != Some("Target.attachedToTarget") {
+        return false;
+    }
+    let Some(params) = value.get("params") else {
+        return false;
+    };
+    if params
+        .get("waitingForDebugger")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    params
+        .get("targetInfo")
+        .and_then(|t| t.get("targetId"))
+        .and_then(|v| v.as_str())
+        .is_some_and(|tid| attaching.get(tid).copied().unwrap_or(0) > 0)
+}
+
+/// Synchronously registers any child flat-mode session announced by `Target.attachedToTarget`
+/// into `sessions` before `reader_loop` advances to the next message, preventing early events
+/// on the child session (e.g. DevTools Network/Runtime events after reload) from being dropped.
+fn register_child_session_if_attached(
+    value: &Value,
+    parent_session: &str,
+    tx: &mpsc::Sender<Value>,
+    sessions: &mut HashMap<String, mpsc::Sender<Value>>,
+) {
+    if value.get("method").and_then(|v| v.as_str()) != Some("Target.attachedToTarget") {
+        return;
+    }
+    if let Some(child_sid) = value
+        .get("params")
+        .and_then(|p| p.get("sessionId"))
+        .and_then(|v| v.as_str())
+    {
+        if !child_sid.is_empty() && child_sid != parent_session {
+            sessions.insert(child_sid.to_string(), tx.clone());
+        }
+    }
+}
+
 fn dispatch(value: Value) {
     let Some(pipe) = PIPE.get() else {
         return;
@@ -241,13 +293,23 @@ fn dispatch(value: Value) {
         return;
     }
     if let Some(session) = value.get("sessionId").and_then(|v| v.as_str()) {
-        let tx = pipe
-            .sessions
-            .lock()
-            .ok()
-            .and_then(|s| s.get(session).cloned());
+        let tx = if let Ok(mut s) = pipe.sessions.lock() {
+            if let Some(tx) = s.get(session).cloned() {
+                register_child_session_if_attached(&value, session, &tx, &mut s);
+                Some(tx)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         if let Some(tx) = tx {
             let _ = tx.send(value);
+            return;
+        }
+    }
+    if let Ok(attaching) = pipe.attaching_targets.lock() {
+        if should_suppress_browser_attach(&value, &attaching) {
             return;
         }
     }
@@ -355,23 +417,62 @@ pub fn list_targets(timeout: Duration) -> io::Result<Vec<Value>> {
         .collect())
 }
 
-/// Attaches a flat session to a target, runs `f`, then detaches.
-pub fn with_session<T>(
-    target_id: &str,
-    timeout: Duration,
-    f: impl FnOnce(&str) -> io::Result<T>,
-) -> io::Result<T> {
+struct AttachGuard<'a> {
+    pipe: &'a Pipe,
+    target_id: String,
+}
+
+impl<'a> AttachGuard<'a> {
+    fn new(pipe: &'a Pipe, target_id: &str) -> Self {
+        if let Ok(mut m) = pipe.attaching_targets.lock() {
+            *m.entry(target_id.to_string()).or_insert(0) += 1;
+        }
+        Self {
+            pipe,
+            target_id: target_id.to_string(),
+        }
+    }
+}
+
+impl Drop for AttachGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut m) = self.pipe.attaching_targets.lock() {
+            if let Some(cnt) = m.get_mut(&self.target_id) {
+                if *cnt <= 1 {
+                    m.remove(&self.target_id);
+                } else {
+                    *cnt -= 1;
+                }
+            }
+        }
+    }
+}
+
+fn attach_target_session(target_id: &str, timeout: Duration) -> io::Result<String> {
+    let pipe = PIPE
+        .get()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "CDP pipe not active"))?;
+    let _guard = AttachGuard::new(pipe, target_id);
     let attached = call(
         "Target.attachToTarget",
         json!({ "targetId": target_id, "flatten": true }),
         None,
         timeout,
     )?;
-    let session = attached
+    attached
         .get("sessionId")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?
-        .to_string();
+        .map(str::to_string)
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))
+}
+
+/// Attaches a flat session to a target, runs `f`, then detaches.
+pub fn with_session<T>(
+    target_id: &str,
+    timeout: Duration,
+    f: impl FnOnce(&str) -> io::Result<T>,
+) -> io::Result<T> {
+    let session = attach_target_session(target_id, timeout)?;
     let out = f(&session);
     let _ = call(
         "Target.detachFromTarget",
@@ -392,17 +493,7 @@ pub fn with_session_events<T>(
     let pipe = PIPE
         .get()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "CDP pipe not active"))?;
-    let attached = call(
-        "Target.attachToTarget",
-        json!({ "targetId": target_id, "flatten": true }),
-        None,
-        timeout,
-    )?;
-    let session = attached
-        .get("sessionId")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?
-        .to_string();
+    let session = attach_target_session(target_id, timeout)?;
     let (tx, rx) = mpsc::channel::<Value>();
     if let Ok(mut s) = pipe.sessions.lock() {
         s.insert(session.clone(), tx);
@@ -667,12 +758,19 @@ fn serve_connection(mut stream: std::net::TcpStream, token: &str) -> io::Result<
         None => true,
         Some(o) => o == "devtools://devtools",
     };
+    let debug = std::env::var_os("IXO_CDP_DEBUG").is_some();
     let target = match (
         parse_bridge_path(path, token),
         header(&head, "Sec-WebSocket-Key"),
     ) {
         (Some(t), Some(_)) if origin_ok => t.to_string(),
         _ => {
+            if debug {
+                eprintln!(
+                    "[CDP debug] bridge 403 path={path:?} origin={:?}",
+                    header(&head, "Origin")
+                );
+            }
             let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
             return Ok(());
         }
@@ -681,22 +779,19 @@ fn serve_connection(mut stream: std::net::TcpStream, token: &str) -> io::Result<
         .unwrap_or_default()
         .to_string();
 
-    let session = call(
-        "Target.attachToTarget",
-        json!({ "targetId": target, "flatten": true }),
-        None,
-        Duration::from_secs(3),
-    )
-    .ok()
-    .and_then(|r| {
-        r.get("sessionId")
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-    });
-    let Some(session) = session else {
-        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
-        return Ok(());
+    let session = match attach_target_session(&target, Duration::from_secs(3)) {
+        Ok(sid) => sid,
+        Err(e) => {
+            if debug {
+                eprintln!("[CDP debug] bridge 404 target={target} attach_err={e}");
+            }
+            let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+            return Ok(());
+        }
     };
+    if debug {
+        eprintln!("[CDP debug] bridge 101 target={target} session={session}");
+    }
 
     write!(
         stream,
@@ -816,6 +911,11 @@ fn serve_connection(mut stream: std::net::TcpStream, token: &str) -> io::Result<
         if is_root_session {
             if let Some(obj) = msg.as_object_mut() {
                 obj.remove("sessionId");
+            }
+        }
+        if debug {
+            if let Some(err) = msg.get("error") {
+                eprintln!("[CDP debug] bridge err id={:?} err={err}", msg.get("id"));
             }
         }
         if ws_write_text(&mut stream, &msg.to_string()).is_err() {
@@ -1085,5 +1185,60 @@ mod tests {
             "expected capacity to shrink back toward 64 KiB, got {}",
             buf.capacity()
         );
+    }
+
+    #[test]
+    fn browser_attach_suppression_only_filters_in_flight_non_waiting_attaches() {
+        let mut attaching = HashMap::new();
+        attaching.insert("TARGET_A".to_string(), 1);
+
+        let own_attach = json!({
+            "method": "Target.attachedToTarget",
+            "params": {
+                "sessionId": "S_OWN",
+                "waitingForDebugger": false,
+                "targetInfo": { "targetId": "TARGET_A", "type": "service_worker" }
+            }
+        });
+        assert!(should_suppress_browser_attach(&own_attach, &attaching));
+
+        // Auto-attached paused service worker must NEVER be suppressed even if targetId matches.
+        let waiting_sw = json!({
+            "method": "Target.attachedToTarget",
+            "params": {
+                "sessionId": "S_WAIT",
+                "waitingForDebugger": true,
+                "targetInfo": { "targetId": "TARGET_A", "type": "service_worker" }
+            }
+        });
+        assert!(!should_suppress_browser_attach(&waiting_sw, &attaching));
+
+        let other_target = json!({
+            "method": "Target.attachedToTarget",
+            "params": {
+                "sessionId": "S_OTHER",
+                "waitingForDebugger": false,
+                "targetInfo": { "targetId": "TARGET_B", "type": "service_worker" }
+            }
+        });
+        assert!(!should_suppress_browser_attach(&other_target, &attaching));
+    }
+
+    #[test]
+    fn register_child_session_synchronously_routes_subframe_events() {
+        let (tx, _rx) = mpsc::channel();
+        let mut sessions = HashMap::new();
+        sessions.insert("S_ROOT".to_string(), tx.clone());
+
+        let attached = json!({
+            "sessionId": "S_ROOT",
+            "method": "Target.attachedToTarget",
+            "params": {
+                "sessionId": "S_CHILD",
+                "targetInfo": { "targetId": "SUBFRAME_1", "type": "iframe" }
+            }
+        });
+        register_child_session_if_attached(&attached, "S_ROOT", &tx, &mut sessions);
+        assert!(sessions.contains_key("S_CHILD"));
     }
 }

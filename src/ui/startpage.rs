@@ -735,7 +735,193 @@ impl IxoApp {
                     .height(Length::Fill)
                     .into()
             } else {
-                vp
+                let mut layers = stack![vp];
+
+                if let Some(ref popup) = self.pw_autofill_popup {
+                    if popup.tab_id == tab_id && self.config.privacy.autofill_passwords {
+                        let all_matches = self.passwords.matching_for_url(&popup.origin);
+                        let q_low = popup.query.to_ascii_lowercase();
+                        let filtered: Vec<_> = if q_low.is_empty() || popup.is_password {
+                            all_matches.clone()
+                        } else {
+                            let f: Vec<_> = all_matches
+                                .iter()
+                                .copied()
+                                .filter(|e| e.username.to_ascii_lowercase().contains(&q_low))
+                                .collect();
+                            if f.is_empty() {
+                                all_matches
+                            } else {
+                                f
+                            }
+                        };
+                        if !filtered.is_empty() {
+                            let accent = self.ui_accent();
+                            let card_w = popup.width.clamp(240.0, 360.0);
+                            let vp_w = self.viewport_size.0.max(400) as f32;
+                            let vp_h = self.viewport_size.1.max(300) as f32;
+                            let est_h = (32.0 + (filtered.len().min(5) as f32) * 44.0).min(260.0);
+                            let left = popup.x.clamp(8.0, (vp_w - card_w - 8.0).max(8.0));
+                            let below_y = popup.y + popup.height + 4.0;
+                            let top = if below_y + est_h <= vp_h - 8.0 {
+                                below_y.max(4.0)
+                            } else {
+                                (popup.y - est_h - 4.0).max(4.0)
+                            };
+                            let host = popup
+                                .origin
+                                .trim_start_matches("https://")
+                                .trim_start_matches("http://")
+                                .to_string();
+
+                            let mut rows = column![row![
+                                image(self.icons.key.clone())
+                                    .width(Length::Fixed(12.0))
+                                    .height(Length::Fixed(12.0)),
+                                text(format!("Saved logins · {host}"))
+                                    .size(11)
+                                    .color(p.text_muted),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center)
+                            .padding([4, 8])]
+                            .spacing(2);
+
+                            for entry in filtered.into_iter().take(5) {
+                                let eid = entry.id;
+                                let uname = if entry.username.is_empty() {
+                                    "(no username)".to_string()
+                                } else {
+                                    entry.username.clone()
+                                };
+                                let btn = button(
+                                    column![
+                                        text(uname).size(12.5).color(p.text),
+                                        text("••••••••").size(10.5).color(p.text_muted),
+                                    ]
+                                    .spacing(1),
+                                )
+                                .on_press(Message::FillSavedPassword(eid))
+                                .padding([6, 10])
+                                .width(Length::Fill)
+                                .style(move |_, status| button::Style {
+                                    background: Some(Background::Color(
+                                        if matches!(status, button::Status::Hovered) {
+                                            p.surface_hover
+                                        } else {
+                                            Color::TRANSPARENT
+                                        },
+                                    )),
+                                    border: Border {
+                                        color: if matches!(status, button::Status::Hovered) {
+                                            Color::from_rgba(accent.r, accent.g, accent.b, 0.45)
+                                        } else {
+                                            Color::TRANSPARENT
+                                        },
+                                        width: 1.0,
+                                        radius: 7.0.into(),
+                                    },
+                                    ..button::Style::default()
+                                });
+                                rows = rows.push(btn);
+                            }
+
+                            let card = container(rows)
+                                .width(Length::Fixed(card_w))
+                                .padding(4)
+                                .style(move |_| container::Style {
+                                    background: Some(Background::Color(p.surface)),
+                                    border: Border {
+                                        color: p.border,
+                                        width: 1.0,
+                                        radius: 10.0.into(),
+                                    },
+                                    shadow: iced::Shadow {
+                                        color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+                                        offset: iced::Vector::new(0.0, 6.0),
+                                        blur_radius: 16.0,
+                                    },
+                                    ..container::Style::default()
+                                });
+
+                            let positioned = container(card)
+                                .padding(iced::Padding {
+                                    top,
+                                    right: 0.0,
+                                    bottom: 0.0,
+                                    left,
+                                })
+                                .width(Length::Fill)
+                                .height(Length::Fill)
+                                .align_x(iced::alignment::Horizontal::Left)
+                                .align_y(iced::alignment::Vertical::Top);
+                            layers = layers.push(positioned);
+                        }
+                    }
+                }
+
+                if !self.hover_status_url.is_empty() {
+                    let max_chars = 96usize;
+                    let display_url = if self.hover_status_url.chars().count() > max_chars {
+                        format!(
+                            "{}…",
+                            self.hover_status_url
+                                .chars()
+                                .take(max_chars - 1)
+                                .collect::<String>()
+                        )
+                    } else {
+                        self.hover_status_url.clone()
+                    };
+                    let vp_h = self.viewport_size.1.max(300) as f32;
+                    let (cx, cy) = self.hover_viewport_pos;
+                    // Shift bubble to bottom-right when the cursor itself hovers near the
+                    // bottom-left corner so it never covers a link there.
+                    let align_right = cx < 520.0 && cy > vp_h - 46.0;
+                    let radius = if align_right {
+                        iced::border::Radius {
+                            top_left: 6.0,
+                            top_right: 0.0,
+                            bottom_right: 0.0,
+                            bottom_left: 0.0,
+                        }
+                    } else {
+                        iced::border::Radius {
+                            top_left: 0.0,
+                            top_right: 6.0,
+                            bottom_right: 0.0,
+                            bottom_left: 0.0,
+                        }
+                    };
+                    let bubble = container(text(display_url).size(11.5).color(p.text))
+                        .padding([3, 10])
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(Color::from_rgba(
+                                p.surface.r,
+                                p.surface.g,
+                                p.surface.b,
+                                0.94,
+                            ))),
+                            border: Border {
+                                color: p.border,
+                                width: 1.0,
+                                radius,
+                            },
+                            ..container::Style::default()
+                        });
+                    let status_layer = container(bubble)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .align_x(if align_right {
+                            iced::alignment::Horizontal::Right
+                        } else {
+                            iced::alignment::Horizontal::Left
+                        })
+                        .align_y(iced::alignment::Vertical::Bottom);
+                    layers = layers.push(status_layer);
+                }
+
+                layers.width(Length::Fill).height(Length::Fill).into()
             }
         };
 

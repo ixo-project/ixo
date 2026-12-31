@@ -207,6 +207,60 @@ impl PasswordStore {
             .collect()
     }
 
+    /// Returns saved credentials matching the target URL's origin (exact host first, then
+    /// `www.`-equivalent host on the same scheme/port, plus scheme-less legacy entries).
+    /// Never matches `https://` credentials onto insecure `http://` pages.
+    pub fn matching_for_url(&self, url_or_origin: &str) -> Vec<&PasswordEntry> {
+        let Some(target) = normalize_origin(url_or_origin) else {
+            return Vec::new();
+        };
+        let Some((t_scheme, t_host_port)) = target.split_once("://") else {
+            return Vec::new();
+        };
+        let t_bare = t_host_port.strip_prefix("www.").unwrap_or(t_host_port);
+
+        let mut exact = Vec::new();
+        let mut equiv = Vec::new();
+        for e in &self.entries {
+            let entry_raw = e.origin.trim();
+            if let Some(norm) = normalize_origin(entry_raw) {
+                let Some((e_scheme, e_host_port)) = norm.split_once("://") else {
+                    continue;
+                };
+                if e_scheme == "https" && t_scheme != "https" {
+                    continue;
+                }
+                if e_scheme != t_scheme {
+                    continue;
+                }
+                if e_host_port == t_host_port {
+                    exact.push(e);
+                } else {
+                    let e_bare = e_host_port.strip_prefix("www.").unwrap_or(e_host_port);
+                    if e_bare == t_bare {
+                        equiv.push(e);
+                    }
+                }
+            } else if !entry_raw.contains("://") && !entry_raw.is_empty() {
+                let e_hp = entry_raw
+                    .split(['/', '?', '#'])
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if e_hp == t_host_port {
+                    exact.push(e);
+                } else {
+                    let e_bare = e_hp.strip_prefix("www.").unwrap_or(&e_hp);
+                    if e_bare == t_bare {
+                        equiv.push(e);
+                    }
+                }
+            }
+        }
+        exact.extend(equiv);
+        exact
+    }
+
     pub fn find_exact(&self, url_or_origin: &str, username: &str) -> Option<&PasswordEntry> {
         let target = normalize_origin(url_or_origin).unwrap_or_else(|| url_or_origin.to_lowercase());
         self.entries
@@ -402,4 +456,72 @@ pub fn generate_strong_password(len: usize) -> String {
         chars.swap(i, j);
     }
     chars.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matching_for_url_matches_exact_www_legacy_and_blocks_https_on_http() {
+        let mut store = PasswordStore::default();
+        store.upsert_mem(
+            "https://surel2.widyatama.ac.id".to_string(),
+            "muh.caesar".to_string(),
+            "secret1".to_string(),
+            "2026-12-31".to_string(),
+        );
+        store.upsert_mem(
+            "https://accounts.google.com".to_string(),
+            "ryhndastra@gmail.com".to_string(),
+            "secret2".to_string(),
+            "2026-12-31".to_string(),
+        );
+        store.upsert_mem(
+            "https://accounts.google.com".to_string(),
+            "reyhandastraa@gmail.com".to_string(),
+            "secret3".to_string(),
+            "2026-12-31".to_string(),
+        );
+        store.upsert_mem(
+            "https://example.com".to_string(),
+            "alice".to_string(),
+            "secret4".to_string(),
+            "2026-12-31".to_string(),
+        );
+        store.entries.push(PasswordEntry {
+            id: 99,
+            origin: "legacy.example.org".to_string(),
+            username: "bob".to_string(),
+            password: "secret5".to_string(),
+            updated_at: "2026-12-31".to_string(),
+        });
+
+        let uni = store.matching_for_url(
+            "https://surel2.widyatama.ac.id/unyu/module.php/core/loginuserpass?AuthState=_84f404",
+        );
+        assert_eq!(uni.len(), 1);
+        assert_eq!(uni[0].username, "muh.caesar");
+
+        let goog = store.matching_for_url(
+            "https://accounts.google.com/v3/signin/identifier?continue=https%3A%2F%2Fmail.google.com",
+        );
+        assert_eq!(goog.len(), 2);
+
+        let www = store.matching_for_url("https://www.example.com/login");
+        assert_eq!(www.len(), 1);
+        assert_eq!(www[0].username, "alice");
+
+        let legacy = store.matching_for_url("https://legacy.example.org/signin");
+        assert_eq!(legacy.len(), 1);
+        assert_eq!(legacy[0].username, "bob");
+
+        // Security invariant: HTTPS credentials must never be offered on plain HTTP pages.
+        assert!(store
+            .matching_for_url("http://surel2.widyatama.ac.id/login")
+            .is_empty());
+        assert!(store
+            .matching_for_url("http://accounts.google.com/")
+            .is_empty());
+    }
 }

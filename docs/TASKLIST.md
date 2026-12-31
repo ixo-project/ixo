@@ -769,3 +769,23 @@
   - [x] Emit `EngineEvent::LoadError` from `on_load_error` (ignoring `ERR_ABORTED`) and `on_render_process_terminated` so failed loads or crashed renderers display a clear native error card with exact Chromium `ERR_*` / crash status, URL, and **Try Again** button instead of a silent grey screen
 - [x] **48.4 — Automatic CEF Cache & Service Worker Self-Healing (`src/engine/mod.rs`)**
   - [x] Run `maintain_cef_profile_caches()` automatically before `cef::initialize()` (non-private only): clear stale `Code Cache`, `GPUCache`, `Service Worker/CacheStorage`, and `Service Worker/ScriptCache` on version upgrade, and enforce safe size caps (`CacheStorage > 150 MB`, `ScriptCache > 64 MB`, total `Service Worker > 250 MB`, `Code Cache > 150 MB`, `Cache > 200 MB`) while preserving cookies, logins, bookmarks, history, and passwords
+
+---
+
+### Phase 49: Fix Dead F12 DevTools & Partitioned-Cookie Clear Site Data (`v1.8.18`)
+- [x] **49.1 — Prevent SW Notification Interceptor from Detaching DevTools & Page CDP Sessions (`src/engine/cdp_mem.rs`, `src/engine/cdp_pipe.rs`, `src/ui/app.rs`, `src/ui/update_tabs.rs`, `src/ui/debug_ipc/`)**
+  - [x] Ignore non-`service_worker` `Target.attachedToTarget` events in `SwInterceptorState::handle_event_with_allow()` so it never sends `Target.detachFromTarget` for F12 DevTools, `Storage.clearDataForOrigin`, Freeze, or GC page sessions on the shared CDP pipe
+  - [x] Add `AttachGuard` suppression in `cdp_pipe::attach_target_session()` and synchronous child-session registration in `cdp_pipe::dispatch()` so early subframe/worker events never drop on DevTools reload
+  - [x] Call `wv.set_hidden(false)` when reusing `devtools_webview` across tabs and clear cross-pane focus flags cleanly
+  - [x] Live end-to-end verification in default `cdp_pipe` mode (real `inspector.html` WS `101`, Console `1+1`, Network `/api/ping` capture, Shield `Clear cookies & site data` wiping cookies + localStorage, `0` detached-session errors)
+- [x] **49.2 — Complete Domain & CHIPS Partitioned Cookie Deletion in `Clear cookies & site data` (`src/engine/cdp_mem.rs`, `src/engine/mod.rs`)**
+  - [x] Clear both `origin` and `registrable_domain` via `Storage.clearDataForOrigin`, enumerate cookies via `Storage.getCookies`, and explicitly delete every matching domain & CHIPS partitioned cookie via `Network.deleteCookies` (preserving `partitionKey`) plus `CookieManager::delete_cookies` on the base domain
+- [x] **49.3 — Fix YouTube Playback Error `282054944` (`trackingParam` Integrity Mismatch in `youtube_ads.js`) (`src/engine/youtube_ads.js`, `src/filter/mod.rs`, `src/engine/mod.rs`)**
+  - [x] Stop deleting `auxiliaryUi.messageRenderers.bkaEnforcementMessageViewModel` / `enforcementMessageViewModel` (and `adBreakHeartbeatParams`/`adBreakParams`) from `ytInitialPlayerResponse` so YouTube's `trackingParam` checksum (`Vn0`) passes (`status: "OK"`) while still stripping `adPlacements`/`playerAds`/`adSlots` and dismissing popup dialogs via DOM observer
+  - [x] Serve `200 OK` stealth surrogates for `google.*/pagead/*` beacons on YouTube pages so ad-bait probes never see `ERR_BLOCKED_BY_CLIENT`
+  - [x] Live end-to-end verification on cloned user profile (logged-in YouTube + Shield ON -> `status: "OK"`, `readyState: 4`, 24s video + 30s audio buffered, `errText: ""`, zero `282054944`, zero `google.*/pagead/lvz` failures)
+- [x] **49.4 — Fix Web File Picker Suppression, Password Vault Autofill Suggestions & Bottom-Left Link Hover URL Bubble (`src/engine/mod.rs`, `src/storage/passwords.rs`, `src/ui/`)**
+  - [x] Disable Chromium 158's CEF-OSR false-positive `kFileChooserMinWindowSize,FileChooserMinWindowSize` check in `BASE_DISABLED_FEATURES`, implement `IxoRenderHandler::root_screen_rect` + `window_info.bounds` (`>= 400x300`), and wrap `rfd` calls in `catch_unwind` so `<input type="file">` dialogs (WhatsApp attachments, GitHub avatar upload, etc.) open reliably
+  - [x] Add `PasswordStore::matching_for_url()` (exact origin, `www.` equivalence, legacy scheme-less entries, HTTPS-to-HTTP guard), `PASSWORD_CAPTURE_JS` login-input focus/blur tracking, `build_password_autofill_js()`, and native Iced floating autofill suggestion dropdown anchored under focused login fields
+  - [x] Wire `IxoDisplayHandler::on_status_message` -> `EngineEvent::StatusMessage` and render a bottom-left (auto-flipping bottom-right) hover URL status bubble inside the web viewport
+  - [x] Verified with `cargo check --all-targets` (0 warnings), `cargo test` (`284/284` passed), and live CEF verification (`[ixo][dialog] on_file_dialog mode=FILE_DIALOG_OPEN_MULTIPLE exts=21`, `0` suppressed dialogs, `PASSWORD_CAPTURE_JS` hooked)

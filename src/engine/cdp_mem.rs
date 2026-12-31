@@ -386,22 +386,109 @@ pub(crate) fn pick_page_target_for_origin<'a>(
         })
 }
 
+pub(crate) fn registrable_domain(host: &str) -> String {
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if h.is_empty() || h == "localhost" || h.parse::<std::net::IpAddr>().is_ok() {
+        return h;
+    }
+    let parts: Vec<&str> = h.split('.').collect();
+    if parts.len() <= 2 {
+        return h;
+    }
+    let tail2 = format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1]);
+    let is_multi_part_tld = matches!(
+        tail2.as_str(),
+        "co.uk" | "co.id" | "ac.id" | "or.id" | "go.id" | "com.au" | "co.jp" | "com.br"
+    );
+    if is_multi_part_tld && parts.len() >= 3 {
+        format!("{}.{}.{}", parts[parts.len() - 3], parts[parts.len() - 2], parts[parts.len() - 1])
+    } else {
+        tail2
+    }
+}
+
+pub(crate) fn cookie_matches_base_domain(cookie_domain: &str, base_domain: &str) -> bool {
+    let cd = cookie_domain.trim().trim_start_matches('.').to_ascii_lowercase();
+    let bd = base_domain.trim().trim_start_matches('.').to_ascii_lowercase();
+    if cd.is_empty() || bd.is_empty() {
+        return false;
+    }
+    cd == bd || cd.ends_with(&format!(".{bd}"))
+}
+
 /// Clears all browser-stored site data (`cookies`, `local_storage`, `indexeddb`,
-/// `cache_storage`, `service_workers`, `file_systems`, `storage_buckets`, `cache`) for the
-/// origin of `url` via Chromium's page-level `Storage.clearDataForOrigin` CDP command.
-pub fn clear_origin_site_data(port: u16, url: &str) -> io::Result<()> {
+/// `cache_storage`, `service_workers`, `file_systems`, `storage_buckets`) for the origin
+/// AND registrable domain of `url`, including **domain cookies** (`.youtube.com`) and
+/// **CHIPS / partitioned cookies** (`top_frame_site_key`), which `Storage.clearDataForOrigin`
+/// and `CookieManager::delete_cookies(url)` both miss on their own.
+pub fn clear_origin_site_data(port: u16, url: &str) -> io::Result<usize> {
     let origin = origin_from_url(url)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid http/https url"))?;
-    let params = serde_json::json!({
-        "origin": origin,
-        "storageTypes": "cookies,local_storage,indexeddb,cache_storage,service_workers,file_systems,storage_buckets"
-    });
-    let params_str = params.to_string();
+    let host = crate::filter::extract_host_lower(&origin).unwrap_or_default();
+    let base_domain = registrable_domain(&host);
+    let scheme = origin.split_once("://").map(|(s, _)| s).unwrap_or("https");
+    let mut origins = vec![origin.clone()];
+    if !base_domain.is_empty() && base_domain != host {
+        origins.push(format!("{scheme}://{base_domain}"));
+    }
+
     let targets = list_targets(port, IO_TIMEOUT)?;
     let page = pick_page_target_for_origin(&targets, &origin)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no page target for clearDataForOrigin"))?;
-    let _ = target_calls(port, page, &[("Storage.clearDataForOrigin", &params_str)], IO_TIMEOUT)?;
-    Ok(())
+
+    let mut commands: Vec<(String, String)> = Vec::new();
+    for o in &origins {
+        commands.push((
+            "Storage.clearDataForOrigin".to_string(),
+            serde_json::json!({
+                "origin": o,
+                "storageTypes": "cookies,local_storage,indexeddb,cache_storage,service_workers,file_systems,storage_buckets"
+            })
+            .to_string(),
+        ));
+    }
+    commands.push(("Storage.getCookies".to_string(), "{}".to_string()));
+    let refs: Vec<(&str, &str)> = commands
+        .iter()
+        .map(|(m, p)| (m.as_str(), p.as_str()))
+        .collect();
+    let results = target_calls(port, page, &refs, IO_TIMEOUT)?;
+
+    let mut delete_cmds: Vec<(String, String)> = Vec::new();
+    if let Some(cookies) = results
+        .last()
+        .and_then(|v| v.get("cookies"))
+        .and_then(|v| v.as_array())
+    {
+        for c in cookies {
+            let domain = c.get("domain").and_then(|v| v.as_str()).unwrap_or("");
+            if !cookie_matches_base_domain(domain, &base_domain) {
+                continue;
+            }
+            let Some(name) = c.get("name").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let path = c.get("path").and_then(|v| v.as_str()).unwrap_or("/");
+            let mut del = serde_json::json!({
+                "name": name,
+                "domain": domain,
+                "path": path,
+            });
+            if let Some(pk) = c.get("partitionKey") {
+                del["partitionKey"] = pk.clone();
+            }
+            delete_cmds.push(("Network.deleteCookies".to_string(), del.to_string()));
+        }
+    }
+    let deleted_count = delete_cmds.len();
+    if !delete_cmds.is_empty() {
+        let del_refs: Vec<(&str, &str)> = delete_cmds
+            .iter()
+            .map(|(m, p)| (m.as_str(), p.as_str()))
+            .collect();
+        let _ = target_calls(port, page, &del_refs, IO_TIMEOUT);
+    }
+    Ok(deleted_count)
 }
 
 /// Browser-level command (not tied to a page).
@@ -981,7 +1068,16 @@ impl SwInterceptorState {
                     .unwrap_or("");
                 let host = crate::filter::extract_host_lower(url).unwrap_or_default();
 
-                if kind == "service_worker" && allow_host(&host) {
+                // Shared browser CDP pipe: built-in DevTools, site-data clearing, tab freeze,
+                // and memory GC attach `page`/`iframe`/`worker` sessions on the exact same
+                // connection. `sw_auto_attach_params()` restricts auto-attach to `service_worker`
+                // only, so any non-`service_worker` attach belongs to another subsystem and MUST
+                // NEVER be detached here.
+                if kind != "service_worker" {
+                    return;
+                }
+
+                if allow_host(&host) {
                     if !tid.is_empty() && self.target_to_session.contains_key(tid) {
                         if waiting {
                             send_cmd(
@@ -2409,6 +2505,46 @@ mod tests {
             "params": { "targetId": "TID_WA" }
         });
         state.handle_event_with_allow(&ev_destroyed, |_, _, _| {}, noop_notif, allow_wa);
+        assert!(state.sessions.is_empty());
+        assert!(state.target_to_session.is_empty());
+    }
+
+    #[test]
+    fn sw_interceptor_never_detaches_non_service_worker_sessions_on_shared_pipe() {
+        let mut state = SwInterceptorState::default();
+        let mut cmds: Vec<(String, Option<String>)> = Vec::new();
+        let noop_notif: fn(&str, &str, &str) = |_, _, _| {};
+
+        for (kind, sid, tid, url) in [
+            ("page", "DEVTOOLS_PAGE_SID", "PAGE_1", "https://www.youtube.com/watch?v=abc"),
+            ("iframe", "IFRAME_SID", "IFRAME_1", "https://accounts.google.com/o/oauth2"),
+            ("worker", "WORKER_SID", "WORKER_1", "https://www.youtube.com/worker.js"),
+            ("shared_worker", "SWK_SID", "SWK_1", "https://web.whatsapp.com/shared.js"),
+        ] {
+            let ev = json!({
+                "method": "Target.attachedToTarget",
+                "params": {
+                    "sessionId": sid,
+                    "waitingForDebugger": false,
+                    "targetInfo": {
+                        "targetId": tid,
+                        "type": kind,
+                        "url": url
+                    }
+                }
+            });
+            state.handle_event_with_allow(
+                &ev,
+                |m, _p, s| cmds.push((m.to_string(), s.map(|v| v.to_string()))),
+                noop_notif,
+                |_| false,
+            );
+        }
+
+        assert!(
+            cmds.is_empty(),
+            "SwInterceptorState must NEVER detach page/iframe/worker sessions on the shared CDP pipe; got {cmds:?}"
+        );
         assert!(state.sessions.is_empty());
         assert!(state.target_to_session.is_empty());
     }
